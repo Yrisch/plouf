@@ -121,3 +121,40 @@ def test_proxy_splat_with_smoothing_lengths():
         prof = img[90]
         width = np.sqrt(np.sum(prof * (np.arange(320) + 0.5 - 160) ** 2) / prof.sum())
         assert width == pytest.approx(np.sqrt(sig_px**2 + 1 / 12), rel=0.25)  # Gaussian of the kernel's width
+
+
+def test_proxy_frame_is_compose_within_one_colormap_step():
+    """proxy_frame (viewfinder only): compose's pixels, packed 0xffRRGGBB, the float32 index at most one step off."""
+    from plouf.render.compose import disc_cover, gas_index, gas_index_fast, lut8, proxy_frame, sink_discs
+
+    st = view()
+    rng = np.random.default_rng(1)
+    sigma = 10 ** rng.uniform(-1, 4, (90, 160))
+    sinks = {"core_pos": rng.normal(scale=0.5, size=(6, 3)), "core_racc": rng.uniform(0.01, 0.3, 6)}
+    exact, fast = gas_index(sigma, st.clim), gas_index_fast(sigma, st.clim)
+    assert np.abs(exact.astype(int) - fast).max() <= 1 and (exact == fast).mean() > 0.99
+    for look in (LOOK, dict(LOOK, sinks="markers"), dict(LOOK, show_gas=False)):
+        px = proxy_frame(sigma, st, look, sinks)
+        assert px.dtype == np.uint32 and px.shape == sigma.shape and ((px >> 24) == 0xFF).all()
+        rgb = np.stack([(px >> 16) & 0xFF, (px >> 8) & 0xFF, px & 0xFF], axis=-1).astype(np.uint8)
+        ref = compose(sigma, st, look, sinks, None, None)
+        same = (exact == fast) if look["show_gas"] else np.ones(sigma.shape, bool)
+        np.testing.assert_array_equal(rgb[same], ref[same])
+        if look["show_gas"]:  # elsewhere (off the discs): the neighbouring colour of the colormap
+            discs = np.zeros(sigma.size, bool)
+            discs[disc_cover(90, 160, *sink_discs(st, look, sinks, 160, 90)[:3])[0]] = True
+            off = ~same & ~discs.reshape(sigma.shape)
+            np.testing.assert_array_equal(rgb[off], lut8("inferno")[fast][off])
+
+
+def test_renders_keep_full_precision():
+    """The approximations of the instant views stay out of the render path: float64 columns, exact index."""
+    from plouf.render.compose import gas_index, splat_sph
+
+    st = view()
+    assert splat_sph(np.zeros((1, 3)), np.array([0.05]), 2.0, st, 32, 18).dtype == np.float64  # default: as before
+    # two columns 1e-9 dex apart around a colour step boundary: float64 tells them apart, float32 cannot
+    edge = 10 ** (st.clim[0] + 100 / 255 * (st.clim[1] - st.clim[0]))
+    sig = np.array([[edge * (1 - 1e-9), edge * (1 + 1e-9)]])
+    idx = gas_index(sig, st.clim)
+    assert idx[0, 1] - idx[0, 0] == 1

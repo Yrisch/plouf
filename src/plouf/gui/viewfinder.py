@@ -10,6 +10,7 @@ The view mode's canvas (gui/viewmode.py) is a Viewfinder too: its ``ed`` is then
 view mode, which provides the same small interface (live, look, sample, preview, sinks...).
 """
 
+import copy
 import json
 import math
 import os
@@ -20,9 +21,10 @@ from PyQt6.QtCore import QPointF, Qt, QTimer
 from PyQt6.QtGui import QColor, QPainter, QPen
 
 from ..path.camera import ZNEAR, normalize, project
-from ..render.compose import compose, splat_column, splat_sph
+from ..render.compose import proxy_frame, splat_column, splat_sph
 from .keymaps import KEYMAPS, key_char, keymap_hint
-from .qtutil import draw_dots, fit_rect, np_to_qimage
+from .qtutil import draw_dots, fit_rect, rgb32_to_qimage
+from .workers import LatestWorker
 
 
 PROXY_PIXELS = 1920 * 1080  # the proxy at rest: the view's resolution (device pixels), up to this
@@ -39,7 +41,10 @@ class Viewfinder(QtWidgets.QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._drag = None
         self._press = None
-        self._proxy = (None, None)
+        self._proxy = (None, None)  # (key, QImage): the last proxy drawn by the worker
+        self._proxy_asked = None  # key of the last proxy asked to the worker
+        self._worker = LatestWorker(self._proxy_done, name="proxy")
+        self.destroyed.connect(self._worker.close)
         self._view = None  # what the proxy shows, to tell a changing view from a still one
         self._cancelled = set()  # render requests already cancelled
         self._fast = False
@@ -66,6 +71,10 @@ class Viewfinder(QtWidgets.QWidget):
         The instant view of the particle sample. While the view changes it is drawn coarser
         and from half of the sample; PROXY_SETTLE_MS after the last change, at the view's
         resolution (with the sample's smoothing lengths: sharp where the gas is dense).
+
+        Drawn in a background thread (LatestWorker), so the GUI never waits for it: this
+        returns the last proxy drawn (maybe of a view just left, None before the first) and
+        asks for the current one; the widget repaints when it is ready (proxy_ready).
         """
         ed = self.ed
         if ed.sample is None:
@@ -82,16 +91,40 @@ class Viewfinder(QtWidgets.QWidget):
         fast = self._fast or ed.playing
         nx, ny = self.proxy_size(rect, fast)
         key = (view, nx, ny, fast)
-        if self._proxy[0] != key:
-            k = 2 if fast else 1
-            h = getattr(ed, "sample_h", None)
-            if h is not None:  # half of the sample: twice the mass, kernels 2^(1/3) wider
-                sig = splat_sph(ed.sample[::k], h[::k] * k ** (1 / 3), ed.weight * k, st, nx, ny)
-            else:  # a sample without smoothing lengths (from the render process): plain splat
-                sig = splat_column(ed.sample[::k], ed.weight * k, st, nx, ny, smooth=max(0.7, nx / 640))
-            rgb = compose(sig, st, self.look(), ed.display_sinks(), None, None)
-            self._proxy = (key, np_to_qimage(rgb))
+        if self._proxy[0] != key and self._proxy_asked != key:
+            self._proxy_asked = key
+            self._worker.submit(key, self._proxy_job(nx, ny, fast))
         return self._proxy[1]
+
+    def proxy_ready(self):
+        """The proxy asked last is drawn (tests; the canvas repaints by itself)."""
+        return self._proxy[0] is not None and self._proxy[0] == self._proxy_asked
+
+    def _proxy_job(self, nx, ny, fast):
+        """The proxy drawing for the worker thread: a snapshot of everything it reads (the GUI goes on changing them)."""
+        ed = self.ed
+        st = ed.live.copy()
+        look = copy.deepcopy(self.look())
+        sinks = ed.display_sinks()  # a new dict per dump / look (cached, never modified)
+        sample, h, weight = ed.sample, getattr(ed, "sample_h", None), ed.weight  # replaced, never modified in place
+
+        def job(stale):
+            k = 2 if fast else 1
+            if h is not None:  # half of the sample: twice the mass, kernels 2^(1/3) wider
+                sig = splat_sph(sample[::k], h[::k] * k ** (1 / 3), weight * k, st, nx, ny, dtype=np.float32)
+            else:  # a sample without smoothing lengths (from the render process): plain splat
+                sig = splat_column(sample[::k], weight * k, st, nx, ny, smooth=max(0.7, nx / 640))
+            if not fast and stale():
+                return None  # a full proxy the view moved on from: the coarse one asked now comes sooner
+            # a coarse proxy is always finished and shown, even if the view moved on meanwhile:
+            # while dragging a newer view is always waiting, so dropping those would show nothing
+            return rgb32_to_qimage(proxy_frame(sig, st, look, sinks))
+
+        return job
+
+    def _proxy_done(self, key, img):
+        self._proxy = (key, img)
+        self.update()
 
     def paintEvent(self, ev):
         ed = self.ed

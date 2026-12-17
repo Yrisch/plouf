@@ -148,7 +148,10 @@ its smoothing length, grown by (N / 400k)^(1/3) for the sampling, and is drawn a
 of its kernel's width on screen: the proxy is sharp where the gas is dense, smooth where it
 is diffuse, within ~0.1 dex of the real render. It is drawn at the view's resolution (up to
 full HD) once the view stops changing for 0.2 s, coarser and from half of the sample while
-you move or play.
+you move or play. The proxy is drawn in a background thread, so the window never waits for
+it: while you move, the view shows the last proxy drawn until the next one is ready. To be
+fast, the proxy picks its colours in single precision, so a pixel can be one colormap step
+off. The real renders (preview, image export, movie) always keep full precision.
 
 ### Dump formats
 

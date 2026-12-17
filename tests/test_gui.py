@@ -245,7 +245,10 @@ def test_proxy_follows_the_dump(qapp, editor, sim):
     editor.live.dump = 3
     editor.live_changed()
     assert wait(qapp, lambda: editor.proxy_path == sim.dumps[3])
-    img = editor.viewfinder.proxy_image()
+    vf = editor.viewfinder
+    vf.proxy_image()  # drawn in the background
+    assert wait(qapp, vf.proxy_ready)
+    img = vf.proxy_image()
     assert img is not None and img.width() > 0
 
 
@@ -457,13 +460,47 @@ def test_proxy_follows_the_view_size_and_is_coarser_while_moving(qapp, viewer):
     w, h = cv.proxy_size(rect, False)
     dpr = cv.devicePixelRatioF()
     assert abs(w - min(rect.width() * dpr, (PROXY_PIXELS * rect.width() / rect.height()) ** 0.5)) <= 1  # not 480 px
-    img = cv.proxy_image(rect)
-    assert img.width() == w  # at rest
+
+    def drawn():  # the proxy is drawn in a background thread: ask, wait for it, take it
+        cv.proxy_image(rect)
+        fast = cv._fast
+        assert wait(qapp, cv.proxy_ready)
+        return cv._proxy[1], fast
+
+    img, fast = drawn()
+    assert img.width() == w and not fast  # at rest
     viewer.live.dolly(0.9)
-    img = cv.proxy_image(rect)  # the view changed: coarse
-    assert img.width() * img.height() <= PROXY_FAST_PIXELS * 1.01 and cv._fast
+    img, fast = drawn()  # the view changed: coarse
+    assert img.width() * img.height() <= PROXY_FAST_PIXELS * 1.01 and fast
     assert wait(qapp, lambda: not cv._fast, 3)  # settled
-    assert cv.proxy_image(rect).width() == w
+    assert drawn()[0].width() == w
+
+
+def test_proxy_updates_while_dragging(qapp, viewer, monkeypatch):
+    """The view changes faster than a proxy is drawn (dragging): proxies keep being shown, not only at the end."""
+    from plouf.gui import viewfinder
+    from plouf.gui.qtutil import fit_rect
+
+    splat = viewfinder.splat_sph
+
+    def slow_splat(*a, **k):  # a proxy as slow as a real sample's (tens of ms)
+        time.sleep(0.03)
+        return splat(*a, **k)
+
+    monkeypatch.setattr(viewfinder, "splat_sph", slow_splat)
+    cv = viewer.canvas
+    rect = fit_rect(cv.width(), cv.height(), viewer.aspect())
+    shown = set()
+    t0 = time.perf_counter()
+    while time.perf_counter() - t0 < 0.6:  # a mouse move every 5 ms
+        viewer.live.turntable(0.002, 0.0)
+        viewer.live_changed()
+        cv.proxy_image(rect)
+        qapp.processEvents()
+        if cv._proxy[0] is not None:
+            shown.add(cv._proxy[0])
+        time.sleep(0.005)
+    assert len(shown) >= 5  # ~20 coarse proxies drawn during the drag, each shown
 
 
 def test_sink_mode_in_the_panels(viewer):

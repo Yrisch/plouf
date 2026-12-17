@@ -57,6 +57,31 @@ def gas_index(sigma, clim):
     return v.astype(np.uint8)
 
 
+def lut32(name):
+    """The colormap of lut8 packed as 0xffRRGGBB uint32 (QImage Format_RGB32): one gather per pixel instead of three."""
+    key = ("rgb32", name)
+    if key not in _LUTS8:
+        c = lut8(name).astype(np.uint32)
+        _LUTS8[key] = np.uint32(0xFF000000) | (c[:, 0] << 16) | (c[:, 1] << 8) | c[:, 2]
+    return _LUTS8[key]
+
+
+def gas_index_fast(sigma, clim):
+    """
+    gas_index in float32 (~2.5x faster on a full HD frame), for the instant views only:
+    rounding may put a pixel one colormap step away from gas_index. Never for the renders.
+    """
+    lo, hi = clim
+    v = np.maximum(np.asarray(sigma, dtype=np.float32), np.float32(1e-30))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        np.log10(v, out=v)
+        v -= np.float32(lo)
+        v *= np.float32(255 / max(hi - lo, 1e-6))
+    np.nan_to_num(v, copy=False, nan=0.0)
+    np.clip(v, 0, 255, out=v)
+    return v.astype(np.uint8)
+
+
 def gas_rgb(sigma, clim, cmap):
     """Column density [Msun/pc^2] -> float RGB in [0,1], log scale between 10**clim."""
     return lut(cmap)[gas_index(sigma, clim)]
@@ -91,7 +116,7 @@ SPLAT_SIGMA_H = 0.548  # Gaussian with the second moment of the M4 column kernel
 SPLAT_SIGMA_MIN = 0.7  # px: the smallest blur (unresolved particles)
 
 
-def splat_sph(pts, h, weights, state, nx, ny):
+def splat_sph(pts, h, weights, state, nx, ny, dtype=np.float64):
     """
     Column density estimate from a particle subsample with smoothing lengths (the proxy
     sample's, grown for the sampling): each particle is a Gaussian of its kernel's width
@@ -101,6 +126,7 @@ def splat_sph(pts, h, weights, state, nx, ny):
     (halving the resolution per factor 2) and blurred once per class; the grids are
     upsampled and summed. Much cheaper than the kernel splatting of render/sph.py (tens of
     ms for 400k particles in a full HD frame), within ~0.1 dex of it. Units as splat_column.
+    dtype of the result: the grids are float32; the viewfinder takes them as they are.
     """
     sx, sy, z = project(state, pts, nx, ny)
     ok = np.isfinite(sx) & (z > ZNEAR)
@@ -133,7 +159,7 @@ def splat_sph(pts, h, weights, state, nx, ny):
                 acc = img
             else:
                 acc += img
-    return acc.astype(np.float64) if acc is not None else np.zeros((ny, nx))
+    return acc.astype(dtype, copy=False) if acc is not None else np.zeros((ny, nx), dtype)
 
 
 def _deposit_bilinear(x, y, w, nx, ny):
@@ -275,6 +301,27 @@ def compose(sigma, state, look, sinks=None, star_layer=None, label=None):
         out = _quantize(img)
     if label:
         out = draw_label(out, label, look.get("label_size", 36.0))
+    return out
+
+
+def proxy_frame(sigma, state, look, sinks=None):
+    """
+    The viewfinder proxy's frame: (ny, nx) uint32 0xffRRGGBB pixels (QImage Format_RGB32).
+    compose()'s instant path with the colour index in float32 (gas_index_fast) and the
+    colormap gathered as packed pixels (lut32): ~5x cheaper on a full HD frame. Pixels are
+    those of compose except where the float32 rounding moves the index by one step.
+    Approximate on purpose: never for a real render (those go through compose).
+    """
+    ny, nx = sigma.shape
+    show_gas = look.get("show_gas", True)
+    idx = gas_index_fast(sigma, state.clim) if show_gas else None
+    out = lut32(look["cmap"])[idx] if show_gas else np.full((ny, nx), 0xFF000000, np.uint32)
+    if look.get("show_cores", True) and sinks is not None and len(sinks["core_pos"]):
+        sx, sy, rad, col = sink_discs(state, look, sinks, nx, ny)
+        pix, T = disc_cover(ny, nx, sx, sy, rad)
+        bg = lut(look["cmap"])[idx.reshape(-1)[pix]].astype(np.float64) if show_gas else np.zeros((len(pix), 3))
+        c = _quantize(np.asarray(col, dtype=float) + (bg - np.asarray(col, dtype=float)) * T[:, None]).astype(np.uint32)
+        out.reshape(-1)[pix] = np.uint32(0xFF000000) | (c[:, 0] << 16) | (c[:, 1] << 8) | c[:, 2]
     return out
 
 

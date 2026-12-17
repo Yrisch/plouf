@@ -9,6 +9,8 @@ Workers never touch widgets; they report through Qt signals to the GUI thread.
 """
 
 import multiprocessing as mp
+import threading
+import traceback
 
 from PyQt6 import QtCore
 from PyQt6.QtCore import QTimer, pyqtSignal
@@ -42,6 +44,75 @@ class ProxyBridge(QtCore.QObject):
     """Delivers the proxy cache notifications (worker thread) to the GUI thread."""
 
     ready = pyqtSignal(str, object)
+
+
+class _LatestBridge(QtCore.QObject):
+    done = pyqtSignal(object, object)  # key, result
+
+
+class LatestWorker:
+    """
+    One background thread running the latest job only: submit(key, fn) replaces the job
+    not started yet, so a view that keeps changing never queues work. fn(stale) runs in
+    the thread (no widget access) and may return None early when stale() says a newer job
+    is waiting. Its result reaches on_done(key, result) in the GUI thread (queued signal).
+    While the jobs keep coming (dragging), a newer one is always waiting: a job that gives
+    up when stale then never shows anything, so only give up on jobs whose replacement is
+    sure to finish (the viewfinder drops a stale full proxy, never a coarse one).
+    Used for the viewfinder proxy: the splat and colormap of a frame take 50-150 ms, which
+    on the GUI thread capped the interaction at ~20 fps and froze it when the view settled.
+    """
+
+    def __init__(self, on_done, name="latest-worker"):
+        self._bridge = _LatestBridge()
+        self._bridge.done.connect(on_done)
+        self._cond = threading.Condition()
+        self._job = None
+        self._closed = False
+        self._name = name
+        self._thread = None
+
+    def submit(self, key, fn):
+        with self._cond:
+            if self._closed:
+                return
+            self._job = (key, fn)
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._run, name=self._name, daemon=True)
+                self._thread.start()
+            self._cond.notify()
+
+    def stale(self):
+        """A newer job is waiting (or the worker is closed): the running one is not wanted any more."""
+        return self._job is not None or self._closed
+
+    def close(self):
+        """Stop the thread; no result is delivered after this (the receiver may be gone)."""
+        with self._cond:
+            self._closed = True
+            self._job = None
+            self._cond.notify()
+
+    def _run(self):
+        while True:
+            with self._cond:
+                while self._job is None and not self._closed:
+                    self._cond.wait()
+                if self._closed:
+                    return
+                key, fn = self._job
+                self._job = None
+            try:
+                result = fn(self.stale)
+            except Exception:
+                traceback.print_exc()
+                result = None
+            if result is None or self._closed:
+                continue
+            try:
+                self._bridge.done.emit(key, result)
+            except RuntimeError:  # the bridge was deleted with its owner
+                return
 
 
 class Backend(QtCore.QObject):

@@ -35,11 +35,11 @@ Without `--path` the window opens in the view mode, with it in the movie editor.
 | `data/readers.py` | fast partial dump readers: `DumpReader`, `PhantomReader`, `READERS`, `get_reader` | numpy |
 | `data/sinktracks.py` | `SinkTracks`: every sink in every dump, Hermite positions, `raw_at` / `sinks_at(dump, look)`, `split_sinks` (sink modes), npz cache in `~/.cache/plouf/` | data, constants |
 | `data/proxycache.py` | `proxy_sample` (fixed-rank gas sample with grown smoothing lengths), `ProxyCache` (LRU, prefetch by reader threads, in worker processes for the editor) | data, constants |
-| `render/compose.py` | gas colormap, proxy `splat_sph` (adaptive, with h) / `splat_column`, sink discs (`disc_cover`), label, `compose`, `save_png` | path, numpy/scipy/matplotlib/PIL |
+| `render/compose.py` | gas colormap, proxy `splat_sph` (adaptive, with h) / `splat_column`, sink discs (`disc_cover`), label, `compose` (renders, exact), `proxy_frame` (viewfinder only, float32 index), `save_png` | path, numpy/scipy/matplotlib/PIL |
 | `render/stars.py` | `StarLight` (photometry, PSF, stretch, dots, auto exposure), `star_exposure` | path |
 | `render/sph.py` | numpy SPH renderer: `column_render`, `column_to_points`, `NumpyScene` (`SimScene` interface), `classify_sinks` | path, data, constants, numpy/scipy |
 | `render/backend.py` | `SimScene` (shamrock load + column renders), `make_scene` (backend choice, numpy fallback), `FrameRenderer`, `server_main` (render process) | shamrock, everything above |
-| `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `viewmode` (`ViewMode`, `ViewCanvas`, `ViewPanel`), `worldview`, `viewfinder`, `timeline`, `inspectors` (panels, dialogs), `workers` (render process client, tracks thread), `keymaps`, `qtutil` | everything |
+| `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `viewmode` (`ViewMode`, `ViewCanvas`, `ViewPanel`), `worldview`, `viewfinder`, `timeline`, `inspectors` (panels, dialogs), `workers` (render process client, tracks thread, `LatestWorker` for the proxy), `keymaps`, `qtutil` | everything |
 | `render_movie.py` | batch renderer | path, data, render |
 
 Imports inside the package are relative. Keep `path/`, `data/`, `render/compose.py`,
@@ -74,8 +74,12 @@ imports shamrock, lazily), so they stay importable and testable without either.
 * The instant views (proxy splat, world view) must stay cheap: they run on every mouse
   move and while playing. `Viewfinder.proxy_image` draws a coarse proxy (`PROXY_FAST_PIXELS`,
   half of the sample) while the view changes and the full one (`PROXY_PIXELS`) after
-  `PROXY_SETTLE_MS`. `compose` without a star layer takes a uint8 fast path that must give
-  the same pixels as the float path (tested). Measure before adding per-frame work there.
+  `PROXY_SETTLE_MS`. The proxy is drawn off the GUI thread (`workers.LatestWorker`: only
+  the latest job runs, stale ones are dropped). The job works on a snapshot (camera copy,
+  look copy, sample arrays that are replaced, never modified in place) and never touches
+  widgets; `proxy_image` returns the last finished image and asks for the current one.
+  `compose` without a star layer takes a uint8 fast path that must give the same pixels as
+  the float path (tested). Measure before adding per-frame work there.
 
 ## Invariants — do not break (most are tested)
 
@@ -141,6 +145,13 @@ imports shamrock, lazily), so they stay importable and testable without either.
    carry the raw alive sinks (`id`, `pos`, `mass` [M☉], `racc`), and `split_sinks(look)`
    decides stars / discs per frame (`look["sinks"]`, `constants.SINK_MODES`). Old path files
    (no `sinks` key) load as `"cluster"` so they render as before; new ones default to markers.
+15. **Real renders keep full precision.** Speed shortcuts (float32, coarser grids or
+   samples, `gas_index_fast`, `lut32`, `proxy_frame`) are for the instant views only
+   (viewfinder proxy, world view). Everything that makes a real render (`FrameRenderer`,
+   the render process, `render_movie`, image exports, the editor previews) keeps float64
+   column densities and goes through the exact `compose` path: never route it through a
+   proxy helper, and keep the defaults of shared functions (`splat_sph(dtype=float64)`)
+   exact (`test_renders_keep_full_precision`).
 
 ## Extending
 

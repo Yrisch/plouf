@@ -16,6 +16,13 @@ def np_to_qimage(rgb):
     return QImage(rgb.data, w, h, 3 * w, QImage.Format.Format_RGB888).copy()
 
 
+def rgb32_to_qimage(px):
+    """(h, w) uint32 0xffRRGGBB pixels (compose.proxy_frame) -> QImage, no per-channel repacking."""
+    px = np.ascontiguousarray(px, dtype=np.uint32)
+    h, w = px.shape
+    return QImage(px.data, w, h, 4 * w, QImage.Format.Format_RGB32).copy()
+
+
 def fit_rect(w, h, aspect):
     """Largest rect of the given aspect centred in (w, h)."""
     if w / max(h, 1) > aspect:
