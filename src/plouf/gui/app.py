@@ -238,6 +238,11 @@ class Editor(QtWidgets.QMainWindow):
             mm.addAction(a)
             self.mode_actions[mode] = a
         self.viewmode.build_menu(nm)
+        a = self.fps_action = QtGui.QAction("Show frame rate (view mode)", self, checkable=True)
+        a.setChecked(self.settings.value("show_fps", False, type=bool))  # off by default
+        a.toggled.connect(self.set_show_fps)
+        vm.addAction(a)
+        self.viewmode.canvas.set_show_fps(a.isChecked())
         kb = vm.addMenu("Keyboard layout")
         group = QtGui.QActionGroup(self)
         for name in KEYMAPS:
@@ -415,6 +420,11 @@ class Editor(QtWidgets.QMainWindow):
         self.t = min(self.t, self.path.duration)
         self.refine_timer.start()
         self.refresh_all()
+
+    def set_show_fps(self, on):
+        """Frame rate of the view mode's view in its HUD (new images shown per second, proxy draw time)."""
+        self.settings.setValue("show_fps", bool(on))
+        self.viewmode.canvas.set_show_fps(on)
 
     def set_keyboard(self, name):
         self.keyboard = name

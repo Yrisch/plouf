@@ -10,10 +10,12 @@ The view mode's canvas (gui/viewmode.py) is a Viewfinder too: its ``ed`` is then
 view mode, which provides the same small interface (live, look, sample, preview, sinks...).
 """
 
+import collections
 import copy
 import json
 import math
 import os
+import time
 
 import numpy as np
 from PyQt6 import QtWidgets
@@ -30,6 +32,7 @@ from .workers import LatestWorker
 PROXY_PIXELS = 1920 * 1080  # the proxy at rest: the view's resolution (device pixels), up to this
 PROXY_FAST_PIXELS = 400_000  # while the view changes (moving, playing): coarser, and half of the sample
 PROXY_SETTLE_MS = 200  # the view unchanged this long: the proxy is redrawn at rest resolution
+FPS_WINDOW_S = 1.0  # frame rate: the new images shown in the last second
 
 
 class Viewfinder(QtWidgets.QWidget):
@@ -42,9 +45,16 @@ class Viewfinder(QtWidgets.QWidget):
         self._drag = None
         self._press = None
         self._proxy = (None, None)  # (key, QImage): the last proxy drawn by the worker
+        self._proxy_cam = None  # the camera (CamState) of that proxy
+        self._shown_cam = None  # the camera of the image painted last (proxy or render): the marks follow it
         self._proxy_asked = None  # key of the last proxy asked to the worker
+        self._proxy_want = None  # key of the proxy of the current view
         self._worker = LatestWorker(self._proxy_done, name="proxy")
         self.destroyed.connect(self._worker.close)
+        self.show_fps = False  # count the images shown (frame rate in the HUD; nothing counted when off)
+        self._shown = collections.deque(maxlen=240)  # perf_counter time of each new image shown
+        self._last_img = None
+        self.proxy_ms = None  # time the worker took to draw the last proxy [ms]
         self._view = None  # what the proxy shows, to tell a changing view from a still one
         self._cancelled = set()  # render requests already cancelled
         self._fast = False
@@ -91,14 +101,31 @@ class Viewfinder(QtWidgets.QWidget):
         fast = self._fast or ed.playing
         nx, ny = self.proxy_size(rect, fast)
         key = (view, nx, ny, fast)
+        self._proxy_want = key
         if self._proxy[0] != key and self._proxy_asked != key:
             self._proxy_asked = key
             self._worker.submit(key, self._proxy_job(nx, ny, fast))
         return self._proxy[1]
 
     def proxy_ready(self):
-        """The proxy asked last is drawn (tests; the canvas repaints by itself)."""
-        return self._proxy[0] is not None and self._proxy[0] == self._proxy_asked
+        """The proxy of the current view is drawn."""
+        return self._proxy[0] is not None and self._proxy[0] == self._proxy_want
+
+    def view_changed(self):
+        """
+        The camera or the look changed: ask for the new proxy now, repaint when it is drawn
+        (_proxy_done). Repainting at once would only show the previous image again: while
+        dragging that was a repaint per mouse move (~3 ms of GUI thread each) for nothing, and
+        it kept the worker waiting for the GIL (proxies 2-3x slower, ~9 fps instead of ~21).
+        """
+        self._drop_stale_render()
+        ed = self.ed
+        if ed.sample is None or ed.preview_valid():
+            self.update()  # nothing to wait for
+            return
+        self.proxy_image()
+        if self.proxy_ready():
+            self.update()  # already drawn (back to a view just left)
 
     def _proxy_job(self, nx, ny, fast):
         """The proxy drawing for the worker thread: a snapshot of everything it reads (the GUI goes on changing them)."""
@@ -107,8 +134,13 @@ class Viewfinder(QtWidgets.QWidget):
         look = copy.deepcopy(self.look())
         sinks = ed.display_sinks()  # a new dict per dump / look (cached, never modified)
         sample, h, weight = ed.sample, getattr(ed, "sample_h", None), ed.weight  # replaced, never modified in place
+        stars = None
+        if look.get("show_stars", True) and sinks is not None and len(sinks["star_pos"]):
+            # drawn on the proxy with the gas, from the same snapshot: they cannot lag behind it
+            stars = (sinks["star_pos"], sinks["star_mass"], ed.live_exposure(nx, ny), ed.pc_per_unit())
 
         def job(stale):
+            t0 = time.perf_counter()
             k = 2 if fast else 1
             if h is not None:  # half of the sample: twice the mass, kernels 2^(1/3) wider
                 sig = splat_sph(sample[::k], h[::k] * k ** (1 / 3), weight * k, st, nx, ny, dtype=np.float32)
@@ -118,11 +150,15 @@ class Viewfinder(QtWidgets.QWidget):
                 return None  # a full proxy the view moved on from: the coarse one asked now comes sooner
             # a coarse proxy is always finished and shown, even if the view moved on meanwhile:
             # while dragging a newer view is always waiting, so dropping those would show nothing
-            return rgb32_to_qimage(proxy_frame(sig, st, look, sinks))
+            img = rgb32_to_qimage(proxy_frame(sig, st, look, sinks))
+            if stars is not None:
+                self._draw_stars(img, st, *stars)
+            return img, (time.perf_counter() - t0) * 1e3, st
 
         return job
 
-    def _proxy_done(self, key, img):
+    def _proxy_done(self, key, result):
+        img, self.proxy_ms, self._proxy_cam = result
         self._proxy = (key, img)
         self.update()
 
@@ -154,27 +190,43 @@ class Viewfinder(QtWidgets.QWidget):
         ed = self.ed
         if ed.preview_valid():
             p.drawImage(rect, ed.preview_img)
+            self._count_frame(ed.preview_img)
+            self._shown_cam = ed.live  # the render is of the current view (preview_valid)
             name = ed.preview_info.get("backend", "render").upper()
             return f"{name} {ed.preview_img.width()}×{ed.preview_img.height()} · {ed.preview_info.get('total', 0):.2f} s"
         img = self.proxy_image(rect)
+        self._shown_cam = self._proxy_cam if img is not None else None
         if img is not None:
-            p.drawImage(rect, img)
-        sinks = ed.display_sinks()
-        if self.look().get("show_stars", True) and sinks is not None and len(sinks["star_pos"]):
-            self._proxy_stars(p, rect)
+            p.drawImage(rect, img)  # the stars are on it (_draw_stars)
+            self._count_frame(img)
         mode = "PROXY" + ("  ·  rendering…" if ed.backend and ed.backend.busy else "")
         if ed.proxy_status():
             mode += "  ·  " + ed.proxy_status()
         return mode
 
+    def _count_frame(self, img):
+        """A paint showing img: a new frame if it is not the image painted last (repaints of the same image do not count)."""
+        if self.show_fps and img is not self._last_img:
+            self._last_img = img
+            self._shown.append(time.perf_counter())
+
+    def fps(self):
+        """New images shown per second over the last FPS_WINDOW_S (0 when the view is still)."""
+        now = time.perf_counter()
+        ts = [t for t in self._shown if now - t < FPS_WINDOW_S]
+        if len(ts) < 2:
+            return 0.0
+        return (len(ts) - 1) / max(ts[-1] - ts[0], 1e-6)
+
     def _paint_marks(self, p, rect):
         """Selected / followed sink rings and the thirds grid (editor only, never in the renders)."""
         ed = self.ed
+        cam = self._shown_cam or ed.live  # the rings on the sinks of the image shown, which may lag the live camera
         for sink, col, rad in ((ed.selected, QColor(255, 255, 255, 200), 8.0), (ed.live.follow, QColor(80, 230, 230), 11.0)):
-            pt = ed.sink_position(sink)
+            pt = ed.sink_position(sink, cam.dump)
             if pt is None:
                 continue
-            sx, sy, z = project(ed.live, pt[None], rect.width(), rect.height())
+            sx, sy, z = project(cam, pt[None], rect.width(), rect.height())
             if z[0] > ZNEAR:
                 p.setPen(QPen(col, 1.5))
                 p.drawEllipse(QPointF(rect.left() + sx[0], rect.top() + sy[0]), rad, rad)
@@ -225,25 +277,29 @@ class Viewfinder(QtWidgets.QWidget):
             txt = f"◎ {ed.sink_label(ed.live.follow)} · {'ride along' if ed.live.ride else 'look at'}"
             p.drawText(QPointF(rect.right() - p.fontMetrics().horizontalAdvance(txt) - 8, rect.top() + 32), txt)
 
-    def _proxy_stars(self, p, rect):
-        ed = self.ed
-        sinks = ed.display_sinks()
-        pos = sinks["star_pos"]
-        sx, sy, z = project(ed.live, pos, rect.width(), rect.height())
-        ok = (z > ZNEAR) & (sx >= 0) & (sx < rect.width()) & (sy >= 0) & (sy < rect.height())
+    def _draw_stars(self, img, st, pos, mass, exposure, pc_per_unit):
+        """
+        The stars of the proxy on its image (worker thread: a QImage, no widget): the dots of
+        the renders without PSF (StarLight.dots), sizes relative to the image width (the
+        same on screen, the image filling the view); a few brightness levels and
+        temperature bins, each drawn in one call.
+        """
+        W, H = img.width(), img.height()
+        sx, sy, z = project(st, pos, W, H)
+        ok = (z > ZNEAR) & (sx >= 0) & (sx < W) & (sy >= 0) & (sy < H)
         if not ok.any():
             return
-        # the dots of the renders without PSF (StarLight.dots), sizes relative to the frame
-        # width; a few brightness levels and temperature bins, each drawn in one call
-        sl = ed.starlight
-        lum, T = sl.luminosities(sinks["star_mass"][ok])
-        F = sl.fluxes(ed.live, pos[ok], lum, None, ed.pc_per_unit())
-        b, _, _, _ = sl.dots(F, ed.live_exposure(rect.width(), rect.height()))
-        scale = rect.width() / sl.DOT_REF_WIDTH
+        sl = self.ed.starlight  # its photometry only reads tables
+        lum, T = sl.luminosities(mass[ok])
+        F = sl.fluxes(st, pos[ok], lum, None, pc_per_unit)
+        b, _, _, _ = sl.dots(F, exposure)
+        scale = W / sl.DOT_REF_WIDTH
         level = np.minimum((b * 6).astype(int), 5)
         tbin = np.clip(np.digitize(np.log10(T), np.linspace(3.4, 4.5, 7)), 0, 7)
         cols = np.clip(sl.colours(10 ** np.linspace(3.3, 4.6, 8)), 0, 1) ** (1 / 2.2)
-        X, Y = rect.left() + sx[ok], rect.top() + sy[ok]
+        X, Y = sx[ok], sy[ok]
+        p = QPainter(img)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         for lv in range(6):
             for tb in range(8):
                 m = (level == lv) & (tbin == tb) & (b > 0.5 / 255)
@@ -251,6 +307,7 @@ class Viewfinder(QtWidgets.QWidget):
                     v = (lv + 0.5) / 6
                     r = (sl.DOT_R0 + sl.DOT_R1 * v) * scale
                     draw_dots(p, X[m], Y[m], r, QColor.fromRgbF(*cols[tb], sl.DOT_A0 + sl.DOT_A1 * v))
+        p.end()
 
     # -- events
 

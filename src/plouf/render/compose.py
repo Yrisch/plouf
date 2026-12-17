@@ -66,20 +66,48 @@ def lut32(name):
     return _LUTS8[key]
 
 
+# the instant views' colour index, without a log per pixel: a table indexed by the top
+# FAST_BITS bits of the float32 column (sign, exponent, the first mantissa bits), each entry
+# gas_index of the middle of its bucket. Buckets are 2^-(FAST_BITS - 9) wide in relative
+# terms (~1e-4 dex): a pixel is at most one colormap step off, on a step boundary only.
+FAST_BITS = 21
+_FAST_SHIFT = 32 - FAST_BITS
+_FAST_TABLES = {}  # (kind, clim[, cmap]) -> table, a few kept (rebuilt in ~30 ms when the colour range changes)
+
+
+def _fast_table(key, build):
+    t = _FAST_TABLES.get(key)
+    if t is None:
+        if len(_FAST_TABLES) >= 8:
+            _FAST_TABLES.pop(next(iter(_FAST_TABLES)))
+        t = _FAST_TABLES[key] = build()
+    return t
+
+
+def _index_table(clim):
+    def build():
+        mid = (np.arange(2**FAST_BITS, dtype=np.uint32) << _FAST_SHIFT) | np.uint32(1 << (_FAST_SHIFT - 1))
+        with np.errstate(invalid="ignore"):
+            return gas_index(mid.view(np.float32).astype(np.float64), clim)  # negative and NaN buckets: index 0
+
+    return _fast_table(("index", tuple(clim)), build)
+
+
+def _colour_table(clim, cmap):
+    return _fast_table(("rgb32", tuple(clim), cmap), lambda: lut32(cmap)[_index_table(clim)])
+
+
+def _fast_bits(sigma):
+    """Bucket of each pixel in the fast tables: the top FAST_BITS bits of its float32 value."""
+    return np.ascontiguousarray(sigma, dtype=np.float32).view(np.uint32) >> np.uint32(_FAST_SHIFT)
+
+
 def gas_index_fast(sigma, clim):
     """
-    gas_index in float32 (~2.5x faster on a full HD frame), for the instant views only:
-    rounding may put a pixel one colormap step away from gas_index. Never for the renders.
+    gas_index for the instant views only (a table lookup, no log: ~10x faster on a full HD
+    frame): a pixel can be one colormap step away from gas_index. Never for the renders.
     """
-    lo, hi = clim
-    v = np.maximum(np.asarray(sigma, dtype=np.float32), np.float32(1e-30))
-    with np.errstate(divide="ignore", invalid="ignore"):
-        np.log10(v, out=v)
-        v -= np.float32(lo)
-        v *= np.float32(255 / max(hi - lo, 1e-6))
-    np.nan_to_num(v, copy=False, nan=0.0)
-    np.clip(v, 0, 255, out=v)
-    return v.astype(np.uint8)
+    return _index_table(clim)[_fast_bits(sigma)]
 
 
 def gas_rgb(sigma, clim, cmap):
@@ -127,14 +155,20 @@ def splat_sph(pts, h, weights, state, nx, ny, dtype=np.float64):
     upsampled and summed. Much cheaper than the kernel splatting of render/sph.py (tens of
     ms for 400k particles in a full HD frame), within ~0.1 dex of it. Units as splat_column.
     dtype of the result: the grids are float32; the viewfinder takes them as they are.
+    Proxy only (instant views): it projects in float32 (the sample's positions are float32
+    anyway), as project() does with the lens shift, culling as early as possible.
     """
-    sx, sy, z = project(state, pts, nx, ny)
-    ok = np.isfinite(sx) & (z > ZNEAR)
-    pix = pixel_size(state, np.where(ok, z, 1.0), ny)
-    sig = np.maximum(SPLAT_SIGMA_H * h / pix, SPLAT_SIGMA_MIN)
-    ok &= (sx + 3 * sig > 0) & (sx - 3 * sig < nx) & (sy + 3 * sig > 0) & (sy - 3 * sig < ny)
-    sx, sy, sig, pix = sx[ok], sy[ok], sig[ok], pix[ok]
-    w = (weights[ok] if np.ndim(weights) else np.full(len(sx), float(weights))) / pix**2
+    sx, sy, ipix, front = _project_f32(state, pts, nx, ny)
+    f32 = np.float32
+    sig = np.asarray(h, dtype=f32)[front]
+    sig *= ipix
+    sig *= f32(SPLAT_SIGMA_H)
+    np.maximum(sig, f32(SPLAT_SIGMA_MIN), out=sig)
+    m = 3 * sig
+    ok = np.flatnonzero((sx + m > 0) & (sx - m < nx) & (sy + m > 0) & (sy - m < ny))
+    sx, sy, sig, ipix = sx[ok], sy[ok], sig[ok], ipix[ok]
+    w = ipix * ipix  # weight / pixel area at the particle depth
+    w *= np.asarray(weights, dtype=f32)[front][ok] if np.ndim(weights) else f32(weights)
     nlev = max(0, int(math.log2(max(nx, ny) / 8)))
     lam = np.log2(sig / SPLAT_SIGMA_MIN)
     lev = np.clip(np.floor(lam), 0, nlev).astype(np.int16)
@@ -160,6 +194,29 @@ def splat_sph(pts, h, weights, state, nx, ny, dtype=np.float64):
             else:
                 acc += img
     return acc.astype(dtype, copy=False) if acc is not None else np.zeros((ny, nx), dtype)
+
+
+def _project_f32(state, pts, nx, ny):
+    """
+    project() in float32 for the proxy splat: (sx, sy, ipix, front) of the points in front
+    of the camera (front: their indices), ipix = 1 / pixel size at their depth [px per code
+    unit]. Same screen coordinates as project (lens shift included), to float32 rounding.
+    """
+    f32 = np.float32
+    d, r, u = state.basis()
+    rel = np.asarray(pts, dtype=f32) - state.pos.astype(f32)
+    z = rel @ d.astype(f32)
+    front = np.flatnonzero(z > ZNEAR)
+    rel, z = rel[front], z[front]
+    th = math.tan(math.radians(state.fov) / 2)
+    ipix = f32(ny / (2 * th)) / z
+    sx = rel @ r.astype(f32)
+    sx *= ipix
+    sx += f32(0.5 * nx * (1.0 - state.shift))
+    sy = rel @ u.astype(f32)
+    sy *= -ipix
+    sy += f32(0.5 * ny)
+    return sx, sy, ipix, front
 
 
 def _deposit_bilinear(x, y, w, nx, ny):
@@ -307,19 +364,22 @@ def compose(sigma, state, look, sinks=None, star_layer=None, label=None):
 def proxy_frame(sigma, state, look, sinks=None):
     """
     The viewfinder proxy's frame: (ny, nx) uint32 0xffRRGGBB pixels (QImage Format_RGB32).
-    compose()'s instant path with the colour index in float32 (gas_index_fast) and the
-    colormap gathered as packed pixels (lut32): ~5x cheaper on a full HD frame. Pixels are
-    those of compose except where the float32 rounding moves the index by one step.
-    Approximate on purpose: never for a real render (those go through compose).
+    compose()'s instant path with the packed pixels read straight from a table indexed by
+    the float32 bits of the column (gas_index_fast, no log per pixel): ~10x cheaper on a
+    full HD frame. Pixels are those of compose except where the index is one step off (on a
+    colormap step boundary). Approximate on purpose: never for a real render (compose).
     """
     ny, nx = sigma.shape
     show_gas = look.get("show_gas", True)
-    idx = gas_index_fast(sigma, state.clim) if show_gas else None
-    out = lut32(look["cmap"])[idx] if show_gas else np.full((ny, nx), 0xFF000000, np.uint32)
+    bits = _fast_bits(sigma) if show_gas else None
+    out = _colour_table(state.clim, look["cmap"])[bits] if show_gas else np.full((ny, nx), 0xFF000000, np.uint32)
     if look.get("show_cores", True) and sinks is not None and len(sinks["core_pos"]):
         sx, sy, rad, col = sink_discs(state, look, sinks, nx, ny)
         pix, T = disc_cover(ny, nx, sx, sy, rad)
-        bg = lut(look["cmap"])[idx.reshape(-1)[pix]].astype(np.float64) if show_gas else np.zeros((len(pix), 3))
+        if show_gas:
+            bg = lut(look["cmap"])[_index_table(state.clim)[bits.reshape(-1)[pix]]].astype(np.float64)
+        else:
+            bg = np.zeros((len(pix), 3))
         c = _quantize(np.asarray(col, dtype=float) + (bg - np.asarray(col, dtype=float)) * T[:, None]).astype(np.uint32)
         out.reshape(-1)[pix] = np.uint32(0xFF000000) | (c[:, 0] << 16) | (c[:, 1] << 8) | c[:, 2]
     return out

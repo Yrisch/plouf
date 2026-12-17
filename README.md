@@ -123,6 +123,8 @@ Viewfinder: LMB orbit · Shift+LMB/MMB pan · RMB/Ctrl+LMB look around · wheel 
 Ctrl+wheel fov · Alt+wheel dolly-zoom · WASD/RF fly · Q/E roll (Shift ×5).
 AZERTY keyboards: `View → Keyboard layout` or `--keyboard azerty` (remembered) gives
 ZQSD/RF fly · A/E roll, and &/"/è for the 1/3/7 world views.
+`View → Show frame rate` (off by default, remembered) shows in the view mode how many new
+images per second reach the view, and how long the last proxy took to draw.
 World view: click an end of the axis gizmo (bottom left) to look from that side (+X, -Y, ...),
 click it again for the opposite side; 1/3/7 front/side/top, F frame all.
 Global: K key · Del delete key · Ctrl+T segment duration · Space play · Shift+Space play until the next key · ←/→ frame · PgUp/PgDn keys · Esc reset the
@@ -149,8 +151,9 @@ of its kernel's width on screen: the proxy is sharp where the gas is dense, smoo
 is diffuse, within ~0.1 dex of the real render. It is drawn at the view's resolution (up to
 full HD) once the view stops changing for 0.2 s, coarser and from half of the sample while
 you move or play. The proxy is drawn in a background thread, so the window never waits for
-it: while you move, the view shows the last proxy drawn until the next one is ready. To be
-fast, the proxy picks its colours in single precision, so a pixel can be one colormap step
+it: while you move, the view shows the last proxy drawn until the next one is ready (about
+25 per second for a 400k sample). To be fast, the proxy is projected in single precision and
+picks its colours from a table (no logarithm per pixel), so a pixel can be one colormap step
 off. The real renders (preview, image export, movie) always keep full precision.
 
 ### Dump formats

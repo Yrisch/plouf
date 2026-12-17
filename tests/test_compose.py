@@ -158,3 +158,19 @@ def test_renders_keep_full_precision():
     sig = np.array([[edge * (1 - 1e-9), edge * (1 + 1e-9)]])
     idx = gas_index(sig, st.clim)
     assert idx[0, 1] - idx[0, 0] == 1
+
+
+def test_proxy_projection_in_float32_is_project():
+    """splat_sph's float32 projection: project()'s screen positions (lens shift included), behind the camera dropped."""
+    from plouf.path.camera import project
+    from plouf.render.compose import _project_f32
+
+    st = view()
+    st.shift = 0.1
+    pts = np.random.default_rng(2).normal(scale=4.0, size=(2000, 3))
+    sx, sy, ipix, front = _project_f32(st, pts, 320, 180)
+    rx, ry, z = project(st, pts, 320, 180)
+    np.testing.assert_array_equal(front, np.flatnonzero(np.isfinite(rx)))
+    np.testing.assert_allclose(sx, rx[front], rtol=1e-5, atol=1e-2)  # float32: ~1e-6 relative (far off-screen too)
+    np.testing.assert_allclose(sy, ry[front], rtol=1e-5, atol=1e-2)
+    np.testing.assert_allclose(1 / ipix, pixel_size(st, z[front], 180), rtol=1e-5)

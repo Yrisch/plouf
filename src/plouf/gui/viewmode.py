@@ -62,8 +62,35 @@ HELP = (  # (keys, action) rows of the key help (H); "{fly}" is the layout's fly
 class ViewCanvas(Viewfinder):
     """The view of the view mode: a Viewfinder filling the widget, with its own HUD."""
 
+    def __init__(self, ed):
+        super().__init__(ed)
+        self._fps_text = ""
+        # with the frame rate shown: repaint when its text changes, so it falls to 0 once the view is still
+        self._fps_timer = QTimer(self, interval=500)
+        self._fps_timer.timeout.connect(self._fps_tick)
+
     def look(self):
         return self.ed.look
+
+    def set_show_fps(self, on):
+        self.show_fps = bool(on)
+        self._shown.clear()
+        self._last_img = None
+        if self.show_fps:
+            self._fps_timer.start()
+        else:
+            self._fps_timer.stop()
+        self.update()
+
+    def fps_text(self):
+        txt = f"{self.fps():.1f} fps"
+        if self.proxy_ms is not None:
+            txt += f"  ·  proxy {self.proxy_ms:.0f} ms"
+        return txt
+
+    def _fps_tick(self):
+        if self.fps_text() != self._fps_text:
+            self.update()
 
     def _paint_hud(self, p, rect, mode):
         vm = self.ed
@@ -73,6 +100,11 @@ class ViewCanvas(Viewfinder):
         p.setPen(QColor(220, 220, 220))
         p.drawText(QPointF(rect.left() + 8, rect.top() + 16), mode)
         p.drawText(QPointF(rect.left() + 8, rect.bottom() - 8), vm.info_text())
+        if self.show_fps:
+            self._fps_text = self.fps_text()
+            p.setPen(QColor(140, 230, 140))
+            p.drawText(QPointF(rect.left() + 8, rect.top() + 32), self._fps_text)
+            p.setPen(QColor(220, 220, 220))
         hint = "H: keys"
         if vm.playing:
             hint = f"▶ playing {vm.play_rate:g} dumps/s · " + hint
@@ -219,7 +251,7 @@ class ViewMode(QtWidgets.QWidget):
 
     def live_changed(self, from_panel=False):
         self.refine_timer.start()
-        self.canvas.update()
+        self.canvas.view_changed()  # repaints when its proxy is drawn, not once per mouse move
         if not from_panel:
             self.panel.refresh()
 
@@ -235,8 +267,8 @@ class ViewMode(QtWidgets.QWidget):
     def pick_sink(self, state, w, h, x, y):
         return self.ed.pick_sink(state, w, h, x, y)
 
-    def sink_position(self, sink):
-        return self.ed.sink_position(sink, self.live.dump)
+    def sink_position(self, sink, dump=None):
+        return self.ed.sink_position(sink, self.live.dump if dump is None else dump)
 
     def sink_label(self, sink):
         return self.ed.sink_label(sink, self.live.dump, self.look)

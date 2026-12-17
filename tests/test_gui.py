@@ -503,6 +503,108 @@ def test_proxy_updates_while_dragging(qapp, viewer, monkeypatch):
     assert len(shown) >= 5  # ~20 coarse proxies drawn during the drag, each shown
 
 
+def test_frame_rate_option_counts_the_new_images_shown(qapp, viewer, monkeypatch):
+    """View → Show frame rate: off by default (nothing counted), then the new images per second, saved in the settings."""
+    from plouf.gui import viewfinder
+
+    ed, cv = viewer.ed, viewer.canvas
+    assert not ed.fps_action.isChecked() and not cv.show_fps
+    cv.proxy_image()
+    assert wait(qapp, cv.proxy_ready)  # a first proxy to show
+    cv.repaint()
+    assert not cv._shown  # off: nothing counted
+    ed.fps_action.trigger()
+    assert cv.show_fps and ed.settings.value("show_fps", type=bool)
+    cv.repaint()
+    cv.repaint()  # the same image again: not a new frame
+    assert len(cv._shown) == 1
+    for _ in range(5):  # the view changes: each new proxy drawn is a frame
+        viewer.live.turntable(0.01, 0.0)
+        viewer.live_changed()
+        assert wait(qapp, lambda: cv.proxy_ready() and cv._proxy[1] is not cv._last_img)
+        cv.repaint()
+    assert len(cv._shown) == 6 and cv.fps() > 0 and cv.proxy_ms is not None
+    assert "fps" in cv.fps_text() and "proxy" in cv.fps_text()
+    monkeypatch.setattr(viewfinder.time, "perf_counter", lambda t=time.perf_counter() + 2: t)
+    assert cv.fps() == 0.0  # still for more than the window
+    ed.fps_action.trigger()
+    assert not cv.show_fps and not ed.settings.value("show_fps", type=bool)
+
+
+def test_view_repaints_when_a_new_proxy_is_drawn_not_per_mouse_move(qapp, viewer, monkeypatch):
+    """A camera change asks for its proxy; the view repaints when it is drawn (not to show the previous image again)."""
+    from plouf.gui import viewfinder
+
+    splat = viewfinder.splat_sph
+    monkeypatch.setattr(viewfinder, "splat_sph", lambda *a, **k: (time.sleep(0.02), splat(*a, **k))[1])
+    cv = viewer.canvas
+    cv.proxy_image()
+    assert wait(qapp, cv.proxy_ready)
+    qapp.processEvents()
+    paints = []
+    paint = cv.paintEvent
+
+    def counted(ev):  # a Qt virtual: must return None (PyQt aborts otherwise)
+        paints.append(cv._proxy[1])
+        paint(ev)
+
+    monkeypatch.setattr(cv, "paintEvent", counted)
+    for _ in range(40):  # mouse moves every 2 ms, faster than the proxies
+        viewer.live.turntable(0.002, 0.0)
+        viewer.live_changed()
+        qapp.processEvents()
+        time.sleep(0.002)
+    assert wait(qapp, cv.proxy_ready)
+    qapp.processEvents()
+    images = {id(i) for i in paints}
+    assert 2 <= len(images) and len(paints) <= len(images) + 3  # one paint per new image, not 40
+    assert paints[-1] is cv._proxy[1]  # the last view is shown
+
+
+def test_proxy_stars_are_drawn_with_the_gas_not_ahead_of_it(qapp, viewer):
+    """The star dots are on the proxy image, from its camera: a newer camera (proxy not drawn yet) does not move them."""
+    from plouf.path.camera import project
+
+    cv = viewer.canvas
+    viewer.set_dump(3)  # every sink alive
+    viewer.look.update(sinks="stars", show_gas=False, show_cores=False)  # only the stars, on black
+    viewer.live.exposure = 3.0  # bright dots
+    viewer.live_changed()
+    assert wait(qapp, lambda: viewer.proxy_path == viewer.dump_path() and cv.proxy_ready())
+    sinks = viewer.display_sinks()
+    assert len(sinks["star_pos"]) >= 2
+
+    def stars_at(img, cam):
+        """Bright pixels of img near the stars seen by cam, and elsewhere."""
+        a = np.frombuffer(img.constBits().asstring(img.sizeInBytes()), np.uint8).reshape(img.height(), img.bytesPerLine())
+        lum = a[:, : 4 * img.width()].reshape(img.height(), img.width(), 4)[..., :3].max(axis=2)
+        sx, sy, _ = project(cam, sinks["star_pos"], img.width(), img.height())
+        near = np.zeros(lum.shape, bool)
+        for x, y in zip(sx, sy):
+            if np.isfinite(x) and 0 <= x < img.width() and 0 <= y < img.height():
+                near[max(int(y) - 6, 0) : int(y) + 7, max(int(x) - 6, 0) : int(x) + 7] = True
+        return (lum[near] > 60).sum(), (lum[~near] > 60).sum()
+
+    old = cv._proxy_cam
+    on, off = stars_at(cv._proxy[1], old)
+    assert on > 0 and off == 0  # the stars are on the proxy image, where its camera sees them
+    viewer.live.turntable(0.6, 0.0)  # a new view; its proxy is not drawn yet
+    cv._worker.close()  # (and will not be: the screen keeps showing the previous image)
+    viewer.live_changed()
+    shot = cv.grab().toImage().convertToFormat(QtGui.QImage.Format.Format_RGB32)
+    from plouf.gui.qtutil import fit_rect
+
+    r = fit_rect(cv.width(), cv.height(), viewer.aspect()).toAlignedRect()
+    view = shot.copy(r)
+    p = QtGui.QPainter(view)  # blank the HUD text bands (white text, top and bottom)
+    p.fillRect(0, 0, view.width(), 40, QtGui.QColor(0, 0, 0))
+    p.fillRect(0, view.height() - 24, view.width(), 24, QtGui.QColor(0, 0, 0))
+    p.end()
+    on, off = stars_at(view, old)
+    assert on > 0 and off == 0  # on screen: the stars of the image shown, not of the live camera
+    assert stars_at(view, viewer.live)[1] > 0  # (the live camera would put them elsewhere)
+
+
 def test_sink_mode_in_the_panels(viewer):
     panel = viewer.panel
     assert viewer.look["sinks"] == "markers" and panel.star_racc.isHidden()

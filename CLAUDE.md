@@ -78,6 +78,10 @@ imports shamrock, lazily), so they stay importable and testable without either.
   the latest job runs, stale ones are dropped). The job works on a snapshot (camera copy,
   look copy, sample arrays that are replaced, never modified in place) and never touches
   widgets; `proxy_image` returns the last finished image and asks for the current one.
+  A camera change in the view mode does not repaint (`Viewfinder.view_changed`): it asks
+  for the proxy and the view repaints when it is drawn. Repainting on every mouse move
+  only showed the old image again and starved the worker of the GIL (~9 fps instead of
+  ~25 on a 2.5M particle dump); don't add per-mouse-move repaints or GUI-thread work.
   `compose` without a star layer takes a uint8 fast path that must give the same pixels as
   the float path (tested). Measure before adding per-frame work there.
 
@@ -118,7 +122,7 @@ imports shamrock, lazily), so they stay importable and testable without either.
    scaled by `nx / REF_WIDTH`, so drafts (`--scale`) look like the final movie.
 9. **Stars without PSF look like the proxy**: `StarLight.dots` gives brightness, colour,
    radius and opacity to both the render (`_dots`, RGBA drawn over the gas by `compose`)
-   and the viewfinder proxy (`_proxy_stars`), sizes relative to `DOT_REF_WIDTH`. Change
+   and the viewfinder proxy (`Viewfinder._draw_stars`, drawn by the proxy worker on the proxy image from the same camera snapshot as the gas, so they never lag it), sizes relative to `DOT_REF_WIDTH`. Change
    the dot look there only.
 10. **Auto exposure is a function of path time only** (`stars.star_exposure`, ±0.5 s
    window, clamped ±3 dex), so frames can be rendered in any order or in parallel.
@@ -146,7 +150,8 @@ imports shamrock, lazily), so they stay importable and testable without either.
    decides stars / discs per frame (`look["sinks"]`, `constants.SINK_MODES`). Old path files
    (no `sinks` key) load as `"cluster"` so they render as before; new ones default to markers.
 15. **Real renders keep full precision.** Speed shortcuts (float32, coarser grids or
-   samples, `gas_index_fast`, `lut32`, `proxy_frame`) are for the instant views only
+   samples, `splat_sph`'s float32 projection `_project_f32`, `gas_index_fast` and its
+   float-bits tables, `lut32`, `proxy_frame`) are for the instant views only
    (viewfinder proxy, world view). Everything that makes a real render (`FrameRenderer`,
    the render process, `render_movie`, image exports, the editor previews) keeps float64
    column densities and goes through the exact `compose` path: never route it through a
