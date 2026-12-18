@@ -9,7 +9,7 @@ camera by kernel splatting, as splash does: each gas particle adds its M4 (cubic
 kernel integrated along the line of sight of each pixel, ``m / h^2 F(b / h)``, b being the
 distance from the particle to the pixel's ray (exact in perspective: off the view axis
 the footprint is stretched radially; kernels/sph.py). The dumps are read with the fast
-readers (data/readers.py), so shamrock is not needed; the images match shamrock's to ~1%
+readers (data/readers/), so shamrock is not needed; the images match shamrock's to ~1%
 (tests/test_shamrock.py).
 
 Splatting cost is bounded per particle: a particle whose footprint is larger than
@@ -182,7 +182,7 @@ class NativeSPHScene:
     kind = "sph"
 
     def __init__(self, fmt=None):
-        self.reader = get_reader(fmt)
+        self.reader = get_reader(fmt) if fmt else None  # else from the first dump loaded
         self.path = None
         self.gas = None
 
@@ -191,8 +191,9 @@ class NativeSPHScene:
         return self.gas is not None
 
     def load(self, path, fmt=None):
-        if fmt and fmt != self.reader.name:
-            self.reader = get_reader(fmt)
+        """fmt: the dump format, or None: as before, detected from the first dump."""
+        if (fmt and (self.reader is None or fmt != self.reader.name)) or self.reader is None:
+            self.reader = get_reader(fmt, path)
             self.path = None
         if path == self.path:
             return False

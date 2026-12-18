@@ -9,7 +9,8 @@ from conftest import NGAS, SINK_M, SINK_RACC, SINK_V, sink_pos
 from phantom import write_dump
 
 from plouf.constants import MSUN_G, PC_CM
-from plouf.data.readers import READERS, PhantomReader, get_reader
+from plouf.data.readers import READERS, detect, get_reader, resolve_format
+from plouf.data.readers.phantom import PhantomReader
 
 
 def test_registry():
@@ -18,6 +19,27 @@ def test_registry():
     assert "phantom" in READERS
     with pytest.raises(ValueError, match="unknown dump format 'gadget'.*phantom"):
         get_reader("gadget")
+
+
+def test_the_format_is_detected_from_the_dumps(sim, tmp_path):
+    assert detect(sim.dumps[0]) == "phantom" and detect(sim.dumps[-1]) == "phantom"  # full and small (single precision)
+    assert isinstance(get_reader(path=sim.dumps[-1]), PhantomReader)
+    assert resolve_format(None, sim.dumps) == "phantom" and resolve_format("phantom", ["/not/read"]) == "phantom"
+    for name, data in (("empty", b""), ("text", b"SPH dump? " * 20), ("other_fortran", b"\x18\x00\x00\x00" + bytes(40))):
+        f = tmp_path / name
+        f.write_bytes(data)
+        with pytest.raises(ValueError, match="not a dump plouf can read"):
+            detect(str(f))
+    with pytest.raises(ValueError):
+        detect(str(tmp_path / "missing"))
+
+
+def test_sink_tracks_detect_the_format(sim):
+    """No format given (path files need no "format"): the sink tracks and their cache detect it from the dumps."""
+    from plouf.data.sinktracks import SinkTracks, cache_path
+
+    assert cache_path(sim.dumps) == cache_path(sim.dumps, "phantom")
+    assert SinkTracks.build(sim.dumps).nsink == 4
 
 
 def test_read_sinks(sim):

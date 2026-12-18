@@ -4,82 +4,22 @@
 # plouf is licensed under the CeCILL 2.1 License, see LICENSE for more information
 
 """
-Fast, partial readers of simulation dumps, for what plouf needs without a full load:
-
-* ``read_sinks(path)``: the sink particles (trajectories for cameras following a sink),
-* ``read_gas(path)``: the gas particles (instant proxy views, and the numpy renderer).
-
-With shamrock, the real renders do not use these: they load the dump in shamrock
-(render/backend.py). Without it, the numpy renderer (render/sph.py) renders from read_gas.
-
-A reader is a subclass of DumpReader registered in READERS under its format name
-(``--format`` on the command line, ``"format"`` in the camera path file). To support
-another code (gadget, shamrock dumps, ...), implement the two methods and register it.
+Phantom binary dumps (full and small; https://phantomsph.github.io). Layout: magic
+numbers, file id, 8 header tables (one per data kind: tags then values), then blocks
+(gas and other SPH particles, sinks, ...) whose arrays are each written as a tag record
+followed by a data record, so unneeded arrays are skipped with a seek.
 """
 
 import struct
 
 import numpy as np
 
-
-class DumpReader:
-    """
-    Interface of a fast dump reader. Lengths, masses, times in code units, plus the
-    code units in cgs (``udist`` [cm], ``umass`` [g], ``utime`` [s]).
-    """
-
-    name = None
-    kind = None  # data paradigm of the gas: "sph" (particles with smoothing lengths); picks the scenes (scenes/)
-
-    def read_sinks(self, path):
-        """
-        {"time", "udist", "umass", "utime",
-         "pos" (n,3), "vel" (n,3), "mass" (n,), "racc" (n,)}
-
-        A sink must keep its index in these arrays from one dump to the next (sinks that
-        disappear keep their slot with a mass <= 0); cameras follow sinks by index.
-        """
-        raise NotImplementedError
-
-    def read_gas(self, path):
-        """
-        {"time", "udist", "umass", "utime",
-         "pos" (n,3) float array of every particle slot,
-         "h" (n,) smoothing lengths (|h|, may be <= 0 for dead slots),
-         "alive" (n,) bool (False for accreted / dead particles),
-         "ids" (n,) int64 permanent particle ids, or None (then the slot index is used),
-         "mass" particle mass (scalar or (n,) array)}
-        """
-        raise NotImplementedError
-
-
-# ---------------------------------------------------------------------- phantom
-
+from .base import DumpReader
+from .fortran import FortranFile
 
 # numpy types of the 8 Phantom data kinds: fortran int, int8, int16, int32, int64, default real, real4, real8
 _PHANTOM_KINDS = ("<i4", "<i1", "<i2", "<i4", "<i8", "<f8", "<f4", "<f8")
-
-
-class _FortranFile:
-    def __init__(self, f):
-        self.f = f
-
-    def record_length(self):
-        n = struct.unpack("<i", self.f.read(4))[0]
-        self.f.seek(-4, 1)
-        return n
-
-    def read(self):
-        (n,) = struct.unpack("<i", self.f.read(4))
-        data = self.f.read(n)
-        (n2,) = struct.unpack("<i", self.f.read(4))
-        if n2 != n:
-            raise IOError("corrupted fortran record")
-        return data
-
-    def skip(self):
-        (n,) = struct.unpack("<i", self.f.read(4))
-        self.f.seek(n + 4, 1)
+_MAGIC = (60769, 690706)  # the integers around the default real in the first record
 
 
 class PhantomReader(DumpReader):
@@ -93,9 +33,25 @@ class PhantomReader(DumpReader):
     name = "phantom"
     kind = "sph"
 
+    @classmethod
+    def sniff(cls, path):
+        """The first record: magic int, a default real (4 or 8 bytes: small or full dump), then the magic ints of Phantom."""
+        try:
+            with open(path, "rb") as fh:
+                head = fh.read(4 + 24)
+        except OSError:
+            return False
+        if len(head) < 24:
+            return False
+        (n,) = struct.unpack("<i", head[:4])
+        if n not in (20, 24) or struct.unpack("<i", head[4:8])[0] != _MAGIC[0]:
+            return False
+        rest = head[8 + (n - 16) : 4 + n]  # after the real
+        return len(rest) == 12 and struct.unpack("<i", rest[:4])[0] == _MAGIC[1]
+
     def _open(self, fh):
         """Parse up to the block table. Returns (fortran file, header, [(n, nums)], kinds)."""
-        ff = _FortranFile(fh)
+        ff = FortranFile(fh)
         single = ff.record_length() == 4 * 4 + 4  # small dumps: default reals in single precision
         kinds = list(_PHANTOM_KINDS)
         if single:
@@ -184,17 +140,3 @@ class PhantomReader(DumpReader):
             mass=float(header["massoftype"][0]) if "massoftype" in header else 1.0,
         )
         return out
-
-
-# ---------------------------------------------------------------------- registry
-
-READERS = {PhantomReader.name: PhantomReader}
-DEFAULT_FORMAT = "phantom"
-
-
-def get_reader(fmt=None):
-    fmt = fmt or DEFAULT_FORMAT
-    try:
-        return READERS[fmt]()
-    except KeyError:
-        raise ValueError(f"unknown dump format {fmt!r} (known: {', '.join(READERS)})") from None

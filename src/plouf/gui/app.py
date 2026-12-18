@@ -57,7 +57,7 @@ from PyQt6.QtGui import QColor
 
 from ..constants import AU_PER_PC
 from ..data.proxycache import ProxyCache
-from ..data.readers import READERS, get_reader
+from ..data.readers import READERS, get_reader, resolve_format
 from ..data.sinktracks import cache_path, split_sinks
 from ..path.camera import ZNEAR, CamState, project
 from ..path.campath import CameraPath, make_orbit
@@ -128,6 +128,7 @@ class Editor(QtWidgets.QMainWindow):
         self.tracks_dumps = None
         self.tracks_status = "no simulation dumps"
         self._tracks_job = None
+        self._format = (None, None)  # (first dump, its detected format): dump_format
 
         self.mode = None  # "view" or "movie", see set_mode
         self.starlight = StarLight()  # star colours / auto exposure in the editor
@@ -453,7 +454,7 @@ class Editor(QtWidgets.QMainWindow):
         self.tracks_dumps = None
         self.path.set_tracks(None)
         self.tracks_status = "reading sink trajectories…"
-        job = TracksBuilder(dumps, self.path.format)
+        job = TracksBuilder(dumps, self.dump_format())
         job.progress.connect(self._tracks_progress)
         job.done.connect(self._tracks_done)
         self._tracks_job = job
@@ -476,7 +477,7 @@ class Editor(QtWidgets.QMainWindow):
         self.tracks, self.tracks_dumps = tr, dumps
         if tuple(self.path.dumps) == dumps:
             self.path.set_tracks(tr)
-            self.render_client.send_tracks(cache_path(list(dumps), self.path.format))
+            self.render_client.send_tracks(cache_path(list(dumps), self.dump_format()))
             self.statusBar().showMessage(f"sink trajectories: {tr.nsink} sinks in {tr.ndump} dumps", 5000)
             self.path_edited()
         else:
@@ -484,14 +485,32 @@ class Editor(QtWidgets.QMainWindow):
 
     # ------------------------------------------------------------------ proxy samples (instant views)
 
+    def dump_format(self):
+        """
+        The dumps' format: the path's (or --format), else detected from the first dump
+        (cached; None with a status message if no reader knows it).
+        """
+        if self.path.format or not self.path.dumps:
+            return resolve_format(self.path.format, ())
+        first = self.path.dumps[0]
+        if self._format[0] != first:
+            try:
+                self._format = (first, resolve_format(None, [first]))
+            except (ValueError, OSError) as e:
+                self._format = (first, None)
+                self.statusBar().showMessage(str(e), 10000)
+        return self._format[1]
+
     def ensure_proxy(self):
-        """Proxy cache with the fast reader of the path's dump format."""
-        fmt = self.path.format
+        """Proxy cache with the fast reader of the dumps' format."""
+        fmt = self.dump_format()
         if self.proxy is not None and self.proxy.reader.name == fmt:
             return
         if self.proxy is not None:
             self.proxy.close()
         try:
+            if fmt is None:  # dumps of no known format (dump_format said so)
+                raise ValueError("unknown dump format")
             reader = get_reader(fmt)
         except ValueError as e:
             self.proxy = None
@@ -819,7 +838,7 @@ class Editor(QtWidgets.QMainWindow):
         nx, ny = self.preview_size()
         rid = self.render_client.request(
             self.live, self.path.dump_path(self.live), nx, ny, self.path.look, exposure=self.live_exposure(nx, ny),
-            fmt=self.path.format,
+            fmt=self.dump_format(),
         )
         self.pending = {rid: key}
         self.viewfinder.update()
@@ -871,7 +890,7 @@ class Editor(QtWidgets.QMainWindow):
         nx, ny = self.path.resolution
         rid = self.render_client.request(
             self.live, self.path.dump_path(self.live), nx, ny, self.path.look, keep=True, exposure=self.live_exposure(nx, ny),
-            fmt=self.path.format,
+            fmt=self.dump_format(),
         )
         self.exports[rid] = fname
         self.statusBar().showMessage(f"rendering {nx}×{ny} frame…")
@@ -1086,7 +1105,7 @@ def main():
     )  # fmt: skip
     ap.add_argument("--sample", type=int, default=400_000, help="particles kept for the instant proxy views")
     ap.add_argument(
-        "--format", choices=list(READERS), default=None, help="dump format for the fast readers (default: the path's, phantom)"
+        "--format", choices=list(READERS), default=None, help="dump format (default: the path's, else detected from the dumps)"
     )
     ap.add_argument(
         "--proxy-cache", type=int, default=1024, help="memory for the proxy samples of the dumps, MB (default 1024)"

@@ -182,7 +182,7 @@ class CameraPath:
     resolution: tuple = (1920, 1080)
     dumps: list = field(default_factory=list)
     look: dict = field(default_factory=lambda: dict(DEFAULT_LOOK))
-    format: str = "phantom"  # dump format for the fast readers (data/readers.py)
+    format: str = None  # dump format (data/readers/), or None: detected from the dumps
 
     def __post_init__(self):
         self._interp = None
@@ -462,7 +462,7 @@ class CameraPath:
             resolution=tuple(d.get("resolution", (1920, 1080))),
             dumps=list(d.get("dumps", [])),
             look=look,
-            format=d.get("format", "phantom"),
+            format=d.get("format"),
         )
         # files from before per-key ease: the global "ease in/out" eased the first key
         old_ease = p.look.pop("ease", None)

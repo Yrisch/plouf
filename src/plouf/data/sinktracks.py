@@ -6,7 +6,7 @@
 """
 Sink trajectories through a series of dumps, for cameras that follow a sink.
 
-The sinks are read with the fast reader of the dump format (data/readers.py: only the
+The sinks are read with the fast reader of the dump format (data/readers/: only the
 header and the sink block, a few ms per dump instead of seconds for a full load).
 
 SinkTracks holds the positions / velocities of every sink in every dump and gives a
@@ -21,7 +21,7 @@ import os
 import numpy as np
 
 from ..constants import DEFAULT_SINK_MODE, MSUN_G, PC_CM, STAR_MAX_RACC_PC
-from .readers import DEFAULT_FORMAT, get_reader
+from .readers import get_reader, resolve_format
 
 
 def split_sinks(id, pos, mass, racc, pc_per_unit, look=None):  # noqa: A002 (the key of the sink dicts)
@@ -73,7 +73,9 @@ def _cache_key(dumps, fmt):
     return h.hexdigest()[:20]
 
 
-def cache_path(dumps, fmt=DEFAULT_FORMAT):
+def cache_path(dumps, fmt=None):
+    """The npz cache of the sink tracks of these dumps (fmt: their format, None: detected)."""
+    fmt = resolve_format(fmt, dumps)
     base = os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache"))
     return os.path.join(base, "plouf", f"sinks_{_cache_key(dumps, fmt)}.npz")
 
@@ -116,7 +118,9 @@ class SinkTracks:
         return cls(z["time"], *f8, units)
 
     @classmethod
-    def build(cls, dumps, progress=None, use_cache=True, fmt=DEFAULT_FORMAT):
+    def build(cls, dumps, progress=None, use_cache=True, fmt=None):
+        """fmt: the dumps' format, None: detected from the first one."""
+        fmt = resolve_format(fmt, dumps)
         cp = cache_path(dumps, fmt)
         reader = get_reader(fmt)
         if use_cache and os.path.exists(cp):

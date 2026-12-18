@@ -8,7 +8,7 @@ Proxy particle samples of the dumps, read in the background and kept in memory.
 
 The instant views of the editor (viewfinder proxy, world view) splat a sample of the gas
 particles. Each dump's sample is read directly with the fast reader of the dump format
-(data/readers.py, no shamrock), so scrubbing and playing the timeline shows the gas of
+(data/readers/, no shamrock), so scrubbing and playing the timeline shows the gas of
 the right dump at once, while shamrock only loads a dump for the real renders.
 
 Sample: the n living particles with the lowest rank, the rank being a fixed hash of the
@@ -117,7 +117,7 @@ class ProxyCache:
         self.load_time = 0.0
         self._cond = threading.Condition()
         self._stop = False
-        # worker processes rebuild the reader from its registered name (data/readers.py READERS)
+        # worker processes rebuild the reader from its registered name (data/readers/ READERS)
         self._pool = None
         if processes:
             self._pool = ProcessPoolExecutor(

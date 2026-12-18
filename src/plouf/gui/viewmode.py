@@ -521,7 +521,7 @@ class ViewMode(QtWidgets.QWidget):
             return
         nx, ny = self.preview_size()
         rid = self.render_client.request(
-            self.live, self.dump_path(), nx, ny, self.look, exposure=self.live_exposure(nx, ny), fmt=self.ed.path.format
+            self.live, self.dump_path(), nx, ny, self.look, exposure=self.live_exposure(nx, ny), fmt=self.ed.dump_format()
         )
         self.pending = {rid: key}
         self.canvas.update()
@@ -557,7 +557,7 @@ class ViewMode(QtWidgets.QWidget):
         nx = int(self.export_width)
         ny = max(1, int(round(nx / self.aspect())))
         rid = self.render_client.request(
-            self.live, self.dump_path(), nx, ny, self.look, keep=True, exposure=self.live_exposure(nx, ny), fmt=self.ed.path.format
+            self.live, self.dump_path(), nx, ny, self.look, keep=True, exposure=self.live_exposure(nx, ny), fmt=self.ed.dump_format()
         )
         self.exports[rid] = fname
         self.ed.statusBar().showMessage(f"rendering {nx}×{ny} image…")

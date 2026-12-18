@@ -6,5 +6,5 @@
 """
 plouf's own renderers, one module per data paradigm (sph.py: SPH particles), for when
 shamrock is not installed or has no solver for the data. They read the dumps with the
-fast readers (data/readers.py) and draw with the numba kernels (kernels/).
+fast readers (data/readers/) and draw with the numba kernels (kernels/).
 """

@@ -162,10 +162,11 @@ off. The real renders (preview, image export, movie) always keep full precision.
 ### Dump formats
 
 The fast readers (gas sample for the proxy, sinks for the trajectories) are pluggable:
-`src/plouf/data/readers.py` defines `DumpReader` (`read_gas`, `read_sinks`) and the `READERS`
-registry. `phantom` is the only one so far and the default; the format is stored in the
-path file (`"format"`) and can be set with `--format`. Supporting another code (gadget,
-shamrock dumps, ...) means adding a reader there. Each reader also says which kind of
+`src/plouf/data/readers/` holds one module per simulation code, each a `DumpReader`
+(`sniff`, `read_gas`, `read_sinks`) registered in `READERS`. `phantom` is the only one so
+far. The format is detected from the dumps (each reader recognises its files); `--format`
+or a `"format"` in the path file overrides it. Supporting another code (gadget, RAMSES,
+shamrock dumps, ...) means adding a reader module there. Each reader also says which kind of
 data its dumps hold (`kind`: `sph` today; AMR or moving mesh data would be new kinds,
 with their own scenes). The real renders load the dumps through a *scene*
 (`src/plouf/scenes/`): shamrock's (`scenes/shamrock/sph.py`), or, without shamrock, the

@@ -267,4 +267,4 @@ def test_old_files_get_the_new_look_defaults_and_per_key_ease():
     assert "ease" not in q.look
     assert [k.state.ease for k in q.keyframes] == [True, False]  # the old global ease eased the first key
     assert [k.stretch for k in q.keyframes] == [1, 1]
-    assert q.format == "phantom"
+    assert q.format is None  # detected from the dumps

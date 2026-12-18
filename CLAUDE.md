@@ -33,7 +33,7 @@ Without `--path` the window opens in the view mode, with it in the movie editor.
 ```
 src/plouf/
   constants.py, path/      camera, camera paths: no data paradigm
-  data/                    dump readers (DumpReader.kind: the paradigm), sink tracks, proxy cache
+  data/                    readers/ (one module per simulation code, format detection), sink tracks, proxy cache
   kernels/                 the heavy loops, numba, one implementation each, by domain
   scenes/                  a dump loaded and rendered as columns: interface + registry
     shamrock/<kind>.py     through shamrock, one module per shamrock solver
@@ -48,7 +48,7 @@ src/plouf/
 | `constants.py` | units (cgs), `SINK_MODES`, `STAR_MAX_RACC_PC` (default star / core threshold of the cluster mode) | — |
 | `path/camera.py` | `CamState`, camera maths (`basis`, orbit/turntable/look/level, `_keep_hint`), `project`, `unproject_delta`, `frustum_corners`, `stereo_eyes` | numpy |
 | `path/campath.py` | `SerialHermite`, `Smoothstep`, `Keyframe`, `CameraPath` (keys → state at t, following, `retime_segment`), `make_orbit`, `DEFAULT_LOOK` | path |
-| `data/readers.py` | fast partial dump readers: `DumpReader` (`name`, `kind`), `PhantomReader`, `READERS`, `get_reader` | numpy |
+| `data/readers/` | fast partial dump readers, one module per simulation code: `base.py` (`DumpReader`: `name`, `kind`, `sniff`, `read_sinks`, `read_gas`), `fortran.py` (`FortranFile`), `phantom.py` (`PhantomReader`); `__init__.py`: `READERS`, `detect`, `resolve_format`, `get_reader` | numpy |
 | `data/sinktracks.py` | `SinkTracks`: every sink in every dump, Hermite positions, `raw_at` / `sinks_at(dump, look)`, `split_sinks` (sink modes), npz cache in `~/.cache/plouf/` | data, constants |
 | `data/proxycache.py` | `proxy_sample` (fixed-rank gas sample with grown smoothing lengths), `ProxyCache` (LRU, prefetch by reader threads, in worker processes for the editor) | data, constants |
 | `kernels/sph.py` | M4 column kernel (`kernel_column`, `F_Q2` table, `stamp_q2`), `deposit_stamps` (any widths, bands of rows in parallel), `deposit_whole` | numpy, numba |
@@ -72,7 +72,7 @@ Imports inside the package are relative. Dependency rules:
 * `kernels/` imports only numpy, scipy and numba: no camera, look or scene (callers turn
   them into numbers), so kernels serve any paradigm;
 * `path/`, `render/` and the GUI know no paradigm: they see columns, samples and sinks;
-  what is specific to SPH lives in `data/readers.py`, `data/proxycache.py`,
+  what is specific to SPH lives in `data/readers/`, `data/proxycache.py`,
   `kernels/sph.py` and `scenes/*/sph.py`;
 * the real-render path (`render/frame.py`, `render/server.py`, `render_movie.py`,
   `scenes/`) never imports `render/proxy.py` (tested).
@@ -205,9 +205,11 @@ Imports inside the package are relative. Dependency rules:
   arrays and numbers, not a camera or a look. Test it in `tests/test_kernels.py` against
   an independent reference (the formula in numpy, a brute-force loop, a conservation
   law). Vectorised numpy that is already fast enough stays numpy where it is.
-* **New dump format** (same paradigm): subclass `DumpReader` in `data/readers.py`, set
-  `kind`, implement `read_sinks` and `read_gas` (shapes and units in the docstrings, `h`
-  included for SPH), register it in `READERS`. Add a synthetic dump writer next to
+* **New dump format** (same paradigm): a module in `data/readers/` with a `DumpReader`
+  subclass: `name`, `kind`, `sniff(path)` (recognise its files from their first bytes,
+  cheaply, never raising: the format is detected from the dumps, `--format` / the path's
+  `"format"` only override it), `read_sinks` and `read_gas` (shapes and units in
+  `base.py`, `h` included for SPH); register it in `READERS`. Add a synthetic dump writer next to
   `tests/phantom.py`. If shamrock should render it, teach the shamrock scene of that kind
   to load it.
 * **Adding a data paradigm** (AMR cells, moving mesh cells, ...): a reader with the new

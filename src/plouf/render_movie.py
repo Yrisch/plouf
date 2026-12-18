@@ -23,6 +23,7 @@ import subprocess
 import sys
 import time
 
+from .data.readers import READERS, resolve_format
 from .data.sinktracks import SinkTracks
 from .path.camera import stereo_eyes
 from .path.campath import CameraPath
@@ -44,7 +45,8 @@ def main():
     ap.add_argument("--mp4", default=None, help="encode the frames into this movie with ffmpeg at the end")
     ap.add_argument("--crf", type=int, default=18, help="x264 quality for --mp4 (lower is better)")
     ap.add_argument("--skip-existing", action="store_true")
-    ap.add_argument("--format", default=None, help="dump format of the fast sink reader (default: the path's)")
+    ap.add_argument("--format", choices=list(READERS), default=None,
+                    help="dump format (default: the path's, else detected from the dumps)")  # fmt: skip
     ap.add_argument("--stereo", type=float, nargs="?", const=4.0, default=None, metavar="ANGLE",
                     help="stereo pair, eyes ANGLE degrees apart seen from the target (default 4): even files left, odd right")  # fmt: skip
     args = ap.parse_args()
@@ -69,7 +71,7 @@ def main():
         b = min(int(sb), n) if sb else n
     frames = range(a, b)
 
-    fmt = args.format or path.format
+    fmt = resolve_format(args.format or path.format, path.dumps)
     scene = make_scene(args.engine, args.sycl, fmt)
     print(f"renderer: {scene.name} ({scene.kind})", flush=True)
     renderer = FrameRenderer(scene)

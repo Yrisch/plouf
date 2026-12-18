@@ -11,7 +11,7 @@ later) and on the engine that integrates the columns:
     shamrock/<kind>.py   through shamrock (MPI + SYCL), one module per shamrock solver
     native/<kind>.py     plouf's own renderers (numba kernels, kernels/)
 
-The paradigm of a dump comes from its reader (data/readers.py, DumpReader.kind); the
+The paradigm of a dump comes from its reader (data/readers/, DumpReader.kind); the
 registry SCENES maps (engine, kind) to the scene class. Everything after the scene
 (render/: frames, stars, compositing, the render process) only sees this interface:
 
