@@ -63,7 +63,7 @@ src/plouf/
 | `render/stars.py` | `StarLight` (photometry, PSF look constants, stretch, dots, auto exposure), `star_exposure` | kernels, path |
 | `render/frame.py` | `FrameRenderer`: scene column + sinks + stars + `compose` | render, data |
 | `render/server.py` | `server_main` (the editor's render process) | scenes, render, data |
-| `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `viewmode` (`ViewMode`, `ViewCanvas`, `ViewPanel`), `worldview`, `viewfinder`, `timeline`, `inspectors` (panels, dialogs), `workers` (render process client `Backend`, tracks thread, `LatestWorker` for the proxy), `keymaps`, `qtutil` | everything (of `scenes/`: `ENGINES` only, never a scene) |
+| `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `viewmode` (`ViewMode`, `ViewCanvas`, `ViewPanel`), `worldview`, `viewfinder`, `timeline`, `inspectors` (panels, dialogs), `workers` (render process client `RenderClient`, tracks thread, `LatestWorker` for the proxy), `keymaps`, `qtutil` | everything (of `scenes/`: `ENGINES` only, never a scene) |
 | `render_movie.py` | batch renderer | path, data, scenes, render |
 
 Imports inside the package are relative. Dependency rules:
@@ -85,7 +85,7 @@ Imports inside the package are relative. Dependency rules:
   `format`); the server drains the pipe and only serves the latest render request (stale
   ones are dropped, except `keep` exports), and first replies `{"type": "engine", "name"}`.
   A render in progress is cancelled when the view it is for is gone: `Viewfinder`
-  (`_drop_stale_render`, at paint) calls `Backend.cancel()`, which bumps a shared
+  (`_drop_stale_render`, at paint) calls `RenderClient.cancel()`, which bumps a shared
   generation counter; the server's `check()` (between steps, and between chunks of
   particles in the native renderer) raises `Cancelled` for older non-`keep` requests and replies
   `{"type": "cancelled", "id"}`. The process runs at `RENDER_NICE`. Never import or call
@@ -93,7 +93,7 @@ Imports inside the package are relative. Dependency rules:
 * **Modes**: `Editor` holds a `QStackedWidget` with the view mode (`ViewMode`) and the
   movie editor page; `Editor.mode` is `"view"` or `"movie"` (`set_mode`). Only the shown
   mode asks for renders and plans the proxy prefetching (`Editor.request_refine` /
-  `update_proxy` defer to the view mode or return). Both listen to the backend's `frame`
+  `update_proxy` defer to the view mode or return). Both listen to the render client's `frame`
   / `error` signals and keep the replies whose request id is theirs.
 * **Worker threads**: `TracksBuilder` (QThread, sink tracks) and `ProxyCache`'s reader
   threads, which in the editor only dispatch to worker processes (`processes=True`: the
@@ -247,7 +247,7 @@ PLOUF_TEST_DUMP=/path/to/dump ./plouf test     # + shamrock tests (render proces
   accretion, sinks moving on straight lines (so Hermite tracks are exact), one star
   forming at dump 2, one core. `sink_pos(s, dump)` is the exact sink position.
   `XDG_CACHE_HOME` is redirected per test.
-* `tests/test_gui.py` runs the real `Editor` offscreen with `StubBackend` in place of
+* `tests/test_gui.py` runs the real `Editor` offscreen with `StubRenderClient` in place of
   the render process (`answer()` replies to a request with a blank frame); it drives it
   with Qt events (clicks, keys) and editor methods. Fixtures: `editor` (movie editor),
   `viewer` (the `ViewMode` of an editor in its default view mode). Wait for background

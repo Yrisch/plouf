@@ -234,8 +234,8 @@ class ViewMode(QtWidgets.QWidget):
         return self.ed.keyboard
 
     @property
-    def backend(self):
-        return self.ed.backend
+    def render_client(self):
+        return self.ed.render_client
 
     @property
     def starlight(self):
@@ -520,7 +520,7 @@ class ViewMode(QtWidgets.QWidget):
         if key == self.preview_key or key in self.pending.values():
             return
         nx, ny = self.preview_size()
-        rid = self.backend.request(
+        rid = self.render_client.request(
             self.live, self.dump_path(), nx, ny, self.look, exposure=self.live_exposure(nx, ny), fmt=self.ed.path.format
         )
         self.pending = {rid: key}
@@ -556,7 +556,7 @@ class ViewMode(QtWidgets.QWidget):
             return
         nx = int(self.export_width)
         ny = max(1, int(round(nx / self.aspect())))
-        rid = self.backend.request(
+        rid = self.render_client.request(
             self.live, self.dump_path(), nx, ny, self.look, keep=True, exposure=self.live_exposure(nx, ny), fmt=self.ed.path.format
         )
         self.exports[rid] = fname
@@ -767,7 +767,7 @@ class ViewPanel(QtWidgets.QWidget):
             self.follow_label.setText(f"selected {vm.sink_label(vm.selected)}")
         else:
             self.follow_label.setText("click a star / core in the view")
-        name = getattr(vm.backend, "name", None)
+        name = getattr(vm.render_client, "name", None)
         text = {"shamrock": "renderer: shamrock", "native": "renderer: native (plouf's own, no shamrock)"}.get(
             name, "renderer: starting…"
         )

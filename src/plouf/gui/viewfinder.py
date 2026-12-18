@@ -178,12 +178,12 @@ class Viewfinder(QtWidgets.QWidget):
     def _drop_stale_render(self):
         """The render in progress is for a view that is gone (moved, next dump, playing): cancel it."""
         ed = self.ed
-        if not ed.pending or ed.backend is None:
+        if not ed.pending or ed.render_client is None:
             return
         rid = next(iter(ed.pending))
         if rid not in self._cancelled and ed.look_key() not in ed.pending.values():
             self._cancelled.add(rid)
-            ed.backend.cancel()
+            ed.render_client.cancel()
 
     def _paint_image(self, p, rect):
         """The real render if it is up to date, else the proxy. Returns the HUD text of what is shown."""
@@ -199,7 +199,7 @@ class Viewfinder(QtWidgets.QWidget):
         if img is not None:
             p.drawImage(rect, img)  # the stars are on it (_draw_stars)
             self._count_frame(img)
-        mode = "PROXY" + ("  ·  rendering…" if ed.backend and ed.backend.busy else "")
+        mode = "PROXY" + ("  ·  rendering…" if ed.render_client and ed.render_client.busy else "")
         if ed.proxy_status():
             mode += "  ·  " + ed.proxy_status()
         return mode

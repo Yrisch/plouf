@@ -5,7 +5,7 @@
 
 """
 The editor's render process: server_main is the entry point of a multiprocessing
-spawn process (gui/workers.Backend) talking over a Pipe. The scene's engine (shamrock:
+spawn process (gui/workers.RenderClient) talking over a Pipe. The scene's engine (shamrock:
 MPI + SYCL) lives only there, so the GUI never blocks on it.
 """
 
@@ -39,7 +39,7 @@ def server_main(conn, sycl_cfg="0:0", sample_n=400_000, engine="auto", generatio
     except those flagged "keep" (export of a full resolution frame).
 
     generation: a shared multiprocessing.Value the editor increments when the view it
-    asked a render for has changed (workers.Backend.cancel). A render whose "gen" is older
+    asked a render for has changed (workers.RenderClient.cancel). A render whose "gen" is older
     is dropped as soon as the renderer checks (between steps, often in the native renderer)
     and answered "cancelled", so it does not compete with the GUI for nothing; "keep"
     renders (exports) are always finished. The process also runs at a lower priority.

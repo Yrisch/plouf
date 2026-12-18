@@ -71,7 +71,7 @@ from .qtutil import np_to_qimage
 from .timeline import Timeline
 from .viewfinder import Viewfinder
 from .viewmode import ViewMode
-from .workers import Backend, ProxyBridge, TracksBuilder
+from .workers import RenderClient, ProxyBridge, TracksBuilder
 from .worldview import WorldView
 
 SRC = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # holds the plouf package
@@ -131,17 +131,17 @@ class Editor(QtWidgets.QMainWindow):
 
         self.mode = None  # "view" or "movie", see set_mode
         self.starlight = StarLight()  # star colours / auto exposure in the editor
-        self.backend = Backend(args.sycl, args.sample, getattr(args, "engine", None) or "auto")
-        self.backend.loaded.connect(self.on_loaded)
-        self.backend.frame.connect(self.on_frame)
-        self.backend.error.connect(self.on_error)
-        self.backend.status.connect(lambda m: self.statusBar().showMessage(m, 5000))
+        self.render_client = RenderClient(args.sycl, args.sample, getattr(args, "engine", None) or "auto")
+        self.render_client.loaded.connect(self.on_loaded)
+        self.render_client.frame.connect(self.on_frame)
+        self.render_client.error.connect(self.on_error)
+        self.render_client.status.connect(lambda m: self.statusBar().showMessage(m, 5000))
 
         self._build_ui()
-        self.backend.frame.connect(self.viewmode.on_frame)
-        self.backend.error.connect(self.viewmode.on_error)
-        self.backend.cancelled.connect(lambda m: self.pending.pop(m["id"], None))
-        self.backend.cancelled.connect(lambda m: self.viewmode.pending.pop(m["id"], None))
+        self.render_client.frame.connect(self.viewmode.on_frame)
+        self.render_client.error.connect(self.viewmode.on_error)
+        self.render_client.cancelled.connect(lambda m: self.pending.pop(m["id"], None))
+        self.render_client.cancelled.connect(lambda m: self.viewmode.pending.pop(m["id"], None))
         self.ensure_tracks()
         self.ensure_proxy()
         self.history = [self.path.to_dict()]
@@ -476,7 +476,7 @@ class Editor(QtWidgets.QMainWindow):
         self.tracks, self.tracks_dumps = tr, dumps
         if tuple(self.path.dumps) == dumps:
             self.path.set_tracks(tr)
-            self.backend.send_tracks(cache_path(list(dumps), self.path.format))
+            self.render_client.send_tracks(cache_path(list(dumps), self.path.format))
             self.statusBar().showMessage(f"sink trajectories: {tr.nsink} sinks in {tr.ndump} dumps", 5000)
             self.path_edited()
         else:
@@ -817,7 +817,7 @@ class Editor(QtWidgets.QMainWindow):
         if key == self.preview_key or key in self.pending.values():
             return
         nx, ny = self.preview_size()
-        rid = self.backend.request(
+        rid = self.render_client.request(
             self.live, self.path.dump_path(self.live), nx, ny, self.path.look, exposure=self.live_exposure(nx, ny),
             fmt=self.path.format,
         )
@@ -869,7 +869,7 @@ class Editor(QtWidgets.QMainWindow):
         if not fname:
             return
         nx, ny = self.path.resolution
-        rid = self.backend.request(
+        rid = self.render_client.request(
             self.live, self.path.dump_path(self.live), nx, ny, self.path.look, keep=True, exposure=self.live_exposure(nx, ny),
             fmt=self.path.format,
         )
@@ -1057,7 +1057,7 @@ class Editor(QtWidgets.QMainWindow):
             if r == QtWidgets.QMessageBox.StandardButton.Save and not self.save_path():
                 ev.ignore()
                 return
-        self.backend.close()
+        self.render_client.close()
         if self.movie_proc is not None:
             self.statusBar().showMessage("movie render keeps running in the background")
             self.movie_proc.finished.disconnect()

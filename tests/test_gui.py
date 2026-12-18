@@ -23,8 +23,8 @@ from PyQt6.QtCore import QPointF, Qt, pyqtSignal  # noqa: E402
 pytestmark = pytest.mark.gui
 
 
-class StubBackend(QtCore.QObject):
-    """Stands for gui.workers.Backend: records the render requests, never answers."""
+class StubRenderClient(QtCore.QObject):
+    """Stands for gui.workers.RenderClient: records the render requests, never answers."""
 
     loaded = pyqtSignal(object)
     frame = pyqtSignal(object)
@@ -80,7 +80,7 @@ def wait(app, cond, tmax=20.0):
 def make_editor(qapp, sim, monkeypatch, path=None):
     from plouf.gui import app as gui_app
 
-    monkeypatch.setattr(gui_app, "Backend", StubBackend)
+    monkeypatch.setattr(gui_app, "RenderClient", StubRenderClient)
     args = argparse.Namespace(dumps=sim.dumps, path=path, sycl="0:0", sample=1000, keyboard="qwerty", format=None,
                               proxy_cache=100, engine="auto")  # fmt: skip
     ed = gui_app.Editor(args)
@@ -122,8 +122,8 @@ def test_startup_reads_tracks_and_proxy(editor, sim):
     assert editor.proxy_path == sim.dumps[0]
     assert len(editor.sample) == 1000
     assert editor.live_dirty and not editor.path.keyframes  # a first camera framing the gas
-    assert editor.backend.tracks_path is not None  # the render process gets the tracks too
-    assert editor.backend.requests  # a first preview was asked
+    assert editor.render_client.tracks_path is not None  # the render process gets the tracks too
+    assert editor.render_client.requests  # a first preview was asked
 
 
 def test_key_delete_undo_redo(editor):
@@ -221,7 +221,7 @@ def test_movie_panel_edits_the_look(editor):
     editor.movie_insp.checks["auto_exposure"].setChecked(True)
     assert editor.path.look["star_psf"] is False and editor.path.look["auto_exposure"] is True
     editor.request_refine()
-    assert editor.backend.requests[-1]["look"]["star_psf"] is False
+    assert editor.render_client.requests[-1]["look"]["star_psf"] is False
     assert not editor.movie_insp.spike.isEnabled()  # spikes are part of the PSF
     editor.movie_insp.checks["star_psf"].setChecked(True)
     editor.movie_insp.spike.setValue(22.5)
@@ -298,7 +298,7 @@ def test_a_camera_path_picked_in_the_dumps_dialog_is_opened(qapp, editor, sim, t
     monkeypatch.setattr(QtWidgets.QFileDialog, "getOpenFileNames", staticmethod(lambda *a, **k: ([f], "")))
     editor.add_dumps()
     assert editor.path_file == f and editor.path.dumps == sim.dumps[:3] and len(editor.path.keyframes) == 1
-    assert wait(qapp, lambda: editor.backend.requests[-1]["dump"] == sim.dumps[2], 5)  # rendered from its dumps
+    assert wait(qapp, lambda: editor.render_client.requests[-1]["dump"] == sim.dumps[2], 5)  # rendered from its dumps
 
     warned = []
     monkeypatch.setattr(QtWidgets.QMessageBox, "warning", staticmethod(lambda *a, **k: warned.append(a)))
@@ -417,7 +417,7 @@ def test_modes_have_independent_cameras(qapp, viewer):
 
 
 def test_view_renders_and_saves_images(qapp, viewer, sim, tmp_path, monkeypatch):
-    be = viewer.backend
+    be = viewer.render_client
     viewer.step_dump(2)
     viewer.request_refine()
     r = be.requests[-1]
@@ -651,7 +651,7 @@ def test_view_panel_spikes(viewer):
     sl.spike.setValue(30.0)
     assert viewer.look["spike_angle"] == 30.0 and sl.spike.isEnabled()
     viewer.request_refine()
-    r = viewer.backend.requests[-1]["look"]
+    r = viewer.render_client.requests[-1]["look"]
     assert r["star_spikes"] and r["spike_angle"] == 30.0 and r["sinks"] == "stars"
     sl.checks["star_psf"].setChecked(False)
     assert not sl.checks["star_spikes"].isEnabled() and not sl.spike.isEnabled()  # spikes are part of the PSF
@@ -666,7 +666,7 @@ def test_disc_radius_hint_follows_the_sink_mode(editor):
 
 def test_a_render_for_a_view_that_changed_is_cancelled(qapp, viewer):
     """Moving (or stepping dumps) while a render is computing drops it instead of letting it compete."""
-    be = viewer.backend
+    be = viewer.render_client
     viewer.request_refine()
     rid = len(be.requests)
     assert rid in viewer.pending

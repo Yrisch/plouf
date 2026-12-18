@@ -115,7 +115,7 @@ class LatestWorker:
                 return
 
 
-class Backend(QtCore.QObject):
+class RenderClient(QtCore.QObject):
     loaded = pyqtSignal(object)
     frame = pyqtSignal(object)
     error = pyqtSignal(object)
