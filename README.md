@@ -34,9 +34,12 @@ plouf is pure Python; nothing to compile besides shamrock itself, which is optio
    ```bash
    python3 -m venv ~/venvs/plouf
    ~/venvs/plouf/bin/pip install numpy scipy matplotlib pillow PyQt6 pytest
+   ~/venvs/plouf/bin/pip install numba   # optional: faster proxy, numpy renderer, stars and compositing
    ```
 
-   `ffmpeg` on the `PATH` is only needed for `render --mp4`.
+   `ffmpeg` on the `PATH` is only needed for `render --mp4`. With numba, the first start
+   compiles its kernels (~10 s, cached in `src/plouf/render/__pycache__` afterwards; see
+   [numpy or numba](#numpy-or-numba)).
 3. **Tell the launcher which python to use.** It runs `$PLOUF_PYTHON`, or `python3`
    from the `PATH` when it is not set (so an activated venv works):
 
@@ -291,7 +294,22 @@ and from inside the cloud; `tests/test_shamrock.py`). The star extinction integr
 same kernels between the camera and each star. It runs on the CPU (a few threads): about
 2-3 s for 2M particles at 640×360, 5 s at 1080p, so lower the view mode's *render size*
 or the editor's *preview width* for snappier previews. Only Phantom dumps are rendered
-through shamrock; the numpy renderer renders any format with a fast reader.
+through shamrock; the numpy renderer renders any format with a fast reader. With numba
+(below) it uses all the cores: ~1.3 s for 2.5M particles at 1080p.
+
+### numpy or numba
+
+`--compute auto|numpy|numba` (editor and `render`, default `auto`, or `$PLOUF_COMPUTE`):
+the heavy loops (proxy splat, numpy renderer stamps and upsampling, star PSF table, star
+stamps and stretch, colour mapping and compositing) run either in numpy or in numba
+kernels (`render/numba_kernels.py`); `auto` takes numba when it is installed. Both give
+the same images: the numba renderer differs from numpy by float rounding only (~1e-7 of
+the peak, the summation order), stars and compositing are identical. Measured on a 16 core
+machine, numpy → numba: numpy renderer 1080p 5.5 s → 1.3 s (2.5M particles), 2.2 s →
+0.07 s (a few 100k particles, 1915 stars); star PSF table 1.9 s → 0.3 s, star layer
+365 → 34 ms; compositing 55-140 ms → 3-11 ms; view mode drag ~25 → ~60 fps. The panel of
+the view mode says "· numba" when the renders use it. shamrock renders are unaffected
+(only the compositing and stars around them speed up).
 
 ### Star exposure
 

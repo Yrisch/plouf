@@ -122,15 +122,16 @@ class Backend(QtCore.QObject):
     status = pyqtSignal(str)
     cancelled = pyqtSignal(object)  # {"id"}: a render dropped because the view changed (cancel)
 
-    def __init__(self, sycl, sample_n, renderer="auto"):
+    def __init__(self, sycl, sample_n, renderer="auto", compute="auto"):
         super().__init__()
         ctx = mp.get_context("spawn")
         self.conn, child = ctx.Pipe()
         self.generation = ctx.Value("i", 0)  # incremented by cancel(): renders asked before are dropped
         self.proc = ctx.Process(
-            target=backend.server_main, args=(child, sycl, sample_n, renderer, self.generation), daemon=True
+            target=backend.server_main, args=(child, sycl, sample_n, renderer, self.generation, compute), daemon=True
         )
         self.name = None  # renderer of the process once it is ready: "shamrock" or "numpy"
+        self.compute = None  # its compute once ready: "numpy" or "numba" (render/accel.py)
         self.proc.start()
         child.close()
         self.last_id = 0
@@ -194,6 +195,7 @@ class Backend(QtCore.QObject):
                     self.status.emit(msg["msg"])
                 elif t == "backend":
                     self.name = msg["name"]
+                    self.compute = msg.get("compute")
         except (EOFError, OSError):
             pass
         if not self._dead and not self.proc.is_alive():

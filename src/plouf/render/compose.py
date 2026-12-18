@@ -17,6 +17,7 @@ from scipy.ndimage import gaussian_filter
 
 from ..path.camera import ZNEAR, pixel_size, project
 from ..path.campath import DEFAULT_LOOK
+from . import accel
 
 LABEL_REF_HEIGHT = 1080  # label_size is in pixels of a 1080 px tall frame (same look at any resolution)
 
@@ -45,6 +46,8 @@ def _quantize(img):
 
 def gas_index(sigma, clim):
     """Colormap index (uint8) of each pixel of a column density map [Msun/pc^2], log scale between 10**clim."""
+    if accel.use_numba():
+        return accel.kernels().gas_index(sigma, clim)
     lo, hi = clim
     v = np.maximum(sigma, 1e-40)  # one float64 work array, everything else in place (full frames: ~4x faster)
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -157,7 +160,10 @@ def splat_sph(pts, h, weights, state, nx, ny, dtype=np.float64):
     dtype of the result: the grids are float32; the viewfinder takes them as they are.
     Proxy only (instant views): it projects in float32 (the sample's positions are float32
     anyway), as project() does with the lens shift, culling as early as possible.
+    With numba (render/accel.py): the per particle work in one pass, same result.
     """
+    if accel.use_numba():
+        return accel.kernels().splat_sph(pts, h, weights, state, nx, ny, dtype)
     sx, sy, ipix, front = _project_f32(state, pts, nx, ny)
     f32 = np.float32
     sig = np.asarray(h, dtype=f32)[front]
@@ -259,22 +265,33 @@ def disc_cover(ny, nx, sx, sy, rad, alpha=1.0):
     ok = np.isfinite(sx) & np.isfinite(sy)
     sx, sy = np.asarray(sx, float)[ok], np.asarray(sy, float)[ok]
     r = np.maximum(np.broadcast_to(np.asarray(rad, float), ok.shape)[ok], 0.8)
-    half = np.ceil(r).astype(int) + 1  # window: the pixels within r + 1 of the centre
+    half = np.ceil(np.minimum(r, 1e9)).astype(np.int64) + 1  # window: the pixels within r + 1 of the centre
+    # a disc wider than the frame (the camera next to or inside a core): its window clipped to
+    # the frame, one disc at a time (a few at most), instead of a (2 half + 1)^2 window
+    big = half > max(nx, ny)
     idx, keep = [], []
-    for k in np.unique(half):
-        g = half == k
-        x, y, rr = sx[g], sy[g], r[g]
-        off = np.arange(-k, k + 1)
-        px = np.floor(x).astype(np.int64)[:, None] + off  # (n, 2k+1)
-        py = np.floor(y).astype(np.int64)[:, None] + off
+
+    def add(px, py, x, y, rr):  # px (n, w), py (n, h): pixel columns / rows of each disc's window
         dist = np.hypot((px + 0.5 - x[:, None])[:, None, :], (py + 0.5 - y[:, None])[:, :, None])
         cov = np.clip(rr[:, None, None] + 0.5 - dist, 0.0, 1.0) * alpha
         inside = (cov > 0) & ((px >= 0) & (px < nx))[:, None, :] & ((py >= 0) & (py < ny))[:, :, None]
         idx.append((py[:, :, None] * nx + px[:, None, :])[inside])
         keep.append(1.0 - cov[inside])
-    if not idx:
-        return np.zeros(0, np.int64), np.zeros(0)
-    idx, keep = np.concatenate(idx), np.concatenate(keep)
+
+    for k in np.unique(half[~big]):
+        g = (half == k) & ~big
+        x, y = sx[g], sy[g]
+        off = np.arange(-k, k + 1)
+        add(np.floor(x).astype(np.int64)[:, None] + off, np.floor(y).astype(np.int64)[:, None] + off, x, y, r[g])
+    for i in np.flatnonzero(big):
+        x0, x1 = max(np.floor(sx[i] - r[i]) - 1, 0), min(np.floor(sx[i] + r[i]) + 2, nx)
+        y0, y1 = max(np.floor(sy[i] - r[i]) - 1, 0), min(np.floor(sy[i] + r[i]) + 2, ny)
+        if x0 < x1 and y0 < y1:
+            add(np.arange(int(x0), int(x1))[None], np.arange(int(y0), int(y1))[None], sx[i : i + 1], sy[i : i + 1], r[i : i + 1])
+    idx = np.concatenate(idx) if idx else np.zeros(0, np.int64)
+    keep = np.concatenate(keep) if keep else np.zeros(0)
+    if not len(idx):  # no disc on the frame
+        return idx.astype(np.int64), keep
     order = np.argsort(idx, kind="stable")
     idx, keep = idx[order], keep[order]
     first = np.flatnonzero(np.r_[True, idx[1:] != idx[:-1]])
@@ -340,13 +357,20 @@ def compose(sigma, state, look, sinks=None, star_layer=None, label=None):
     if star_layer is None:
         # no star layer (the instant views): pixels straight from the uint8 colormap, the
         # discs blended in float on the pixels they cover only (the same pixels as below)
-        out = lut8(look["cmap"])[idx] if show_gas else np.zeros((ny, nx, 3), np.uint8)
+        if not show_gas:
+            out = np.zeros((ny, nx, 3), np.uint8)
+        elif accel.use_numba():
+            out = accel.kernels().gather(idx, lut8(look["cmap"]))
+        else:
+            out = lut8(look["cmap"])[idx]
         if discs is not None:
             sx, sy, rad, col = discs
             pix, T = disc_cover(ny, nx, sx, sy, rad)
             bg = lut(look["cmap"])[idx.reshape(-1)[pix]].astype(np.float64) if show_gas else np.zeros((len(pix), 3))
             col = np.asarray(col, dtype=float)
             out.reshape(-1, 3)[pix] = _quantize(col + (bg - col) * T[:, None])
+    elif accel.use_numba():
+        out = _shade_numba(idx, look["cmap"], star_layer, discs)
     else:
         img = lut(look["cmap"])[idx].astype(np.float64) if show_gas else np.zeros((ny, nx, 3))
         if discs is not None:
@@ -358,6 +382,27 @@ def compose(sigma, state, look, sinks=None, star_layer=None, label=None):
         out = _quantize(img)
     if label:
         out = draw_label(out, label, look.get("label_size", 36.0))
+    return out
+
+
+def _shade_numba(idx, cmap, star_layer, discs):
+    """
+    compose's float path with numba: every pixel shaded in one pass (gas colour, star layer,
+    quantized), then the pixels under the discs redone in float as the numpy path draws
+    them (disc over the gas, then the stars), so the pixels are the same.
+    """
+    out = accel.kernels().shade(idx, lut(cmap), star_layer)
+    if discs is not None:
+        ny, nx = out.shape[:2]
+        sx, sy, rad, col = discs
+        pix, T = disc_cover(ny, nx, sx, sy, rad)
+        if len(pix):
+            bg = lut(cmap)[idx.reshape(-1)[pix]].astype(np.float64) if idx is not None else np.zeros((len(pix), 3))
+            col = np.asarray(col, dtype=float)
+            v = col + (bg - col) * T[:, None]
+            s = star_layer.reshape(-1, star_layer.shape[-1])[pix]
+            v = v * (1 - s[:, 3:]) + s[:, :3] if s.shape[1] == 4 else screen_blend(v, s)
+            out.reshape(-1, 3)[pix] = _quantize(v)
     return out
 
 

@@ -767,11 +767,12 @@ class ViewPanel(QtWidgets.QWidget):
         else:
             self.follow_label.setText("click a star / core in the view")
         name = getattr(vm.backend, "name", None)
-        self.renderer.setText(
-            {"shamrock": "renderer: shamrock", "numpy": "renderer: numpy SPH (slower than shamrock)"}.get(
-                name, "renderer: starting…"
-            )
+        text = {"shamrock": "renderer: shamrock", "numpy": "renderer: numpy SPH (slower than shamrock)"}.get(
+            name, "renderer: starting…"
         )
+        if name and getattr(vm.backend, "compute", None) == "numba":
+            text += " · numba"
+        self.renderer.setText(text)
         self._updating = False
 
     def _camera_edited(self):

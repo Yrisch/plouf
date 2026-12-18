@@ -13,6 +13,7 @@ Only numpy: used both by the render server (shamrock process) and by the editor.
 import numpy as np
 
 from ..path.camera import ZNEAR, project
+from . import accel
 
 PC_M = 3.0857e16
 
@@ -145,6 +146,8 @@ class StarLight:
 
     def stretch(self, img, exposure):
         """Linear RGB flux image -> display RGB in [0, 1], colours kept, highlights fade to white."""
+        if accel.use_numba():
+            return accel.kernels().stretch(img, exposure, self.I_SOFT, self.I_WHITE)
         g = 10.0**exposure
         Is, Iw = self.I_SOFT, self.I_WHITE
         I = img.mean(axis=-1, keepdims=True) * g
@@ -204,6 +207,22 @@ class StarLight:
         if key in self._kernels:
             return self._kernels[key]
         R = int(min(max(8, round(self.RADIUS * s)), 400))
+        if accel.use_numba():
+            K = accel.kernels().psf_table(self, R, over, s, spikes, angle)
+        else:
+            K = self._psf_table(R, over, s, spikes, angle)
+        # smooth radial taper to zero at the stamp edge (no visible square cut on bright stars)
+        ii = np.arange(-R, R + 1, dtype=float)
+        rr = np.hypot(*np.meshgrid(ii, ii))
+        K *= (np.clip(1 - (rr / (R + 0.5)) ** 2, 0, 1) ** 2).astype(np.float32)
+        # resolution independent brightness: the same image at any width (sizes scale with it)
+        K *= (nx / self.REF_WIDTH) ** 2
+        env = np.array([K[:, :, :, rr >= r].max() if (rr >= r).any() else 0.0 for r in range(R + 1)])
+        self._kernels[key] = (K, env, R)
+        return self._kernels[key]
+
+    def _psf_table(self, R, over, s, spikes, angle):
+        """The PSF integrated over each pixel (4x4 sub-samples) for each sub-pixel phase: (over, over, 3, n, n)."""
         n = 2 * R + 1
         sub = (np.arange(4) + 0.5) / 4 - 0.5
         ii = np.arange(-R, R + 1, dtype=float)
@@ -219,14 +238,7 @@ class StarLight:
                         for c in range(3):
                             acc[c] += self._psf(X, Y, s, self.LAMBDA_RGB[c], spikes, angle)
                 K[py, px] = acc / 16.0
-        # smooth radial taper to zero at the stamp edge (no visible square cut on bright stars)
-        rr = np.hypot(*np.meshgrid(ii, ii))
-        K *= (np.clip(1 - (rr / (R + 0.5)) ** 2, 0, 1) ** 2).astype(np.float32)
-        # resolution independent brightness: the same image at any width (sizes scale with it)
-        K *= (nx / self.REF_WIDTH) ** 2
-        env = np.array([K[:, :, :, rr >= r].max() if (rr >= r).any() else 0.0 for r in range(R + 1)])
-        self._kernels[key] = (K, env, R)
-        return self._kernels[key]
+        return K
 
     # -- image
 
@@ -280,6 +292,9 @@ class StarLight:
         iy = np.floor(sy).astype(int)
         phx = np.clip(((sx - ix) * over).astype(int), 0, over - 1)
         phy = np.clip(((sy - iy) * over).astype(int), 0, over - 1)
+        if accel.use_numba():
+            accel.kernels().stamp_stars(lin, K, F, ix, iy, phx, phy, rad, R)
+            return lin[R : R + ny, R : R + nx]
         for k in np.flatnonzero(rad >= 0):
             r = int(rad[k])
             x0, y0 = ix[k] + R - r, iy[k] + R - r

@@ -32,8 +32,9 @@ class StubBackend(QtCore.QObject):
     status = pyqtSignal(str)
     cancelled = pyqtSignal(object)
 
-    def __init__(self, sycl, sample_n, renderer="auto"):
+    def __init__(self, sycl, sample_n, renderer="auto", compute="auto"):
         super().__init__()
+        self.compute = compute
         self.cancels = 0
         self.requests = []
         self.busy = False

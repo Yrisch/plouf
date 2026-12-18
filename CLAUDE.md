@@ -14,7 +14,8 @@ matplotlib, Pillow, PyQt6, optionally shamrock; pytest for the tests.
 ```bash
 ./plouf dumps...  [--path p.json] [--sycl 0:0] [--sample 400000] [--format phantom]
                   [--proxy-cache 1024] [--keyboard qwerty|azerty] [--backend auto|shamrock|numpy]
-./plouf render p.json [--scale 0.5] [--frames a:b] [--mp4 out.mp4] [--sycl 0:0] [--backend ...]
+                  [--compute auto|numpy|numba]
+./plouf render p.json [--scale 0.5] [--frames a:b] [--mp4 out.mp4] [--sycl 0:0] [--backend ...] [--compute ...]
 ./plouf test [pytest options]
 ```
 
@@ -38,6 +39,8 @@ Without `--path` the window opens in the view mode, with it in the movie editor.
 | `render/compose.py` | gas colormap, proxy `splat_sph` (adaptive, with h) / `splat_column`, sink discs (`disc_cover`), label, `compose` (renders, exact), `proxy_frame` (viewfinder only, float32 index), `save_png` | path, numpy/scipy/matplotlib/PIL |
 | `render/stars.py` | `StarLight` (photometry, PSF, stretch, dots, auto exposure), `star_exposure` | path |
 | `render/sph.py` | numpy SPH renderer: `column_render`, `column_to_points`, `NumpyScene` (`SimScene` interface), `classify_sinks` | path, data, constants, numpy/scipy |
+| `render/accel.py` | compute switch `numpy` / `numba` (`set_compute`, `use_numba`, `kernels`), per process, `$PLOUF_COMPUTE` | — |
+| `render/numba_kernels.py` | numba versions of the heavy loops (proxy splat, SPH stamps / whole / upsampling, PSF table, star stamps, stretch, gas index, colour gather / shade), imported only through `accel.kernels()` | numba, numpy, scipy |
 | `render/backend.py` | `SimScene` (shamrock load + column renders), `make_scene` (backend choice, numpy fallback), `FrameRenderer`, `server_main` (render process) | shamrock, everything above |
 | `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `viewmode` (`ViewMode`, `ViewCanvas`, `ViewPanel`), `worldview`, `viewfinder`, `timeline`, `inspectors` (panels, dialogs), `workers` (render process client, tracks thread, `LatestWorker` for the proxy), `keymaps`, `qtutil` | everything |
 | `render_movie.py` | batch renderer | path, data, render |
@@ -157,9 +160,23 @@ imports shamrock, lazily), so they stay importable and testable without either.
    column densities and goes through the exact `compose` path: never route it through a
    proxy helper, and keep the defaults of shared functions (`splat_sph(dtype=float64)`)
    exact (`test_renders_keep_full_precision`).
+16. **numpy is the reference, numba the same computation.** `--compute` (`render/accel.py`)
+   picks per process (the editor sets it in the GUI process and passes it to the render
+   process and `render_movie`). Every function with a numba twin dispatches at its top
+   (`if accel.use_numba(): return accel.kernels().f(...)`) and keeps the numpy code
+   below. The numba kernels do the same float64 (float32 where the numpy one does)
+   steps; only the summation order may differ (~1e-7), and parallel ones are
+   deterministic: `prange` over bands of image rows (dealt to threads in turn), never
+   races or atomics, so the result does not depend on the thread count. No `fastmath`.
+   `tests/test_accel.py` compares them; the whole suite runs under either
+   (`PLOUF_COMPUTE=numpy|numba ./plouf test`).
 
 ## Extending
 
+* **Heavy loop**: write it in numpy first (the reference, it must work without numba);
+  if it is worth it, add the numba twin in `render/numba_kernels.py` (`nogil=True,
+  cache=True`; `parallel=True` only off the GUI thread or for big frames), dispatch to
+  it, and add a comparison to `tests/test_accel.py`. Change both when changing one.
 * **New dump format**: subclass `DumpReader` in `data/readers.py`, implement
   `read_sinks` and `read_gas` (shapes and units in the docstrings, `h` included: the
   numpy renderer renders from it), register it in `READERS`. Shamrock loading for renders
@@ -186,6 +203,7 @@ imports shamrock, lazily), so they stay importable and testable without either.
 ./plouf test                                   # ~12 s, no shamrock needed
 PLOUF_TEST_DUMP=/path/to/dump ./plouf test     # + shamrock tests (render process, reader and numpy renderer vs shamrock)
 ./plouf test tests/test_interpolation.py -k append
+PLOUF_COMPUTE=numpy ./plouf test; PLOUF_COMPUTE=numba ./plouf test   # both computes (auto: numba if installed)
 ```
 
 * `tests/conftest.py` writes a small synthetic simulation (`sim` fixture): 5 Phantom

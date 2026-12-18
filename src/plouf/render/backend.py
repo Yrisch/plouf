@@ -26,6 +26,7 @@ import numpy as np
 from ..constants import MSUN_G, MYR_S, PC_CM
 from ..data.sinktracks import SinkTracks, split_sinks
 from ..path.camera import ZNEAR, CamState
+from . import accel
 from .compose import compose
 from .sph import NumpyScene, alive_sinks
 from .stars import StarLight
@@ -254,7 +255,7 @@ class FrameRenderer:
 # ---------------------------------------------------------------------- render server
 
 
-def server_main(conn, sycl_cfg="0:0", sample_n=400_000, backend="auto", generation=None):
+def server_main(conn, sycl_cfg="0:0", sample_n=400_000, backend="auto", generation=None, compute="auto"):
     """
     Message loop of the render process (backend: see make_scene).
 
@@ -262,7 +263,8 @@ def server_main(conn, sycl_cfg="0:0", sample_n=400_000, backend="auto", generati
                 "format" (optional, dump format of the numpy backend), "gen" (optional)}
                {"cmd": "tracks", "path"}  (sink tracks cache, see data/sinktracks.py)
                {"cmd": "quit"}
-    replies:   {"type": "backend", "name"} once ready (the scene's name: "shamrock" or "numpy")
+    replies:   {"type": "backend", "name", "compute"} once ready (the scene's name: "shamrock" or "numpy";
+               compute: "numpy" or "numba", render/accel.py)
                {"type": "loaded", "meta", "sample", "weight", "sinks" (alive sinks: "id", "pos", "mass" [Msun], "racc")}
                {"type": "frame", "id", "rgb", "info"}
                {"type": "cancelled", "id"}
@@ -282,12 +284,13 @@ def server_main(conn, sycl_cfg="0:0", sample_n=400_000, backend="auto", generati
     except (AttributeError, OSError):
         pass
     try:
+        compute = accel.set_compute(compute)  # this process's numpy / numba choice (the editor's)
         scene = make_scene(backend, sycl_cfg)
         renderer = FrameRenderer(scene)
     except Exception:
         conn.send({"type": "error", "id": None, "msg": traceback.format_exc()})
         return
-    conn.send({"type": "backend", "name": scene.name})
+    conn.send({"type": "backend", "name": scene.name, "compute": compute})
     if scene.name == "shamrock":
         conn.send({"type": "status", "msg": "shamrock ready"})
     elif backend == "auto":
@@ -334,6 +337,7 @@ def server_main(conn, sycl_cfg="0:0", sample_n=400_000, backend="auto", generati
                 rgb = renderer.render(state, m["nx"], m["ny"], m["look"], timings, m.get("exposure"), check=check)
                 timings["total"] = time.perf_counter() - t0
                 timings["backend"] = scene.name
+                timings["compute"] = compute
                 conn.send({"type": "frame", "id": m["id"], "rgb": rgb, "info": timings, "keep": m.get("keep")})
             except Cancelled:
                 conn.send({"type": "cancelled", "id": m["id"]})

@@ -37,6 +37,7 @@ from scipy.ndimage import zoom
 from ..constants import MSUN_G, MYR_S, PC_CM
 from ..data.readers import get_reader
 from ..path.camera import ZNEAR, project
+from . import accel
 
 SUPPORT = 2.0  # M4 kernel support, in smoothing lengths
 STAMP_MAX = 8  # largest footprint radius drawn on a level, px of that level (8: kernels within ~0.2% of exact; 6: 3%)
@@ -142,7 +143,10 @@ def _deposit_stamps(img, pad, x, y, a, b, kpix, hp, amp, norm, k, check=None):
     particles too small to touch a pixel centre (nothing deposited for them).
     Chunks of particles run in threads (numpy releases the GIL in these array operations).
     check: called before each chunk (it raises to drop the render).
+    With numba (render/accel.py): one pass per particle, bands of rows in parallel.
     """
+    if accel.use_numba():
+        return accel.kernels().deposit_stamps(img, pad, x, y, a, b, kpix, hp, amp, norm, k, check)
     nxp = img.shape[1]
     f32 = np.float32
     off = np.arange(-k, k + 1, dtype=f32) + f32(0.5)
@@ -189,6 +193,8 @@ def _pool():
 
 def _deposit_whole(img, pad, x, y, a, b, kpix, hp, amp):
     """Particles wider than a stamp (coarsest level only): amp F(q) at every pixel of img (pad px around the frame)."""
+    if accel.use_numba():
+        return accel.kernels().deposit_whole(img, pad, x, y, a, b, kpix, hp, amp)
     ny, nx = img.shape
     cx = (np.arange(nx) + 0.5 - pad).astype(np.float32)
     cy = (np.arange(ny) + 0.5 - pad).astype(np.float32)
@@ -255,12 +261,20 @@ def column_render(pos, h, mass, state, nx, ny, check=None):
         huge = k > kmax  # only on the coarsest level, which is about as wide as a stamp
         _deposit_whole(sub, mg, x[huge], y[huge], al[huge], bl[huge], kpix * f, hl[huge], amp[sel][huge])
         miss = np.zeros(len(x), bool)
-        for kk in np.unique(k[~huge]):
-            g = (k == kk) & ~huge
-            miss[g] = _deposit_stamps(padded, pad, x[g], y[g], al[g], bl[g], kpix * f, hl[g], amp_l[g], norm[g], int(kk), check)
+        if accel.use_numba():  # all the stamp widths in one pass (no grouping by width)
+            g = ~huge
+            miss[g] = accel.kernels().deposit_stamps(
+                padded, pad, x[g], y[g], al[g], bl[g], kpix * f, hl[g], amp_l[g], norm[g], k[g], check
+            )
+        else:
+            for kk in np.unique(k[~huge]):
+                g = (k == kk) & ~huge
+                miss[g] = _deposit_stamps(padded, pad, x[g], y[g], al[g], bl[g], kpix * f, hl[g], amp_l[g], norm[g], int(kk), check)
         _deposit_points(img, x[miss], y[miss], amp_l[miss])
         if L == 0:
             out += img
+        elif accel.use_numba() and UPSAMPLE_ORDER == 3:  # the same cubic upsampling, only the frame's pixels evaluated
+            accel.kernels().upsample_add(out, sub, f, mg * f, mg * f)
         else:  # the kernels here are >= STAMP_MAX / 2 coarse pixels wide: smooth at this scale
             # the frame edges are interpolated (with the margin), not extrapolated
             up = zoom(sub, f, order=UPSAMPLE_ORDER, mode="nearest", grid_mode=True)

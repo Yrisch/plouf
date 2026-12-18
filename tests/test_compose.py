@@ -174,3 +174,43 @@ def test_proxy_projection_in_float32_is_project():
     np.testing.assert_allclose(sx, rx[front], rtol=1e-5, atol=1e-2)  # float32: ~1e-6 relative (far off-screen too)
     np.testing.assert_allclose(sy, ry[front], rtol=1e-5, atol=1e-2)
     np.testing.assert_allclose(1 / ipix, pixel_size(st, z[front], 180), rtol=1e-5)
+
+
+def test_disc_cover_with_no_disc_on_the_frame():
+    """Discs all off the frame (moving close to the gas, the cores behind or beside): nothing covered, no error."""
+    from plouf.render.compose import disc_cover
+
+    pix, T = disc_cover(90, 160, np.array([-50.0, 400.0, np.nan]), np.array([20.0, 30.0, 5.0]), np.array([3.0, 10.0, 2.0]))
+    assert pix.shape == T.shape == (0,) and pix.dtype == np.int64
+
+
+def test_disc_cover_of_discs_wider_than_the_frame():
+    """The camera next to / inside a core: the disc is drawn on the frame only (no window of its size), same pixels."""
+    from plouf.render.compose import disc_cover
+
+    ny, nx, pad = 60, 100, 300  # on a frame padded by pad px the same discs are small: the windowed path
+    sx, sy, rad = np.array([-120.0, 50.3, 20.0]), np.array([30.7, 200.0, 10.0]), np.array([150.0, 170.4, 2.5])
+    pix, T = disc_cover(ny, nx, sx, sy, rad)
+    big_pix, big_T = disc_cover(ny + 2 * pad, nx + 2 * pad, sx + pad, sy + pad, rad)
+    ref = np.ones((ny + 2 * pad, nx + 2 * pad))
+    ref.reshape(-1)[big_pix] = big_T
+    got = np.ones((ny, nx))
+    got.reshape(-1)[pix] = T
+    np.testing.assert_allclose(got, ref[pad:-pad, pad:-pad])
+    assert (got < 1).any() and (got == 0).any()
+    huge = disc_cover(ny, nx, np.array([50.0]), np.array([30.0]), np.array([1e12]))  # inside the core: all covered, at once
+    assert len(huge[0]) == nx * ny and (huge[1] == 0).all()
+
+
+@pytest.mark.parametrize("cores", [[[0.0, 0.0, -30.0]], [[0.0, 0.0, -30.0], [0.0, -10.0, 0.0]]])
+def test_frames_with_the_camera_next_to_cores(cores):
+    """A core behind the camera (no disc on the frame) and one around it (a disc wider than the frame)."""
+    from plouf.path.campath import DEFAULT_LOOK
+    from plouf.render.compose import proxy_frame
+
+    st = CamState(pos=[0, -10.01, 0], target=[0, 0, 0], up=[0, 0, 1])
+    sinks = {"core_pos": np.array(cores), "core_racc": np.full(len(cores), 0.5)}
+    sigma = np.full((90, 160), 10.0)
+    for look in (dict(DEFAULT_LOOK, sinks="cluster"), dict(DEFAULT_LOOK, sinks="cluster", show_gas=False)):
+        assert proxy_frame(sigma, st, look, sinks).shape == (90, 160)
+        assert compose(sigma, st, look, sinks).shape == (90, 160, 3)
