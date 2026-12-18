@@ -629,7 +629,7 @@ def test_sink_panels_show_only_the_controls_of_the_mode(viewer, mode, stars, dis
     ed = viewer.ed
     ed.set_mode("movie")
     for panel, sl, expo in ((viewer.panel, viewer.panel.sink_look, viewer.panel.expo),
-                            (ed.movie_insp, ed.movie_insp.sink_look, ed.cam_insp.expo)):  # fmt: skip
+                            (ed.movie_insp, ed.movie_insp.sink_look, ed.movie_insp.look_panels.expo)):  # fmt: skip
         sl.mode.setCurrentIndex(sl.mode.findData(mode))
         ed.cam_insp.refresh()
         shown = lambda w: not w.isHidden()  # noqa: E731
@@ -696,17 +696,17 @@ def test_layer_panels(qapp, monkeypatch, tmp_path):
         assert wait(qapp, lambda: ed.path.tracks is not None and ed.sample is not None)
         assert ed.dump_layers() == [("gas", "sph"), ("dust/0", "sph")]
         ll = ed.movie_insp.layer_look
-        assert ll.names == ["gas", "dust/0"] and "own" not in ll.rows["gas"] and "own" in ll.rows["dust/0"]
+        assert ll.names == ["gas", "dust/0"] and all("cmap_key" in r for r in ll.rows.values())  # the movie: keyed
         dust = ll.rows["dust/0"]
         assert not dust["show"].isChecked() and dust["body"].isHidden() and list(ed.path.look["layers"]) == ["gas"]
         dust["show"].setChecked(True)  # tick: added over the gas, its options shown
         assert not dust["body"].isHidden()
         assert ed.path.look["layers"]["dust/0"] == {"show": True, "cmap": "inferno", "clim": None, "opacity": 1.0}
-        dust["cmap"].setCurrentText("viridis")
-        dust["own"].setChecked(True)
-        dust["lo"].setValue(-1.0)
+        dust["cmap"].setCurrentText("viridis")  # the movie's colormap of the layer
         dust["opacity"].setValue(0.5)
-        assert ed.path.look["layers"]["dust/0"] == {"show": True, "cmap": "viridis", "clim": [-1.0, ed.live.clim[1]], "opacity": 0.5}
+        assert ed.path.look["layers"]["dust/0"] == {"show": True, "cmap": "viridis", "clim": None, "opacity": 0.5}
+        dust["lo"].setValue(-1.0)  # its Σ range: per key, on the live camera
+        assert ed.live.layers["dust/0"]["clim"] == (-1.0, ed.live.clim[1])
         ll.rows["gas"]["show"].setChecked(False)
         assert ed.path.look["layers"]["gas"]["show"] is False
         ed.request_refine()
@@ -758,3 +758,47 @@ def test_old_hidden_sink_mode_loads_as_sinks_unticked():
 def test_movie_panels_scroll(editor):
     assert isinstance(editor.movie_insp.parentWidget().parentWidget(), QtWidgets.QScrollArea)
     assert isinstance(editor.cam_insp.parentWidget().parentWidget(), QtWidgets.QScrollArea)
+
+
+def test_layer_values_per_key_in_the_panels(editor):
+    """A key's own colormap / opacity ("key" ticked) and Σ range, edited in the layer panels; the movie's otherwise."""
+    from plouf.path.campath import layer_looks
+
+    ed = editor
+    lp = ed.movie_insp.look_panels
+    gas = lp.rows["gas"]
+    assert not hasattr(ed.cam_insp, "clo")  # the Σ range is in the gas panel now
+    ed.set_time(0.0)
+    ed.key_current()
+    ed.set_time(2.0)
+    ed.live = ed.live.copy()
+    ed.live.pos = ed.live.pos + 1.0
+    ed.key_current()
+    assert ed.key_index() == 1
+    assert "◆ keyframe 2" in lp.key_label.text()
+    gas["lo"].setValue(0.7)  # the key's gas Σ range
+    assert ed.path.keyframes[1].state.clim[0] == 0.7 and ed.path.keyframes[0].state.clim[0] != 0.7
+    gas["cmap_key"].setChecked(True)  # this key sets its colormap
+    gas["cmap"].setCurrentText("viridis")
+    assert ed.path.keyframes[1].state.layers["gas"]["cmap"] == "viridis"
+    assert ed.path.look["layers"]["gas"]["cmap"] == "inferno"  # the movie's is unchanged
+    mid = ed.path.evaluate(1.0)
+    assert dict(dict(layer_looks(ed.path.look, mid))["gas"]["cmap"]) == pytest.approx({"inferno": 0.5, "viridis": 0.5})
+    gas["opacity"].setValue(0.4)  # not ticked: the movie's opacity
+    assert ed.path.look["layers"]["gas"]["opacity"] == 0.4 and "opacity" not in ed.path.keyframes[1].state.layers["gas"]
+    gas["cmap_key"].setChecked(False)  # back to the movie's colormap
+    assert "gas" not in ed.path.keyframes[1].state.layers and gas["cmap"].currentText() == "inferno"  # the movie's again
+    ed.set_time(0.0)  # the panels show the other key
+    assert not gas["cmap_key"].isChecked() and gas["lo"].value() != 0.7 and "◆ keyframe 1" in lp.key_label.text()
+
+
+def test_star_values_are_in_the_sinks_panel(viewer):
+    lp = viewer.panel.look_panels
+    viewer.panel.sink_look.mode.setCurrentIndex(viewer.panel.sink_look.mode.findData("stars"))
+    assert not lp.expo.isHidden() and not lp.ext.isHidden()
+    lp.expo.setValue(1.5)
+    lp.ext.setValue(2.0)
+    assert viewer.live.exposure == 1.5 and viewer.live.extinction == 2.0
+    lp.rows["gas"]["lo"].setValue(-0.5)
+    assert viewer.live.clim[0] == -0.5
+    assert "cmap_key" not in lp.rows["gas"]  # no keys in the view mode

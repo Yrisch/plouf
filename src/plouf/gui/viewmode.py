@@ -30,7 +30,7 @@ from ..path.camera import CamState, normalize
 from ..path.campath import new_look
 from ..render.compose import save_png
 from ..render.proxy import splat_column
-from .inspectors import LookPanels, dspin, has_stars
+from .inspectors import LookPanels, dspin
 from .keymaps import keymap_hint, view_shortcuts
 from .qtutil import np_to_qimage
 from .viewfinder import Viewfinder
@@ -678,30 +678,12 @@ class ViewPanel(QtWidgets.QWidget):
         lay.addWidget(g)
 
         # -- what is drawn: the layers box and a panel per ticked layer (inspectors.LookPanels, as in
-        # the movie editor); the gas panel has the view's Σ range, the sinks panel the star exposure
-        self.clo = dspin(-10, 10, 2, 0.1)
-        self.chi = dspin(-10, 10, 2, 0.1)
-        srow = QtWidgets.QWidget()
-        row = QtWidgets.QHBoxLayout(srow)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(self.clo)
-        row.addWidget(self.chi)
-        b = QtWidgets.QPushButton("Auto")
-        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        b.setToolTip("colour range from the gas in view (C)")
-        b.clicked.connect(vm.auto_clim)
-        row.addWidget(b)
-        self.expo = dspin(-10, 10, 2, 0.25, " dex")
-        expo_box = QtWidgets.QWidget()
-        self.expo_form = QtWidgets.QFormLayout(expo_box)
-        self.expo_form.setContentsMargins(0, 0, 0, 0)
-        self.expo_form.addRow("star exposure", self.expo)
-        self.look_panels = self.layer_look = LookPanels(self._look_edited, gas_extra=("log Σ [M☉/pc²]", srow),
-                                                        sinks_extra=expo_box)  # fmt: skip
+        # the movie editor, without keys): Σ ranges and star exposure on the view's camera
+        self.look_panels = self.layer_look = LookPanels(self._panel_edited, lambda: vm.look, lambda: vm.live,
+                                                        auto_clim=vm.auto_clim)  # fmt: skip
         self.sink_look = sl = self.look_panels.sink_look
         self.sinks, self.star_racc = sl.mode, sl.thr
-        for w in (self.clo, self.chi, self.expo):
-            w.valueChanged.connect(self._look_edited)
+        self.expo = self.look_panels.expo
         self.scale.currentIndexChanged.connect(self._look_edited)
         lay.addWidget(self.look_panels)
 
@@ -744,15 +726,11 @@ class ViewPanel(QtWidgets.QWidget):
         self.buttons["play"].setText("⏸" if vm.playing else "▶")
         self.fov.setValue(st.fov)
         self.dist.setValue(st.distance)
-        self.clo.setValue(st.clim[0])
-        self.chi.setValue(st.clim[1])
-        self.expo.setValue(st.exposure)
         self.look_panels.set_layers(vm.ed.dump_layers())
-        self.look_panels.set_look(vm.look, st.clim)
+        self.look_panels.set_look(vm.look, st)
         for k, c in self.checks.items():
             c.setChecked(bool(vm.look[k]))
         self.sink_look.radius.setSpecialValueText(vm.ed.disc_radius_hint(vm.look))
-        self.expo_form.setRowVisible(self.expo, has_stars(vm.look))
         self.grid.setChecked(vm.canvas.show_grid)
         self.scale.setCurrentText(next(k for k, v in RENDER_SCALES.items() if v == vm.render_scale))
         if st.follow is not None:
@@ -777,17 +755,19 @@ class ViewPanel(QtWidgets.QWidget):
             st.dolly(self.dist.value() / st.distance)
         self.vm.live_changed(from_panel=True)
 
+    def _panel_edited(self, what):
+        if what == "state":  # a Σ range, the star exposure: on the view's camera
+            self.vm.live_changed(from_panel=True)
+        else:
+            self._look_edited()
+
     def _look_edited(self):
         if self._updating:
             return
         vm = self.vm
-        vm.live.clim = (self.clo.value(), self.chi.value())
-        vm.live.exposure = self.expo.value()
-        self.look_panels.write(vm.look)
-        self.look_panels.set_look(vm.look, vm.live.clim)  # the panels of the ticked layers, the controls of the sink mode
+        self.look_panels.set_look(vm.look, vm.live)  # the panels of the ticked layers, the controls of the sink mode
         for k, c in self.checks.items():
             vm.look[k] = c.isChecked()
         self.sink_look.radius.setSpecialValueText(vm.ed.disc_radius_hint(vm.look))
-        self.expo_form.setRowVisible(self.expo, has_stars(vm.look))
         vm.render_scale = RENDER_SCALES[self.scale.currentText()]
         vm.live_changed(from_panel=True)

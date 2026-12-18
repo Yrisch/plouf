@@ -254,7 +254,8 @@ Imports inside the package are relative. Dependency rules:
 * **New look option**: add the key with its default to `DEFAULT_LOOK`, or to
   `DEFAULT_LAYER_LOOK` for an option of each layer (old path files get it through
   `normalize_look`, in `CameraPath.__post_init__`; a layer option gets its control in
-  `inspectors.LookPanels`, shared by both modes), a control in `gui/inspectors.py`
+  `inspectors.LookPanels`, shared by both modes: keyed in the movie editor, the per-key
+  values on the live camera, the look's otherwise), a control in `gui/inspectors.py`
   `MovieInspector`, and use it in `render/compose.py` / `render/stars.py` /
   `FrameRenderer.render`. If it affects the instant preview, mirror it in
   `gui/viewfinder.py`; if the view mode should offer it, add it to `ViewPanel`.

@@ -86,9 +86,9 @@ timeline: fly around a dump, step through the dumps, follow a star, save images.
 | Ctrl+E | save the view as a PNG (width in the panel, the view's aspect) |
 
 All of them are also in the **Navigate** menu. The panel has the dump slider and
-play controls, the camera (fov, distance, axis views, follow), the display (Σ range,
-star exposure, *render size*: the real render's size relative to the view, lower is
-faster), the layers, the sinks and the image export. Like in the movie editor, the view shows
+play controls, the camera (fov, distance, axis views, follow), the display (time label, grid,
+*render size*: the real render's size relative to the view, lower is faster), the
+layers (with their Σ ranges), the sinks (with the star exposure) and the image export. Like in the movie editor, the view shows
 the instant particle proxy while you move, then the real render when you stop.
 
 The view mode has its own camera and look, independent from the movie editor's (switching
@@ -102,8 +102,8 @@ trajectories.
 | left, **world view** | simulation overview (particle splat, stars, cores), the path (coloured by time), every keyframe as a frustum with its number, the live camera in white. Drag the dots to move camera positions, the crosses to move targets (Ctrl: both). |
 | right, **viewfinder** | what the camera sees. Instant particle proxy while you move, then the real render (shamrock or native; layers + stars + cores, same compositor as the movie) ~0.2 s after you stop. Moving again drops a render in progress, so it never slows the view down. |
 | **timeline** | keyframes (drag to retime, Shift+drag to stretch the segment before a key, right-click to delete), simulation dump track, playhead (click / drag to scrub). Stretched segments are drawn in orange with their factor. |
-| **camera inspector** | exact numbers for the camera at the playhead + per-key look (Σ range, star exposure, extinction). |
-| **movie & look** | duration, fps, output resolution, preview resolution, time label; the Layers box (a checkbox per layer and the sinks) and a panel per ticked layer (column layers: colormap, opacity, Σ range; sinks: mode, star PSF on/off (off: the proxy dots), spikes, bright star glow, auto exposure, markers / cores). Both bottom panels scroll when they do not fit. |
+| **camera inspector** | exact numbers for the camera at the playhead (position, target, up, fov, dump, ease, follow). |
+| **movie & look** | duration, fps, output resolution, preview resolution, time label; the Layers box (a checkbox per layer and the sinks) and a panel per ticked layer (column layers: Σ range of the key, colormap, opacity, each with a *key* box; sinks: mode, star exposure and extinction of the key, star PSF on/off (off: the proxy dots), spikes, bright star glow, auto exposure, markers / cores). Both bottom panels scroll when they do not fit. |
 
 Started without dumps (`./plouf`), plouf asks for them: select the dumps, or a
 camera path `.json`, which is opened in the movie editor with the dumps it lists.
@@ -180,15 +180,19 @@ moving mesh data would be new kinds, with their own scenes): shamrock's
 the reader (`scenes/native/sph.py`, any SPH layer: the gas without shamrock, the dust).
 
 The layers drawn are in the look (`"layers"` in the path file): by name, bottom first,
-each with `show`, `cmap`, `clim` (its Σ range, `null`: the key's) and `opacity`. The first
+each with `show`, `cmap`, `clim` (`null`: its Σ range is the keys') and `opacity`. The first
 layer shown is opaque; each next one is blended over it, more opaque where it is denser
 (opacity × its colormap position), so gas and dust can be seen together. In both
 panels, the **Layers** box has a checkbox per layer the dumps have (read from the first
 and last dump) that plouf can draw, and one for the **sinks**. Each ticked layer gets its
-own panel under the box: a column layer's has its colormap, its opacity and, for layers
-other than the gas, its own log Σ range (else the key's; in the view mode the gas panel
-holds the view's Σ range); the sinks panel has the sink mode and the controls of that
-mode. Unticking a layer hides its panel and keeps its settings. The instant views show
+own panel under the box: a column layer's has its log Σ range, its colormap and its
+opacity; the sinks panel has the sink mode, the controls of that mode and, with stars,
+the star exposure and extinction. Σ ranges, star exposure and extinction belong to the
+camera: in the movie editor they are the key's (a layer's range starts as the gas's until
+set), in the view mode the view's. In the movie editor the colormap and the opacity each
+have a *key* box: unticked they edit the movie's value, for every key; ticked, this key's
+own (the colormap then fades from the previous key's over the segment), and unticking
+returns the key to the movie's. Unticking a layer hides its panel and keeps its settings. The instant views show
 the gas only.
 
 ## Following a star or a core
