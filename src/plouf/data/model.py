@@ -12,6 +12,18 @@ of named layers ("gas", "dust/0", "sinks", ...), each a set of elements of one k
     kind "points"   point masses (sinks, stars: positions and m)
     kind "unknown"  elements the reader lists but cannot interpret (fields still readable)
 
+Beside its own fields (the code's names, what the GUI will list), a layer gives standard
+quantities (Layer.get), so the rest of plouf never needs the code's names or conventions:
+
+    "pos"    (n, 3) positions [code units]
+    "size"   (n,) the extent of each element [code units]: SPH smoothing length, sink
+             accretion radius (meaningless for dead elements)
+    "alive"  (n,) bool: False for slots of dead / accreted elements
+    "id"     (n,) int64 permanent ids, stable from one dump to the next (the slot index
+             when the code keeps elements in place); sink ids are small non-negative ints
+    "mass"   mass of each element [code units]: (n,) array or a scalar (all equal)
+    "vel"    (n, 3) velocities [code units]
+
 Opening a dump (DumpReader.open) reads its structure only: the layers, their sizes, the
 names, types and units of their fields. Field values are read when asked for
 (Layer.read), so a dump with dozens of arrays costs only what is displayed.
@@ -20,6 +32,7 @@ names, types and units of their fields. Field values are read when asked for
 from dataclasses import dataclass, field
 
 KINDS = ("sph", "points", "unknown")
+STANDARD = ("pos", "size", "alive", "id", "mass", "vel")
 
 
 @dataclass(frozen=True)
@@ -40,7 +53,8 @@ class Layer:
     """
     One kind of matter in a dump. n: number of elements (slots, dead ones included, as the
     code stores them); fields: name -> Field; meta: per layer constants (e.g. "mass": the
-    mass of every particle, code units; "grainsize"). reader(names) -> {name: (n,) array}.
+    mass of every particle, code units; "grainsize"). reader(names) -> {name: (n,) array};
+    standard(what) -> {quantity: value} for the STANDARD quantities the layer has.
     """
 
     name: str
@@ -49,6 +63,8 @@ class Layer:
     fields: dict
     reader: object = field(repr=False, default=None)
     meta: dict = field(default_factory=dict)
+    standard: object = field(repr=False, default=None)
+    provides: tuple = ()  # the STANDARD quantities this layer gives
 
     def read(self, *names):
         """{name: (n,) array} of these fields, read now (KeyError for a field the layer does not have)."""
@@ -59,6 +75,13 @@ class Layer:
 
     def has(self, *names):
         return all(k in self.fields for k in names)
+
+    def get(self, *what):
+        """{quantity: value} of these STANDARD quantities (module docstring), read now."""
+        missing = [k for k in what if k not in self.provides]
+        if missing:
+            raise KeyError(f"layer {self.name!r} does not give {', '.join(map(repr, missing))} (gives: {', '.join(self.provides)})")
+        return self.standard(what) if what else {}
 
 
 @dataclass

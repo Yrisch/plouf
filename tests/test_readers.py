@@ -138,3 +138,47 @@ def test_particle_types_dust_extra_and_unknown_blocks(tmp_path):
     np.testing.assert_array_equal(d["block2"].read("q")["q"], np.arange(7))
     r = PhantomReader().read_gas(str(f))  # the gas only
     assert len(r["h"]) == 15 and r["mass"] == pytest.approx(1e-3)
+
+
+def test_standard_quantities(sim):
+    """Phantom's conventions stay in its reader: the rest of plouf asks the layers for standard quantities."""
+    from plouf.data.readers.phantom import PhantomReader
+
+    d = PhantomReader().open(sim.dumps[2])
+    gas, sk = d["gas"], d["sinks"]
+    assert {"pos", "size", "alive", "id", "mass"} <= set(gas.provides) and "vel" in sk.provides
+    q = gas.get("size", "alive", "id", "mass")
+    h = gas.read("h")["h"]
+    np.testing.assert_array_equal(q["alive"], h > 0)
+    np.testing.assert_array_equal(q["size"], np.abs(h))
+    np.testing.assert_array_equal(q["id"], gas.read("iorig")["iorig"])
+    assert q["mass"] == pytest.approx(1e-3)
+    s = sk.get("pos", "id", "alive", "size")
+    np.testing.assert_array_equal(s["id"], np.arange(4))  # sinks keep their slot
+    np.testing.assert_allclose(s["pos"][3], sink_pos(3, 2))
+    assert s["pos"].dtype == np.float64
+    with pytest.raises(KeyError, match="does not give 'temperature'"):
+        gas.get("temperature")
+
+
+def test_generic_read_sinks_by_id():
+    """A reader whose sinks come in any order with sparse ids: row i of read_sinks is the sink of id i."""
+    from plouf.data.model import Dump, Layer
+    from plouf.data.readers.base import DumpReader
+
+    def standard(what):
+        q = {"pos": np.array([[1.0, 0, 0], [2.0, 0, 0], [3.0, 0, 0]]), "mass": np.array([1.0, 2.0, 3.0]),
+             "id": np.array([4, 0, 2]), "alive": np.array([True, True, False]), "size": np.array([0.1, 0.2, 0.3])}  # fmt: skip
+        return {k: q[k] for k in what}
+
+    sinks = Layer("stars", "points", 3, {}, None, {}, standard, ("pos", "mass", "id", "alive", "size"))
+
+    class Fake(DumpReader):
+        def open(self, path):
+            return Dump(path, "fake", 1.0, {"udist": 1.0, "umass": 1.0, "utime": 1.0}, {"stars": sinks})
+
+    r = Fake().read_sinks("x")
+    np.testing.assert_array_equal(r["pos"][:, 0], [2, 0, 3, 0, 1])  # a dead sink keeps its place
+    np.testing.assert_array_equal(r["mass"], [2, 0, 0, 0, 1])  # id 2 is dead
+    np.testing.assert_array_equal(r["racc"], [0.2, 0, 0.3, 0, 0.1])
+    np.testing.assert_array_equal(r["vel"], np.zeros((5, 3)))

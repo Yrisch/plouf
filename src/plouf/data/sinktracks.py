@@ -11,8 +11,9 @@ header and the sink block, a few ms per dump instead of seconds for a full load)
 
 SinkTracks holds the positions / velocities of every sink in every dump and gives a
 smooth position at a fractional dump index (cubic Hermite with the sink velocities).
-A sink is identified by its index in the sink arrays, which Phantom keeps across dumps
-(accreted / merged sinks stay in place with a mass <= 0).
+A sink is identified by its index in the sink arrays: its id, given by the reader (the
+sink layer's "id", data/model.py) and stable across dumps; sinks that are gone (accreted,
+merged) keep their row with a mass <= 0. For Phantom the id is the slot in the sink block.
 """
 
 import hashlib

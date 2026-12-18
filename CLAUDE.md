@@ -49,8 +49,8 @@ src/plouf/
 | `constants.py` | units (cgs), `SINK_MODES`, `STAR_MAX_RACC_PC` (default star / core threshold of the cluster mode) | — |
 | `path/camera.py` | `CamState`, camera maths (`basis`, orbit/turntable/look/level, `_keep_hint`), `project`, `unproject_delta`, `frustum_corners`, `stereo_eyes` | numpy |
 | `path/campath.py` | `SerialHermite`, `Smoothstep`, `Keyframe`, `CameraPath` (keys → state at t, following, `retime_segment`), `make_orbit`, `DEFAULT_LOOK` | path |
-| `data/model.py` | what a dump holds, whatever the code: `Dump` (units, time, layers), `Layer` (name, `kind`: `sph` / `points` / `unknown`, `n`, `fields`, `meta`, lazy `read(*fields)`), `Field` (dtype, unit dimensions) | — |
-| `data/readers/` | dump readers, one module per simulation code: `base.py` (`DumpReader`: `name`, `kind`, `sniff`, `open` → `Dump`, `read_sinks`, `read_gas`), `fortran.py` (`FortranFile`), `phantom.py` (`PhantomReader`: layers from the blocks and particle types); `__init__.py`: `READERS`, `detect`, `resolve_format`, `get_reader` | numpy, data |
+| `data/model.py` | what a dump holds, whatever the code: `Dump` (units, time, layers), `Layer` (name, `kind`: `sph` / `points` / `unknown`, `n`, `fields`, `meta`, lazy `read(*fields)`, standard quantities `get("pos", "size", "alive", "id", "mass", "vel")`), `Field` (dtype, unit dimensions) | — |
+| `data/readers/` | dump readers, one module per simulation code: `base.py` (`DumpReader`: `name`, `kind`, `sniff`, `open` → `Dump`; `read_sinks`, `read_gas` generic, from the standard quantities), `fortran.py` (`FortranFile`), `phantom.py` (`PhantomReader`: layers from the blocks and particle types); `__init__.py`: `READERS`, `detect`, `resolve_format`, `get_reader` | numpy, data |
 | `data/sinktracks.py` | `SinkTracks`: every sink in every dump, Hermite positions, `raw_at` / `sinks_at(dump, look)`, `split_sinks` (sink modes), npz cache in `~/.cache/plouf/` | data, constants |
 | `data/proxycache.py` | `proxy_sample` (fixed-rank gas sample with grown smoothing lengths), `ProxyCache` (LRU, prefetch by reader threads, in worker processes for the editor) | data, constants |
 | `kernels/sph.py` | M4 column kernel (`kernel_column`, `F_Q2` table, `stamp_q2`), `deposit_stamps` (any widths, bands of rows in parallel), `deposit_whole` | numpy, numba |
@@ -142,8 +142,9 @@ Imports inside the package are relative. Dependency rules:
    weights. Don't mix frames inside one spline (it caused distance dips before).
 4. **`up` is stored as typed** (e.g. exactly `[0, 0, 1]`); only roll changes it.
    `turntable` / `look` pivot around it (`_keep_hint`).
-5. **Sinks are identified by their index** in the dump sink arrays (stable in Phantom;
-   dead sinks keep their slot with mass ≤ 0). Positions between dumps come from
+5. **Sinks are identified by their id**, the sink layer's `"id"` given by the reader
+   (stable across dumps; for Phantom the slot in the sink block), which is their row in
+   `read_sinks` and `SinkTracks` (dead sinks keep their row with mass ≤ 0). Positions between dumps come from
    `SinkTracks` (Hermite with velocities) both in the editor and in renders, so a
    followed sink is exactly where the camera expects it.
 6. **Real renders never use the proxy cache.** The proxy samples only feed the instant
@@ -213,8 +214,9 @@ Imports inside the package are relative. Dependency rules:
   `"format"` only override it), `open(path)` (the `Dump`: one layer per kind of matter the
   file holds, named `gas`, `dust/<k>`, `sinks`, ... where the code says what they are,
   generic names and kind `unknown` otherwise; read the structure only, field values in
-  `Layer.read`), `read_sinks` and `read_gas` (shapes and units in `base.py`, `h` included
-  for SPH); register it in `READERS`. Add a synthetic dump writer next to
+  `Layer.read`, and the code's conventions as the standard quantities of `Layer.get`:
+  what is alive, ids, sizes, masses; `read_sinks` / `read_gas` are built on them);
+  register it in `READERS`. Add a synthetic dump writer next to
   `tests/phantom.py`. If shamrock should render it, teach the shamrock scene of that kind
   to load it.
 * **Adding a data paradigm** (AMR cells, moving mesh cells, ...): a reader with the new

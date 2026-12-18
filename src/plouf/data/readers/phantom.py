@@ -179,42 +179,59 @@ class PhantomReader(DumpReader):
                 out[k] = a if sel is None else a[sel]
             return out
 
-        return Layer(name, kind, size, self._fields(tags), read, dict(meta or {}))
+        meta = dict(meta or {})
+        standard, provides = self._standard(kind, tags, meta, read, size)
+        return Layer(name, kind, size, self._fields(tags), read, meta, standard, provides)
 
-    # -- what the rest of plouf reads today (on top of the layers)
+    @staticmethod
+    def _standard(kind, tags, meta, read, n):
+        """
+        Phantom's conventions as standard quantities (data/model.py): SPH particles are dead
+        when h <= 0 (accreted), with permanent ids iorig (else their slot) and the mass of
+        their type (massoftype); sinks keep their slot (the id), are dead when m <= 0, and
+        their h is the accretion radius.
+        """
+        has = lambda *k: all(x in tags for x in k)  # noqa: E731
+        provides = []
+        if has("x", "y", "z"):
+            provides.append("pos")
+        if kind in ("sph", "points") and has("h"):
+            provides += ["size", "alive"] if kind == "sph" else ["size"]
+        if kind == "points" and has("m"):
+            provides += ["alive", "mass"]
+        if kind == "sph":
+            provides += ["id", "mass"]
+        if kind == "points":
+            provides.append("id")
+        if has("vx", "vy", "vz"):
+            provides.append("vel")
 
-    def read_sinks(self, path):
-        d = self.open(path)
-        out = dict(d.units, time=d.time)
-        out = {k: out[k] for k in ("time", "udist", "umass", "utime") if k in out}
-        if "sinks" not in d or not d["sinks"].has("h"):
-            z = np.zeros(0)
-            out.update(pos=np.zeros((0, 3)), vel=np.zeros((0, 3)), mass=z, racc=z.copy())
+        def standard(what):
+            need = set()
+            for w in what:
+                need |= {"pos": {"x", "y", "z"}, "vel": {"vx", "vy", "vz"}, "size": {"h"},
+                         "alive": {"h"} if kind == "sph" else {"m"}, "mass": {"m"} if kind == "points" else set(),
+                         "id": {"iorig"} if kind == "sph" and has("iorig") else set()}[w]  # fmt: skip
+            a = read(tuple(k for k in tags if k in need))  # in file order
+            if kind == "points":  # few elements: in double precision
+                a = {k: v.astype(float) for k, v in a.items()}
+            out = {}
+            for w in what:
+                if w == "pos":
+                    out[w] = np.stack([a["x"], a["y"], a["z"]], axis=1)
+                elif w == "vel":
+                    out[w] = np.stack([a["vx"], a["vy"], a["vz"]], axis=1)
+                elif w == "size":
+                    out[w] = a["h"] if kind == "points" else np.abs(a["h"])
+                elif w == "alive":
+                    out[w] = a["h"] > 0 if kind == "sph" else a["m"] > 0
+                elif w == "id":
+                    out[w] = a["iorig"].astype(np.int64) if "iorig" in a else np.arange(n, dtype=np.int64)
+                elif w == "mass":
+                    out[w] = a["m"] if kind == "points" else meta.get("mass", 1.0)
             return out
-        sk = d["sinks"]
-        v = ("vx", "vy", "vz") if sk.has("vx", "vy", "vz") else ()
-        a = {k: x.astype(float) for k, x in sk.read("x", "y", "z", "m", "h", *v).items()}
-        out.update(
-            pos=np.stack([a["x"], a["y"], a["z"]], axis=1),
-            vel=np.stack([a["vx"], a["vy"], a["vz"]], axis=1) if v else np.zeros((sk.n, 3)),
-            mass=a["m"],
-            racc=a["h"],  # Phantom's sink h is the accretion radius
-        )
-        return out
 
-    def read_gas(self, path):
-        d = self.open(path)
-        gas = d["gas"]
-        a = gas.read("x", "y", "z", "h", *(("iorig",) if gas.has("iorig") else ()))
-        out = {"time": d.time, **{k: d.units[k] for k in ("udist", "umass", "utime")}}
-        out.update(
-            pos=np.stack([a["x"], a["y"], a["z"]], axis=1),
-            h=a["h"],
-            alive=a["h"] > 0,  # Phantom marks accreted / dead particles with h <= 0
-            ids=a["iorig"].astype(np.int64) if "iorig" in a else None,
-            mass=gas.meta.get("mass", 1.0),
-        )
-        return out
+        return standard, tuple(provides)
 
     @staticmethod
     def _units(header):
