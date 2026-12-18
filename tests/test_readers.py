@@ -78,7 +78,63 @@ def test_itype_keeps_gas_only(tmp_path):
            "iorig": np.arange(n) + 1, "itype": np.array([1] * 7 + [2] * 3)}  # fmt: skip
     f = tmp_path / "dump"
     write_dump(f, 0.0, gas)
-    g = get_reader().read_gas(f)
-    np.testing.assert_array_equal(g["alive"], [True] * 7 + [False] * 3)
+    g = get_reader().read_gas(f)  # the gas layer: the type 1 particles only
+    np.testing.assert_array_equal(g["alive"], [True] * 7)
+    np.testing.assert_array_equal(g["ids"], np.arange(7) + 1)
     s = get_reader().read_sinks(f)  # no sink block
     assert s["pos"].shape == (0, 3) and len(s["mass"]) == 0
+
+
+# ---------------------------------------------------------------------- layers (data/model.py)
+
+
+def test_layers_of_a_dump(sim):
+    from plouf.data.readers.phantom import PhantomReader
+
+    d = PhantomReader().open(sim.dumps[2])
+    assert d.format == "phantom" and d.time == pytest.approx(0.2) and d.units["udist"] == pytest.approx(PC_CM)
+    assert list(d.layers) == ["gas", "sinks"]
+    gas, sk = d["gas"], d["sinks"]
+    assert (gas.kind, gas.n, sk.kind, sk.n) == ("sph", NGAS, "points", 4)
+    assert {"x", "y", "z", "h", "iorig", "vx"} <= gas.fields.keys() and gas.meta["mass"] == pytest.approx(1e-3)
+    assert gas.fields["x"].dims == (1, 0, 0) and gas.fields["vx"].dims == (1, 0, -1) and gas.fields["iorig"].dims is None
+    assert sk.fields["m"].dims == (0, 1, 0)
+    got = gas.read("h")  # only what is asked
+    assert list(got) == ["h"] and got["h"].shape == (NGAS,) and (got["h"] < 0).sum() == 300  # 150 accreted per dump
+    np.testing.assert_allclose(np.stack(list(sk.read("x", "y", "z").values()), axis=1)[3], sink_pos(3, 2))
+    with pytest.raises(KeyError, match="no field 'rho'"):
+        gas.read("x", "rho")
+    assert d.of_kind("sph") == [gas]
+
+
+def test_particle_types_dust_extra_and_unknown_blocks(tmp_path):
+    """Generic layers: a layer per particle type (dust named from the header), more arrays of the same
+    particles as fields, a block plouf cannot interpret as a layer of unknown kind."""
+    from phantom import DEFAULT_REAL, INT, REAL4
+
+    from plouf.data.readers.phantom import PhantomReader
+
+    n = 60
+    itype = np.repeat(np.array([1, 7, 8, 4], np.int8), 15)  # gas, two dust sizes, a type without a name
+    g = {"x": np.arange(n, dtype=float), "y": np.zeros(n), "z": np.zeros(n), "h": np.full(n, 0.1, np.float32),
+         "iorig": np.arange(n), "itype": itype}  # fmt: skip
+    f = tmp_path / "mix"
+    write_dump(str(f), 1.0, g, massoftype=[1e-3, 0, 0, 5.0, 0, 0, 2e-4, 3e-4],
+               header={INT: [("idust", 7), ("ndustlarge", 2)], DEFAULT_REAL: [("grainsize", 1e-4), ("grainsize", 1e-2)]},
+               gas_extra=[(REAL4, "dustfrac", np.full(n, 0.1)), (REAL4, "dustfrac", np.full(n, 0.2))],
+               blocks=[(n, {REAL4: [("Bx", np.arange(n)), ("By", np.zeros(n))]}),  # MHD-like: same particles
+                       (7, {DEFAULT_REAL: [("q", np.arange(7))]})])  # fmt: skip
+    d = PhantomReader().open(str(f))
+    assert list(d.layers) == ["gas", "type4", "dust/0", "dust/1", "block2"]  # by particle type, then the blocks
+    assert [d[k].n for k in d.layers] == [15, 15, 15, 15, 7]
+    assert [d[k].kind for k in d.layers] == ["sph", "sph", "sph", "sph", "unknown"]
+    assert [d[k].meta["itype"] for k in ("gas", "type4", "dust/0", "dust/1")] == [1, 4, 7, 8]
+    assert d["dust/1"].meta == {"itype": 8, "mass": 3e-4, "grainsize": 1e-2}
+    assert d["type4"].meta["mass"] == 5.0
+    np.testing.assert_array_equal(d["dust/0"].read("x")["x"], np.arange(15, 30))  # the slots of its type
+    np.testing.assert_array_equal(d["dust/1"].read("Bx")["Bx"], np.arange(30, 45))  # extra block: per particle
+    fr = d["gas"].read("dustfrac", "dustfrac#2")  # a tag written twice
+    assert fr["dustfrac"][0] == pytest.approx(0.1) and fr["dustfrac#2"][0] == pytest.approx(0.2)
+    np.testing.assert_array_equal(d["block2"].read("q")["q"], np.arange(7))
+    r = PhantomReader().read_gas(str(f))  # the gas only
+    assert len(r["h"]) == 15 and r["mass"] == pytest.approx(1e-3)

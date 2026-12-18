@@ -20,6 +20,13 @@ class DumpReader:
         """True if the file at path is a dump of this format (a cheap look at its first bytes, never raises)."""
         return False
 
+    def open(self, path):
+        """
+        The dump's structure (data/model.py Dump): its layers, their sizes and fields,
+        units, time. Reads no field values: Layer.read reads what is asked, when asked.
+        """
+        raise NotImplementedError
+
     def read_sinks(self, path):
         """
         {"time", "udist", "umass", "utime",

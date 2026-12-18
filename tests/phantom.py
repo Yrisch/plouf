@@ -16,7 +16,7 @@ import numpy as np
 from plouf.constants import MSUN_G, MYR_S, PC_CM
 
 # data kinds: fortran int, int8, int16, int32, int64, default real, real4, real8
-INT1, INT8, DEFAULT_REAL, REAL4, REAL8 = 1, 4, 5, 6, 7
+INT, INT1, INT8, DEFAULT_REAL, REAL4, REAL8 = 0, 1, 4, 5, 6, 7
 
 
 def _rec(f, data):
@@ -29,18 +29,25 @@ def _tags(names):
     return b"".join(n.ljust(16).encode() for n in names)
 
 
-def write_dump(path, time, gas, sinks=None, single=False, massoftype=1e-3, units=(PC_CM, MSUN_G, MYR_S)):
+def write_dump(path, time, gas, sinks=None, single=False, massoftype=1e-3, units=(PC_CM, MSUN_G, MYR_S),
+               header=None, gas_extra=(), blocks=()):  # fmt: skip
     """
     gas: {"x", "y", "z", "h", "iorig", optional "itype"} arrays; sinks: {"x", "y", "z",
     "m", "h", "vx", "vy", "vz"} arrays or None. single: small dump (default reals in
-    single precision). Extra arrays are written that the reader must skip.
+    single precision). Extra arrays are written that the reader must skip. header: more
+    header values {data kind: [(tag, value), ...]}; gas_extra: more gas arrays [(data
+    kind, tag, array)] (a tag may repeat); blocks: more blocks [(n, {data kind: [(tag,
+    array)]})] after the others.
     """
     real = "<f4" if single else "<f8"
-    kind_dtype = {INT1: "<i1", INT8: "<i8", DEFAULT_REAL: real, REAL4: "<f4", REAL8: "<f8"}
-    header = {
-        DEFAULT_REAL: [("time", time), ("massoftype", massoftype), ("massoftype", 0.0)],  # tags repeat per type
+    kind_dtype = {INT: "<i4", INT1: "<i1", INT8: "<i8", DEFAULT_REAL: real, REAL4: "<f4", REAL8: "<f8"}
+    mt = list(massoftype) if np.ndim(massoftype) else [massoftype, 0.0]
+    hdr = {
+        DEFAULT_REAL: [("time", time)] + [("massoftype", m) for m in mt],  # tags repeat per type
         REAL8: [("udist", units[0]), ("umass", units[1]), ("utime", units[2])],
     }
+    for kind, items in (header or {}).items():
+        hdr.setdefault(kind, []).extend(items)
     n = len(gas["x"])
     gas_arrays = {
         INT8: [("iorig", gas["iorig"])],
@@ -48,11 +55,14 @@ def write_dump(path, time, gas, sinks=None, single=False, massoftype=1e-3, units
         DEFAULT_REAL: [("x", gas["x"]), ("y", gas["y"]), ("z", gas["z"]), ("vx", np.zeros(n))],
         REAL4: [("h", gas["h"])],
     }
-    blocks = [(n, gas_arrays)]
+    for kind, tag, data in gas_extra:
+        gas_arrays.setdefault(kind, []).append((tag, data))
+    extra_blocks, blocks = list(blocks), [(n, gas_arrays)]
     if sinks is not None:
         ns = len(sinks["m"])
         names = ("x", "y", "z", "m", "h", "spinx", "vx", "vy", "vz")
         blocks.append((ns, {DEFAULT_REAL: [(k, sinks.get(k, np.zeros(ns))) for k in names]}))
+    blocks += extra_blocks
 
     with open(path, "wb") as f:
         if single:
@@ -61,7 +71,7 @@ def write_dump(path, time, gas, sinks=None, single=False, massoftype=1e-3, units
             _rec(f, struct.pack("<idiii", 60769, 1.0, 690706, 1, 60878))
         _rec(f, b"FT:Phantom synthetic test dump".ljust(100))
         for kind in range(8):
-            items = header.get(kind, [])
+            items = hdr.get(kind, [])
             _rec(f, struct.pack("<i", len(items)))
             if items:
                 _rec(f, _tags([k for k, _ in items]))

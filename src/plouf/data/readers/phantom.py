@@ -14,6 +14,7 @@ import struct
 
 import numpy as np
 
+from ..model import Dump, Field, Layer
 from .base import DumpReader
 from .fortran import FortranFile
 
@@ -74,17 +75,146 @@ class PhantomReader(DumpReader):
             blocks.append((struct.unpack("<q", rec[:8])[0], struct.unpack("<8i", rec[8:40])))
         return ff, header, blocks, kinds
 
-    def _read_block(self, ff, n, nums, kinds, wanted):
-        """Arrays of one block whose tag is in wanted (the others are skipped)."""
-        arrays = {}
-        for k, num in enumerate(nums):
-            for _ in range(num):
-                tag = ff.read().decode().strip()
-                if tag in wanted and tag not in arrays:
-                    arrays[tag] = np.frombuffer(ff.read(), dtype=kinds[k])
-                else:
-                    ff.skip()
-        return arrays
+    # -- structure
+
+    def open(self, path):
+        """
+        Layers from the blocks: a block with positions and a mass per element (m) holds
+        point masses (the sinks); a block with positions and smoothing lengths holds SPH
+        particles, one layer per particle type (itype, all gas without it); a block without
+        positions and as many elements as a particle block adds fields to its particles
+        (e.g. MHD arrays); any other block is a layer of unknown kind. Only the record
+        headers are read (tags, offsets, types) and the particle types.
+        """
+        with open(path, "rb") as fh:
+            ff, header, blocks, kinds = self._open(fh)
+            index = []  # per block: (n, {field: (offset of its data, dtype)})
+            for n, nums in blocks:
+                tags = {}
+                for k, num in enumerate(nums):
+                    for _ in range(num):
+                        tag = ff.read().decode().strip()
+                        name, j = tag, 1
+                        while name in tags:  # a tag written twice in a block: tag#2, tag#3, ...
+                            j += 1
+                            name = f"{tag}#{j}"
+                        tags[name] = (fh.tell() + 4, kinds[k])
+                        ff.skip()
+                index.append((int(n), tags))
+        units = self._units(header)
+        time = units.pop("time")
+        units.update({k: float(v[0]) for k, v in header.items() if k.startswith("u") and k not in units and len(v) == 1})
+        layers = {}
+        owned = {}  # layer name -> (n of its block, its block's tags: shared with its reader, extended below)
+        for b, (n, tags) in enumerate(index):
+            if n == 0:
+                continue
+            pos = {"x", "y", "z"} <= tags.keys()
+            if pos and "m" in tags:
+                name = "sinks" if "sinks" not in layers else f"points{b}"
+                layers[name] = self._layer(path, name, "points", n, dict(tags), None)
+            elif pos and "h" in tags:
+                shared = dict(tags)
+                for name, t, sel in self._particle_types(path, header, n, tags):
+                    meta = {"itype": t}
+                    mt = header.get("massoftype", [])
+                    if 0 < t <= len(mt):
+                        meta["mass"] = float(mt[t - 1])
+                    if name.startswith("dust/") and "grainsize" in header:
+                        k = int(name[5:])
+                        if k < len(header["grainsize"]):
+                            meta["grainsize"] = float(header["grainsize"][k])
+                    layers[name] = self._layer(path, name, "sph", n, shared, sel, meta)
+                    owned[name] = (n, shared)
+        for b, (n, tags) in enumerate(index):
+            if n == 0 or ({"x", "y", "z"} <= tags.keys() and ("m" in tags or "h" in tags)):
+                continue
+            owners = [name for name, (bn, _) in owned.items() if bn == n]
+            if owners:  # more arrays of the same particles
+                for name in owners:
+                    owned[name][1].update(tags)  # the block's tags, read by the layers' readers
+                    layers[name].fields.update(self._fields(tags))
+            else:
+                layers[f"block{b}"] = self._layer(path, f"block{b}", "unknown", n, dict(tags), None)
+        return Dump(path=path, format=self.name, time=time, units=units, layers=layers, header=header)
+
+    @staticmethod
+    def _particle_types(path, header, n, tags):
+        """(layer name, itype, selection of the block's slots or None for all) of each particle type present."""
+        if "itype" not in tags:
+            return [("gas", 1, None)]
+        off, dt = tags["itype"]
+        itype = np.fromfile(path, dtype=dt, count=n, offset=off)
+        first = lambda k, d: int(header[k][0]) if k in header else d  # noqa: E731
+        idust, ndust = first("idust", -1), first("ndustlarge", 0)
+        out = []
+        for t in np.unique(itype).tolist():
+            if t == 1:
+                name = "gas"
+            elif ndust > 0 and idust <= t < idust + ndust:
+                name = f"dust/{t - idust}"  # large grains, one particle type per grain size
+            else:
+                name = f"type{t}"  # a particle type plouf has no name for (still SPH particles)
+            out.append((name, t, np.flatnonzero(itype == t)))
+        return out
+
+    # array dimensions of Phantom's tags in code units (length, mass, time); unknown ones: None
+    _DIMS = {"x": (1, 0, 0), "y": (1, 0, 0), "z": (1, 0, 0), "h": (1, 0, 0), "hsoft": (1, 0, 0),
+             "vx": (1, 0, -1), "vy": (1, 0, -1), "vz": (1, 0, -1), "m": (0, 1, 0), "maccreted": (0, 1, 0),
+             "u": (2, 0, -2), "dt": (0, 0, 1), "divv": (0, 0, -1), "tlast": (0, 0, 1), "tbirth": (0, 0, 1),
+             "spinx": (2, 1, -1), "spiny": (2, 1, -1), "spinz": (2, 1, -1)}  # fmt: skip
+
+    def _fields(self, tags):
+        return {k: Field(k, dt, self._DIMS.get(k)) for k, (_, dt) in tags.items()}
+
+    def _layer(self, path, name, kind, n, tags, sel, meta=None):
+        """A layer of the n slots of a block (sel: the slots of this layer, None: all); tags: field -> (offset, dtype)."""
+        size = n if sel is None else len(sel)
+
+        def read(names):
+            out = {}
+            for k in names:
+                off, dt = tags[k]
+                a = np.fromfile(path, dtype=dt, count=n, offset=off)
+                out[k] = a if sel is None else a[sel]
+            return out
+
+        return Layer(name, kind, size, self._fields(tags), read, dict(meta or {}))
+
+    # -- what the rest of plouf reads today (on top of the layers)
+
+    def read_sinks(self, path):
+        d = self.open(path)
+        out = dict(d.units, time=d.time)
+        out = {k: out[k] for k in ("time", "udist", "umass", "utime") if k in out}
+        if "sinks" not in d or not d["sinks"].has("h"):
+            z = np.zeros(0)
+            out.update(pos=np.zeros((0, 3)), vel=np.zeros((0, 3)), mass=z, racc=z.copy())
+            return out
+        sk = d["sinks"]
+        v = ("vx", "vy", "vz") if sk.has("vx", "vy", "vz") else ()
+        a = {k: x.astype(float) for k, x in sk.read("x", "y", "z", "m", "h", *v).items()}
+        out.update(
+            pos=np.stack([a["x"], a["y"], a["z"]], axis=1),
+            vel=np.stack([a["vx"], a["vy"], a["vz"]], axis=1) if v else np.zeros((sk.n, 3)),
+            mass=a["m"],
+            racc=a["h"],  # Phantom's sink h is the accretion radius
+        )
+        return out
+
+    def read_gas(self, path):
+        d = self.open(path)
+        gas = d["gas"]
+        a = gas.read("x", "y", "z", "h", *(("iorig",) if gas.has("iorig") else ()))
+        out = {"time": d.time, **{k: d.units[k] for k in ("udist", "umass", "utime")}}
+        out.update(
+            pos=np.stack([a["x"], a["y"], a["z"]], axis=1),
+            h=a["h"],
+            alive=a["h"] > 0,  # Phantom marks accreted / dead particles with h <= 0
+            ids=a["iorig"].astype(np.int64) if "iorig" in a else None,
+            mass=gas.meta.get("mass", 1.0),
+        )
+        return out
 
     @staticmethod
     def _units(header):
@@ -95,48 +225,3 @@ class PhantomReader(DumpReader):
             "umass": first("umass", 1.0),
             "utime": first("utime", 1.0),
         }
-
-    def read_sinks(self, path):
-        with open(path, "rb") as fh:
-            ff, header, blocks, kinds = self._open(fh)
-            sink = None
-            for n, nums in blocks:
-                # the sink block: few particles, with a mass and an accretion radius per particle
-                wanted = ("x", "y", "z", "m", "h", "vx", "vy", "vz") if n < 100_000 else ()
-                arrays = self._read_block(ff, n, nums, kinds, wanted)
-                if {"x", "y", "z", "m", "h"} <= arrays.keys():
-                    sink = {k: v.astype(float) for k, v in arrays.items()}
-                    break  # nothing needed after the sink block
-        out = self._units(header)
-        if sink is None:
-            z = np.zeros(0)
-            out.update(pos=np.zeros((0, 3)), vel=np.zeros((0, 3)), mass=z, racc=z.copy())
-            return out
-        n = len(sink["x"])
-        vel = np.stack([sink["vx"], sink["vy"], sink["vz"]], axis=1) if {"vx", "vy", "vz"} <= sink.keys() else np.zeros((n, 3))
-        out.update(
-            pos=np.stack([sink["x"], sink["y"], sink["z"]], axis=1),
-            vel=vel,
-            mass=sink["m"].copy(),
-            racc=sink["h"].copy(),
-        )
-        return out
-
-    def read_gas(self, path):
-        with open(path, "rb") as fh:
-            ff, header, blocks, kinds = self._open(fh)
-            n, nums = blocks[0]  # gas (and other SPH particles) come first
-            a = self._read_block(ff, n, nums, kinds, ("x", "y", "z", "h", "iorig", "itype"))
-        pos = np.stack([a["x"], a["y"], a["z"]], axis=1)
-        alive = a["h"] > 0  # Phantom marks accreted / dead particles with h <= 0
-        if "itype" in a:  # several particle types: keep the gas (itype 1)
-            alive &= a["itype"] == 1
-        out = self._units(header)
-        out.update(
-            pos=pos,
-            h=a["h"],
-            alive=alive,
-            ids=a["iorig"].astype(np.int64) if "iorig" in a else None,
-            mass=float(header["massoftype"][0]) if "massoftype" in header else 1.0,
-        )
-        return out
