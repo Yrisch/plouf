@@ -8,6 +8,7 @@ The serial interpolation (see CLAUDE.md, invariants 1-2): keys are shot one afte
 other, so adding or editing a key must only change the path next to it.
 """
 
+import json
 import math
 
 import numpy as np
@@ -282,3 +283,68 @@ def test_look_layers():
     a, b = new_look(), new_look()
     a["layers"]["gas"]["cmap"] = "viridis"  # not shared
     assert b["layers"]["gas"]["cmap"] == DEFAULT_LOOK["layers"]["gas"]["cmap"] == "inferno"
+
+
+# ---------------------------------------------------------------------- per-key layer values
+
+
+def layered_path():
+    look = {"layers": {"gas": {"cmap": "inferno"}, "dust/0": {"cmap": "viridis", "clim": [-1.0, 1.0]}}}
+    ks = [key(0, [0, -5, 0], clim=(0.0, 3.0)),
+          key(2, [1, -5, 0], clim=(1.0, 4.0), layers={"gas": {"cmap": "magma", "opacity": 0.5}, "dust/0": {"clim": (-2, 0)}}),
+          key(4, [2, -5, 0], clim=(1.0, 4.0), layers={"gas": {"cmap": "magma", "opacity": 0.5}, "dust/0": {"clim": (-2, 0)}})]  # fmt: skip
+    return CameraPath(keyframes=ks, look=look)
+
+
+def resolved(p, t):
+    from plouf.path.campath import layer_looks
+
+    return dict(layer_looks(p.look, p.evaluate(t)))
+
+
+def test_layer_values_between_keys():
+    """Σ range and opacity interpolated without overshoot; a colormap change fades over the segment."""
+    p = layered_path()
+    a, mid, b = resolved(p, 0), resolved(p, 1), resolved(p, 2)
+    assert a["gas"]["cmap"] == "inferno" and a["gas"]["opacity"] == 1 and a["dust/0"]["clim"] == (-1, 1)  # the look's
+    assert b["gas"]["cmap"] == "magma" and b["gas"]["opacity"] == 0.5 and b["dust/0"]["clim"] == (-2, 0)  # the key's
+    assert dict(mid["gas"]["cmap"]) == pytest.approx({"inferno": 0.5, "magma": 0.5})  # halfway through the fade
+    assert 0.5 < mid["gas"]["opacity"] < 1 and -2 < mid["dust/0"]["clim"][0] < -1
+    ts = np.linspace(0, 2, 41)
+    ops = [resolved(p, t)["gas"]["opacity"] for t in ts]
+    assert np.all(np.diff(ops) <= 1e-12) and min(ops) >= 0.5 - 1e-12  # monotone, no overshoot
+    w = [dict(cmap_w(resolved(p, t)["gas"]["cmap"])).get("magma", 0) for t in ts]
+    assert np.all(np.diff(w) >= -1e-12) and w[0] == 0 and w[-1] == 1
+    hold = [resolved(p, t) for t in (2.5, 3, 3.5)]  # same values at both keys: held
+    assert all(h["gas"]["cmap"] == "magma" and h["dust/0"]["clim"] == pytest.approx((-2, 0)) for h in hold)
+
+
+def cmap_w(spec):
+    from plouf.path.camera import cmap_weights
+
+    return cmap_weights(spec)
+
+
+def test_layer_values_follow_the_serial_rules():
+    """Appending a key changes no earlier segment; a state between keys only carries what differs from the look."""
+    p = layered_path()
+    before = [resolved(p, t) for t in np.linspace(0, 3.9, 14)]
+    p.keyframes.append(key(6, [3, -5, 0], clim=(1.0, 4.0), layers={"gas": {"cmap": "gray"}}))
+    p.sort()
+    after = [resolved(p, t) for t in np.linspace(0, 3.9, 14)]
+    for x, y in zip(before, after):
+        assert x["gas"]["cmap"] == y["gas"]["cmap"] and x["gas"]["opacity"] == pytest.approx(y["gas"]["opacity"])
+        assert x["dust/0"]["clim"] == pytest.approx(y["dust/0"]["clim"])
+    q = CameraPath(keyframes=[key(0, [0, -5, 0]), key(2, [1, -5, 0])], look={"layers": {"gas": {"cmap": "magma"}}})
+    assert q.evaluate(1).layers == {}  # nothing set at the keys: the look's values, not copied into the state
+    q.look["layers"]["gas"]["cmap"] = "viridis"
+    q.invalidate()
+    assert resolved(q, 1)["gas"]["cmap"] == "viridis"
+
+
+def test_layer_values_are_saved():
+    p = layered_path()
+    q = CameraPath.from_dict(json.loads(json.dumps(p.to_dict())))
+    assert q.keyframes[1].state.layers == {"gas": {"cmap": "magma", "opacity": 0.5}, "dust/0": {"clim": (-2.0, 0.0)}}
+    s = p.evaluate(1)
+    assert CamState.from_dict(json.loads(json.dumps(s.to_dict()))).same_view(s)  # a fade too

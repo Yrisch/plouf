@@ -224,8 +224,15 @@ there in the renders, so a followed sink stays exactly where the camera expects 
            "show_stars": true, "show_cores": true, "core_radius": null, ...},
   "keyframes": [{"t": 0, "pos": [..], "target": [..], "up": [..], "fov": 45, "dump": 0,
                  "clim": [0.1, 3.5], "exposure": 0, "extinction": 1,
-                 "follow": null, "ride": false, "ease": false, "stretch": 1}, ...] }
+                 "follow": null, "ride": false, "ease": false, "stretch": 1,
+                 "layers": {"gas": {"cmap": "magma", "opacity": 0.8}, "dust/0": {"clim": [-1, 1]}}}, ...] }
 ```
+
+A key's `layers` (optional) sets, per layer, the values of this key: `clim` (the Σ range of
+a layer other than the gas; the gas's is the key's `clim`), `opacity` and `cmap`. What a key
+does not set comes from the look. Between keys the ranges and opacities are interpolated
+like the camera, and a change of colormap fades from one key's to the next one's over the
+segment.
 
 Interpolation is built for shooting keys one after the other: the path is a chain of
 segments, one cubic per pair of consecutive keys, joined with the same position and the

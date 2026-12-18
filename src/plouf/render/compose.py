@@ -13,7 +13,7 @@ import numpy as np
 
 from ..kernels import image as kimage
 from ..path.camera import ZNEAR, pixel_size, project
-from ..path.campath import DEFAULT_LAYER_LOOK, DEFAULT_LOOK, normalize_look
+from ..path.campath import DEFAULT_LAYER_LOOK, DEFAULT_LOOK, layer_at, normalize_look
 
 LABEL_REF_HEIGHT = 1080  # label_size is in pixels of a 1080 px tall frame (same look at any resolution)
 
@@ -21,19 +21,28 @@ _LUTS = {}
 _LUTS8 = {}
 
 
-def lut(name):
-    if name not in _LUTS:
+def lut(spec):
+    """
+    (256, 3) colour table of a colormap spec: a name (float32, cached), or [(name, weight),
+    ...], a fade between colormaps (float64, the weighted mean of their tables: the same
+    as fading the colours of the pixels, which are looked up at the same index).
+    """
+    if not isinstance(spec, str):
+        return sum(w * lut(name).astype(np.float64) for name, w in spec)
+    if spec not in _LUTS:
         import matplotlib
 
-        _LUTS[name] = (matplotlib.colormaps[name](np.linspace(0, 1, 256))[:, :3]).astype(np.float32)
-    return _LUTS[name]
+        _LUTS[spec] = (matplotlib.colormaps[spec](np.linspace(0, 1, 256))[:, :3]).astype(np.float32)
+    return _LUTS[spec]
 
 
-def lut8(name):
+def lut8(spec):
     """The colormap as the uint8 pixels compose() makes of it (same rounding)."""
-    if name not in _LUTS8:
-        _LUTS8[name] = _quantize(lut(name).astype(np.float64))
-    return _LUTS8[name]
+    if not isinstance(spec, str):
+        return _quantize(lut(spec))  # a fade: a new table every frame, not kept
+    if spec not in _LUTS8:
+        _LUTS8[spec] = _quantize(lut(spec).astype(np.float64))
+    return _LUTS8[spec]
 
 
 def _quantize(img):
@@ -141,13 +150,14 @@ def sink_discs(state, look, sinks, nx, ny):
 # ---------------------------------------------------------------------- full frame
 
 
-def planes_of(sigma, look):
+def planes_of(sigma, look, state):
     """
     The column density maps to draw, [(sigma, layer options)], bottom first: sigma a list
-    of them already, or one map drawn as the gas layer (hidden if the look hides it).
+    of them already, or one map drawn as the gas layer (hidden if the look hides it), with
+    the state's per-key values.
     """
     if isinstance(sigma, np.ndarray):
-        opts = normalize_look(look)["layers"].get("gas", DEFAULT_LAYER_LOOK)
+        opts = layer_at(normalize_look(look)["layers"].get("gas", DEFAULT_LAYER_LOOK), "gas", state)
         return [(sigma, opts)] if opts["show"] else [], sigma.shape
     planes = list(sigma)
     return planes, (planes[0][0].shape if planes else None)
@@ -183,7 +193,7 @@ def compose(sigma, state, look, sinks=None, star_layer=None, label=None, shape=N
     (cores, or the markers of look["sinks"] == "markers", see sink_discs).
     star_layer: from StarLight.render (RGB: screen blend, RGBA: drawn over) or None.
     """
-    planes, shp = planes_of(sigma, look)
+    planes, shp = planes_of(sigma, look, state)
     ny, nx = shp if shp is not None else shape
     discs = None
     if look.get("show_cores", True) and sinks is not None and len(sinks["core_pos"]):

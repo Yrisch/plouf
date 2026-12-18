@@ -160,3 +160,24 @@ def test_layers_compose():
     np.testing.assert_array_equal(got, _quantize(want))
     black = compose([], st, dict(LOOK, show_cores=False), None, None, None, shape=(90, 160))
     assert black.shape == (90, 160, 3) and not black.any()
+
+
+def test_colormap_fade_mixes_the_colours():
+    """A key's colormap fade: the colours of the two colormaps mixed, pixel for pixel, with or without stars."""
+    from plouf.path.campath import DEFAULT_LAYER_LOOK
+    from plouf.render.compose import _quantize
+    from plouf.render.proxy import proxy_frame
+
+    st = view()
+    sigma = 10 ** np.random.default_rng(2).uniform(-1, 4, (90, 160))
+    fade = (("inferno", 0.3), ("viridis", 0.7))
+    want = _quantize(0.3 * gas_rgb(sigma, st.clim, "inferno").astype(float) + 0.7 * gas_rgb(sigma, st.clim, "viridis").astype(float))
+    look = dict(LOOK, show_cores=False)
+    st.layers = {"gas": {"cmap": fade}}  # as CameraPath.evaluate gives it between two keys
+    np.testing.assert_array_equal(compose(sigma, st, look, None, None, None), want)
+    np.testing.assert_array_equal(compose([(sigma, dict(DEFAULT_LAYER_LOOK, cmap=fade))], st, look, None, None, None), want)
+    stars = np.zeros((90, 160, 4))
+    np.testing.assert_array_equal(compose(sigma, st, look, None, stars, None), want)  # the shade kernel path
+    px = proxy_frame(sigma.astype(np.float32), st, look)  # the proxy: weights rounded to 1/32, about the same colours
+    rgb = np.stack([(px >> 16) & 255, (px >> 8) & 255, px & 255], axis=-1).astype(int)
+    assert np.abs(rgb - want.astype(int)).mean() < 3

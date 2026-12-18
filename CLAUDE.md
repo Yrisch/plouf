@@ -210,6 +210,15 @@ Imports inside the package are relative. Dependency rules:
    position). The main (gas) layer is always loaded, shown or not: it gives the time, the
    units, the sinks and the star extinction. Old looks (`show_gas`, `cmap`) are read as
    the gas layer's options (`normalize_look`), and saved in the new form.
+18. **Layer values per key**: a key may set, per layer, its Σ range (the gas's is
+   `CamState.clim`), opacity and colormap (`CamState.layers`, only what the key sets);
+   the rest comes from the look (`layer_at`). Between keys the numbers follow monotone
+   serial splines (invariant 1 holds for them) and a colormap change is a fade over the
+   segment: colormap weights eased like the follow frames, drawn as the weighted mean of
+   the colour tables (`compose.lut` of a `[(name, weight)]` spec: the same pixels as mixing
+   the colours). `evaluate` between keys only puts in `state.layers` what differs from
+   the look, so a key set there keeps following the look's defaults. Everything that draws
+   a layer resolves it with the state (`layer_looks(look, state)`, `layer_at`).
 
 ## Extending
 
@@ -250,7 +259,8 @@ Imports inside the package are relative. Dependency rules:
   `FrameRenderer.render`. If it affects the instant preview, mirror it in
   `gui/viewfinder.py`; if the view mode should offer it, add it to `ViewPanel`.
 * **New per-key value**: add it to `CamState` (with a default, so old files load), interpolate
-  it in `CameraPath._build` / `_world`, expose it in `CameraInspector`. Use monotone
+  it in `CameraPath._build` / `_world`, expose it in `CameraInspector`. A per-key value of a
+  layer goes in `CamState.layers`, `layer_at` and `CameraPath._build_layers`. Use monotone
   mode for scalars that must not overshoot.
 * **Star look**: tuning constants are at the top of `StarLight` in `render/stars.py`
   (`I_SOFT`, `I_WHITE`, `CORE_FWHM`, `HALO_*`, `SPIKE_FRAC`, `RADIUS`, extinction ratios). The look options `spike_angle`

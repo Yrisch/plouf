@@ -15,7 +15,7 @@ x to the right and y downward, pixel ``(col, row)`` covering ``[col, col+1) x [r
 
 import copy
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -36,6 +36,41 @@ def rotate(v, axis, angle):
     return v * c + np.cross(k, v) * s + np.outer(v @ k, k).reshape(v.shape) * (1 - c)
 
 
+def cmap_weights(spec):
+    """{colormap name: weight} of a colormap spec: a name, or [[name, weight], ...] (a fade)."""
+    if isinstance(spec, str):
+        return {spec: 1.0}
+    return {str(n): float(w) for n, w in spec}
+
+
+def cmap_spec(weights, eps=1e-9):
+    """The spec of {name: weight}: the name when one colormap has (nearly) all the weight."""
+    w = {n: x for n, x in weights.items() if x > eps}
+    top = max(w, key=w.get)
+    if w[top] >= 1 - eps:
+        return top
+    return tuple(sorted((n, x / sum(w.values())) for n, x in w.items()))
+
+
+def _key_layer(v):
+    out = {}
+    if v.get("clim") is not None:
+        out["clim"] = (float(v["clim"][0]), float(v["clim"][1]))
+    if v.get("opacity") is not None:
+        out["opacity"] = float(v["opacity"])
+    if v.get("cmap") is not None:
+        out["cmap"] = cmap_spec(cmap_weights(v["cmap"]))
+    return out
+
+
+def _layers_json(layers):
+    return {
+        name: {k: (list(x) if k == "clim" else [list(p) for p in x] if k == "cmap" and not isinstance(x, str) else x)
+               for k, x in v.items()}  # fmt: skip
+        for name, v in sorted(layers.items())
+    }
+
+
 @dataclass
 class CamState:
     pos: np.ndarray
@@ -43,13 +78,18 @@ class CamState:
     up: np.ndarray
     fov: float = 45.0
     dump: float = 0.0
-    clim: tuple = (0.1, 3.5)  # log10 column density [Msun/pc^2]
+    clim: tuple = (0.1, 3.5)  # log10 column density [Msun/pc^2] of the gas layer
     exposure: float = 0.0  # star exposure, dex
     extinction: float = 1.0  # star extinction multiplier
     follow: int = None  # sink index the camera looks at (None: world)
     ride: bool = False  # with follow: the camera also moves with the sink
     ease: bool = False  # keyframe: the camera comes to rest at this key
     shift: float = 0.0  # horizontal lens shift, in half image widths (stereo eyes only, see stereo_eyes; not saved)
+    # per-key values of the layers drawn, {layer name: {"clim": (lo, hi) log10 Msun/pc^2 (not
+    # for the gas: clim above), "opacity", "cmap": a colormap name or [[name, weight], ...]
+    # (a fade between colormaps)}}; what a key does not set comes from the look
+    # (campath.layer_at). Between keys the path gives every value (CameraPath.evaluate).
+    layers: dict = field(default_factory=dict)
 
     def __post_init__(self):
         self.pos = np.asarray(self.pos, dtype=float)
@@ -59,6 +99,7 @@ class CamState:
         self.follow = None if self.follow is None else int(self.follow)
         self.ride = bool(self.ride) and self.follow is not None
         self.ease = bool(self.ease)
+        self.layers = {name: _key_layer(v) for name, v in (self.layers or {}).items()}
 
     def copy(self):
         return copy.deepcopy(self)
@@ -106,6 +147,7 @@ class CamState:
             "follow": self.follow,
             "ride": self.ride,
             "ease": self.ease,
+            **({"layers": _layers_json(self.layers)} if self.layers else {}),
         }
 
     @staticmethod
@@ -127,6 +169,7 @@ class CamState:
             and self.follow == other.follow
             and self.ride == other.ride
             and self.ease == other.ease
+            and _layers_json(self.layers) == _layers_json(other.layers)
         )
 
     # ------------------------------------------------------------------ navigation

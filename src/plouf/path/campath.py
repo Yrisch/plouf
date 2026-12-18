@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..constants import DEFAULT_SINK_MODE, STAR_MAX_RACC_PC
-from .camera import CamState, normalize, rotate
+from .camera import CamState, cmap_spec, cmap_weights, normalize, rotate
 
 
 class SerialHermite:
@@ -202,9 +202,35 @@ def layer_look(look, name):
     return opts
 
 
-def layer_looks(look):
-    """[(name, options)] of the layers to draw, bottom first (look normalized on the way)."""
-    return [(k, v) for k, v in normalize_look(look)["layers"].items() if v["show"]]
+def _same_value(a, b, tol=1e-9):
+    if isinstance(a, str) or isinstance(b, str) or not np.ndim(a) == np.ndim(b):
+        return a == b
+    if isinstance(a, tuple) and a and isinstance(a[0], tuple):  # colormap fades
+        return a == b
+    return bool(np.allclose(a, b, atol=tol, rtol=0))
+
+
+def layer_at(opts, name, state):
+    """
+    A layer's options at a camera state: its per-key values (state.layers) over the look's
+    (opts). clim: the gas's is the key's (state.clim); another layer's is its per-key
+    value, else the look's, else the gas's.
+    """
+    kv = state.layers.get(name, {})
+    if name == "gas":
+        clim = state.clim
+    else:
+        clim = kv.get("clim") or (tuple(opts["clim"]) if opts.get("clim") is not None else state.clim)
+    return {**opts, "clim": tuple(clim), "opacity": kv.get("opacity", opts["opacity"]), "cmap": kv.get("cmap", opts["cmap"])}
+
+
+def layer_looks(look, state=None):
+    """
+    [(name, options)] of the layers to draw, bottom first (look normalized on the way);
+    with a camera state, its per-key values applied (layer_at).
+    """
+    out = [(k, v) for k, v in normalize_look(look)["layers"].items() if v["show"]]
+    return out if state is None else [(k, layer_at(v, k, state)) for k, v in out]
 
 
 # ---------------------------------------------------------------------- path
@@ -399,11 +425,32 @@ class CameraPath:
             fw = Smoothstep(ts, W)  # each change of followed sink eases in and out
         else:
             fw = None
-        self._interp = ("spline", ts, fp, fd, fu, fs, D, frames, per_frame, fw)
+        self._interp = ("spline", ts, fp, fd, fu, fs, D, frames, per_frame, fw, self._build_layers(ts, ease, st))
+
+    def _build_layers(self, ts, ease, st):
+        """
+        The per-key values of the layers between keys: every layer of the look or of a key,
+        each key's values resolved as rendered (layer_at: its own, else the look's); the
+        numbers (Σ range, opacity) by monotone serial splines like the key's clim, the
+        colormaps as weights eased from one key's to the next one's (a fade over the segment).
+        """
+        ks = self.keyframes
+        look = normalize_look(self.look)["layers"]
+        names = list(dict.fromkeys([*look, *(n for k in ks for n in k.state.layers)]))
+        out = []
+        for name in names:
+            opts = look.get(name, DEFAULT_LAYER_LOOK)
+            vals = [layer_at(opts, name, k.state) for k in ks]
+            num = [[v["opacity"]] + ([] if name == "gas" else list(v["clim"])) for v in vals]
+            wts = [cmap_weights(v["cmap"]) for v in vals]
+            cmaps = sorted({c for w in wts for c in w})
+            C = np.array([[w.get(c, 0.0) for c in cmaps] for w in wts])
+            out.append((name, SerialHermite(ts, np.array(num), ease, 1e-9, monotone=True, stretch=st), cmaps, Smoothstep(ts, C)))
+        return out
 
     def _world(self, tt):
         """(dumps, target, pos, weights) arrays at times tt."""
-        _, ts, fp, fd, fu, fs, D, frames, per_frame, fw = self._interp
+        _, ts, fp, fd, fu, fs, D, frames, per_frame, fw, lay = self._interp
         dd = np.interp(tt, ts, D)
         m, nf = len(tt), len(frames)
         W = np.ones((m, 2)) if fw is None else np.atleast_2d(fw(tt))
@@ -433,7 +480,7 @@ class CameraPath:
             self._build()
         if self._interp[0] == "const":
             return self._interp[1].copy()
-        _, ts, fp, fd, fu, fs, D, frames, per_frame, fw = self._interp
+        _, ts, fp, fd, fu, fs, D, frames, per_frame, fw, lay = self._interp
         tc = float(np.clip(t, ts[0], ts[-1]))
         i = int(np.argmin(np.abs(ts - tc)))
         if abs(ts[i] - tc) < 1e-9:
@@ -449,7 +496,19 @@ class CameraPath:
             clim=(float(s[1]), float(s[2])),
             exposure=float(s[3]),
             extinction=float(s[4]),
+            layers={},
         )
+        look = normalize_look(self.look)["layers"]
+        for name, fnum, cmaps, fc in lay:
+            v = fnum(tc)
+            kv = {"opacity": float(v[0]), "cmap": cmap_spec(dict(zip(cmaps, np.atleast_1d(fc(tc)).tolist())))}
+            if name != "gas":
+                kv["clim"] = (float(v[1]), float(v[2]))
+            # only what differs from the look here: a key set at this time keeps following the look's defaults
+            base = layer_at(look.get(name, DEFAULT_LAYER_LOOK), name, st)
+            kv = {k: x for k, x in kv.items() if not _same_value(x, base[k])}
+            if kv:
+                st.layers[name] = kv
         nf = len(frames)
         if nf > 1:  # the sink that dominates here, so that a key inserted here keeps following it
             j = int(np.argmax(W[0, :nf]))

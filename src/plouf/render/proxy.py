@@ -18,7 +18,7 @@ from scipy.ndimage import gaussian_filter
 
 from ..kernels import splat as ksplat
 from ..path.camera import ZNEAR, pixel_size, project
-from ..path.campath import DEFAULT_LAYER_LOOK, normalize_look
+from ..path.campath import DEFAULT_LAYER_LOOK, layer_at, normalize_look
 from .compose import _quantize, disc_cover, gas_index, lut, lut8, sink_discs
 
 
@@ -99,6 +99,9 @@ _LUTS32 = {}
 
 def lut32(name):
     """The colormap of lut8 packed as 0xffRRGGBB uint32 (QImage Format_RGB32): one gather per pixel instead of three."""
+    if not isinstance(name, str):  # a fade (compose.lut): not kept
+        c = lut8(name).astype(np.uint32)
+        return np.uint32(0xFF000000) | (c[:, 0] << 16) | (c[:, 1] << 8) | c[:, 2]
     if name not in _LUTS32:
         c = lut8(name).astype(np.uint32)
         _LUTS32[name] = np.uint32(0xFF000000) | (c[:, 0] << 16) | (c[:, 1] << 8) | c[:, 2]
@@ -149,6 +152,16 @@ def gas_index_fast(sigma, clim):
     return _index_table(clim)[_fast_bits(sigma)]
 
 
+def _coarse_fade(spec, steps=32):
+    """A colormap fade with its weights rounded to 1/steps: the cached colour tables are reused along the fade."""
+    if isinstance(spec, str):
+        return spec
+    w = [(n, round(x * steps) / steps) for n, x in spec]
+    w = [(n, x) for n, x in w if x > 0]
+    total = sum(x for _, x in w)
+    return w[0][0] if len(w) == 1 else tuple((n, x / total) for n, x in w)
+
+
 def proxy_frame(sigma, state, look, sinks=None):
     """
     The viewfinder proxy's frame: (ny, nx) uint32 0xffRRGGBB pixels (QImage Format_RGB32).
@@ -158,9 +171,8 @@ def proxy_frame(sigma, state, look, sinks=None):
     colormap step boundary). Approximate on purpose: never for a real render (compose).
     """
     ny, nx = sigma.shape
-    gas = normalize_look(look)["layers"].get("gas", DEFAULT_LAYER_LOOK)  # the previews are of the gas layer
-    show_gas, cmap = gas["show"], gas["cmap"]
-    clim = tuple(gas["clim"]) if gas["clim"] is not None else state.clim
+    gas = layer_at(normalize_look(look)["layers"].get("gas", DEFAULT_LAYER_LOOK), "gas", state)  # the previews are of the gas
+    show_gas, cmap, clim = gas["show"], _coarse_fade(gas["cmap"]), gas["clim"]
     bits = _fast_bits(sigma) if show_gas else None
     out = _colour_table(clim, cmap)[bits] if show_gas else np.full((ny, nx), 0xFF000000, np.uint32)
     if look.get("show_cores", True) and sinks is not None and len(sinks["core_pos"]):

@@ -65,7 +65,7 @@ class FrameRenderer:
         sc = self.scene
         t0 = time.perf_counter()
         planes = []
-        for name, opts in layer_looks(look):
+        for name, opts in layer_looks(look, state):  # with the key's values (Σ ranges, opacities, colormap fades)
             if hasattr(sc, "has"):  # LayerScenes: any layer loaded for this dump
                 if not sc.has(name):
                     continue
