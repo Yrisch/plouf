@@ -58,6 +58,11 @@ def scene_class(engine, kind):
     return getattr(importlib.import_module(f".{mod}", __name__), cls)
 
 
+def drawable_kinds():
+    """The layer kinds some engine can render as columns (the layers the GUI offers to draw)."""
+    return {kind for _, kind in SCENES}
+
+
 def resolve_engine(engine="auto", sycl_cfg="0:0"):
     """
     "shamrock" or "native" for an engine option: "auto" is shamrock when it imports,

@@ -158,6 +158,7 @@ DEFAULT_LOOK = {
     "auto_exposure": False,  # star exposure follows the brightest stars in view (+ the key exposure)
     "time_label": True,
     "label_size": 36.0,  # time label height in px on a 1080 px tall frame (scaled with the frame height)
+    "show_sinks": True,  # the sinks are drawn (not drawn: still selectable and followable)
     "sinks": DEFAULT_SINK_MODE,  # how sinks are drawn, see constants.SINK_MODES
     "star_max_racc_pc": STAR_MAX_RACC_PC,  # "cluster": sinks with a smaller accretion radius [pc] are stars
     "marker_size": 3.0,  # "markers": smallest disc radius, px on a 1080 px tall frame
@@ -188,6 +189,8 @@ def normalize_look(look):
             gas["cmap"] = look["cmap"]
     for name, opts in list(layers.items()):
         layers[name] = {**DEFAULT_LAYER_LOOK, **opts}
+    if out["sinks"] == "hidden":  # the old sink mode: now the sinks layer unticked, in the default mode
+        out["show_sinks"], out["sinks"] = False, DEFAULT_SINK_MODE
     return out
 
 

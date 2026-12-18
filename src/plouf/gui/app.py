@@ -64,7 +64,7 @@ from ..path.campath import CameraPath, make_orbit
 from ..render.compose import save_png
 from ..render.proxy import splat_column
 from ..render.stars import StarLight, star_exposure
-from ..scenes import ENGINES
+from ..scenes import ENGINES, drawable_kinds
 from .inspectors import CameraInspector, MovieInspector, OrbitDialog, RenderDialog
 from .keymaps import KEYMAPS, keymap_hint
 from .qtutil import np_to_qimage
@@ -129,6 +129,7 @@ class Editor(QtWidgets.QMainWindow):
         self.tracks_status = "no simulation dumps"
         self._tracks_job = None
         self._format = (None, None)  # (first dump, its detected format): dump_format
+        self._layers = (None, None)  # (dumps key, [(name, kind)]): dump_layers
 
         self.mode = None  # "view" or "movie", see set_mode
         self.starlight = StarLight()  # star colours / auto exposure in the editor
@@ -199,16 +200,36 @@ class Editor(QtWidgets.QMainWindow):
             play_row.addWidget(b)
         play_row.addWidget(self.timeline, 1)
 
-        bottom = QtWidgets.QHBoxLayout()
-        bottom.addWidget(self.cam_insp, 3)
-        bottom.addWidget(self.movie_insp, 2)
+        def scrolled(w):  # panels taller than their room scroll (as in the view mode)
+            sa = QtWidgets.QScrollArea()
+            sa.setWidget(w)
+            sa.setWidgetResizable(True)
+            sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            sa.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+            return sa
+
+        bottom = QtWidgets.QSplitter(Qt.Orientation.Horizontal)
+        bottom.addWidget(scrolled(self.cam_insp))
+        bottom.addWidget(scrolled(self.movie_insp))
+        bottom.setStretchFactor(0, 3)
+        bottom.setStretchFactor(1, 2)
+
+        top = QtWidgets.QWidget()
+        tv = QtWidgets.QVBoxLayout(top)
+        tv.setContentsMargins(0, 0, 0, 0)
+        tv.addWidget(split, 1)
+        tv.addLayout(play_row)
+        vsplit = QtWidgets.QSplitter(Qt.Orientation.Vertical)  # the views and the panels share the height, resizable
+        vsplit.addWidget(top)
+        vsplit.addWidget(bottom)
+        vsplit.setStretchFactor(0, 3)
+        vsplit.setStretchFactor(1, 2)
+        vsplit.setCollapsible(0, False)
 
         self.movie_page = QtWidgets.QWidget()
         v = QtWidgets.QVBoxLayout(self.movie_page)
         v.setContentsMargins(4, 4, 4, 4)
-        v.addWidget(split, 1)
-        v.addLayout(play_row)
-        v.addLayout(bottom)
+        v.addWidget(vsplit, 1)
         self.viewmode = ViewMode(self)
         self.stack = QtWidgets.QStackedWidget()
         self.stack.addWidget(self.viewmode)
@@ -483,6 +504,30 @@ class Editor(QtWidgets.QMainWindow):
         else:
             self.ensure_tracks()
 
+    def dump_layers(self):
+        """
+        [(name, kind)] of the layers plouf can draw that the first and the last dump have
+        (only their structure is read, cached): the rows of the layer panels.
+        """
+        dumps = list(self.path.dumps)
+        ends = list(dict.fromkeys(dumps[:1] + dumps[-1:]))
+        fmt = self.dump_format() if dumps else None
+        key = (tuple(ends), fmt)
+        if self._layers[0] != key:
+            found = {}
+            if fmt is not None:
+                kinds = drawable_kinds()
+                try:
+                    reader = get_reader(fmt)
+                    for d in ends:
+                        for name, layer in reader.open(d).layers.items():
+                            if layer.kind in kinds:
+                                found.setdefault(name, layer.kind)
+                except (OSError, ValueError) as e:
+                    self.statusBar().showMessage(f"layers: {e}", 10000)
+            self._layers = (key, list(found.items()) or [("gas", "sph")])
+        return self._layers[1]
+
     # ------------------------------------------------------------------ proxy samples (instant views)
 
     def dump_format(self):
@@ -599,7 +644,7 @@ class Editor(QtWidgets.QMainWindow):
                 return None
             return split_sinks(**self.sinks, pc_per_unit=self.pc_per_unit(), look=look)
         d = round(float(self.live.dump if dump is None else dump), 6)
-        key = (id(tr), d, look.get("sinks"), look.get("star_max_racc_pc"))
+        key = (id(tr), d, look.get("sinks"), look.get("star_max_racc_pc"), look.get("show_sinks", True))
         if self._sink_cache[0] == key:
             return self._sink_cache[1]
         sk = tr.sinks_at(d, look)

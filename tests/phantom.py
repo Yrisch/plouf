@@ -85,3 +85,20 @@ def write_dump(path, time, gas, sinks=None, single=False, massoftype=1e-3, units
                 for tag, data in arrays.get(kind, []):
                     _rec(f, tag.ljust(16).encode())
                     _rec(f, np.asarray(data, dtype=kind_dtype[kind]).tobytes())
+
+
+def write_dusty(path, time=0.0):
+    """
+    A dump with gas (type 1) and one dust size (type 7, 10x lighter particles): two balls
+    of 2000 particles, the gas at x = 0, the dust at x = 1.5 (code units: pc); a sink at 0.
+    """
+    rng = np.random.default_rng(3)
+    n = 4000
+    pos = rng.normal(0, 0.3, (n, 3))
+    pos[n // 2 :, 0] += 1.5
+    itype = np.where(np.arange(n) < n // 2, 1, 7).astype(np.int8)
+    g = {"x": pos[:, 0], "y": pos[:, 1], "z": pos[:, 2], "h": np.full(n, 0.1, np.float32), "iorig": np.arange(n), "itype": itype}
+    s = {k: np.array([v]) for k, v in dict(x=0.0, y=0.0, z=0.0, m=1.0, h=0.05, vx=0.0, vy=0.0, vz=0.0).items()}
+    write_dump(path, time, g, s, massoftype=[1e-3, 0, 0, 0, 0, 0, 1e-4],
+               header={INT: [("idust", 7), ("ndustlarge", 1)], DEFAULT_REAL: [("grainsize", 1e-3)]})  # fmt: skip
+    return path

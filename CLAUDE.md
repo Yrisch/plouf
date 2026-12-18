@@ -66,7 +66,7 @@ src/plouf/
 | `render/stars.py` | `StarLight` (photometry, PSF look constants, stretch, dots, auto exposure), `star_exposure` | kernels, path |
 | `render/frame.py` | `FrameRenderer`: scene column + sinks + stars + `compose` | render, data |
 | `render/server.py` | `server_main` (the editor's render process) | scenes, render, data |
-| `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `viewmode` (`ViewMode`, `ViewCanvas`, `ViewPanel`), `worldview`, `viewfinder`, `timeline`, `inspectors` (panels, dialogs), `workers` (render process client `RenderClient`, tracks thread, `LatestWorker` for the proxy), `keymaps`, `qtutil` | everything (of `scenes/`: `ENGINES` only, never a scene) |
+| `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `viewmode` (`ViewMode`, `ViewCanvas`, `ViewPanel`), `worldview`, `viewfinder`, `timeline`, `inspectors` (panels, dialogs; `LookPanels`: the Layers box and a panel per ticked layer, the sinks' being `SinkLook`, shared by both modes; `Editor.dump_layers` gives the layer rows), `workers` (render process client `RenderClient`, tracks thread, `LatestWorker` for the proxy), `keymaps`, `qtutil` | everything (of `scenes/`: `ENGINES` and `drawable_kinds` only, never a scene) |
 | `render_movie.py` | batch renderer | path, data, scenes, render |
 
 Imports inside the package are relative. Dependency rules:
@@ -185,8 +185,10 @@ Imports inside the package are relative. Dependency rules:
    not use a fly / roll key of either layout.
 14. **Sinks are split by the look**, never at load: scenes, tracks and the render process
    carry the raw alive sinks (`id`, `pos`, `mass` [M☉], `racc`), and `split_sinks(look)`
-   decides stars / discs per frame (`look["sinks"]`, `constants.SINK_MODES`). Old path files
-   (no `sinks` key) load as `"cluster"` so they render as before; new ones default to markers.
+   decides stars / discs per frame (`look["sinks"]`, `constants.SINK_MODES`; none when
+   `look["show_sinks"]` is False, the sinks checkbox of the Layers box). Old path files
+   (no `sinks` key) load as `"cluster"` so they render as before; new ones default to
+   markers; the old mode `"hidden"` loads as `show_sinks` False.
 15. **Real renders keep full precision.** Speed shortcuts (float32, coarser grids or
    samples, the splat kernel's float32 projection, `gas_index_fast` and its float-bits
    tables, `lut32`, `proxy_frame`) live in `render/proxy.py` and are for the instant views
@@ -242,7 +244,8 @@ Imports inside the package are relative. Dependency rules:
   `("shamrock", kind)` in `scenes.SCENES`.
 * **New look option**: add the key with its default to `DEFAULT_LOOK`, or to
   `DEFAULT_LAYER_LOOK` for an option of each layer (old path files get it through
-  `normalize_look`, in `CameraPath.__post_init__`), a control in `gui/inspectors.py`
+  `normalize_look`, in `CameraPath.__post_init__`; a layer option gets its control in
+  `inspectors.LookPanels`, shared by both modes), a control in `gui/inspectors.py`
   `MovieInspector`, and use it in `render/compose.py` / `render/stars.py` /
   `FrameRenderer.render`. If it affects the instant preview, mirror it in
   `gui/viewfinder.py`; if the view mode should offer it, add it to `ViewPanel`.

@@ -27,10 +27,10 @@ from PyQt6.QtGui import QColor
 
 from ..constants import MYR_S
 from ..path.camera import CamState, normalize
-from ..path.campath import layer_look, new_look
+from ..path.campath import new_look
 from ..render.compose import save_png
 from ..render.proxy import splat_column
-from .inspectors import CMAPS, SinkLook, dspin, has_stars
+from .inspectors import LookPanels, dspin, has_stars
 from .keymaps import keymap_hint, view_shortcuts
 from .qtutil import np_to_qimage
 from .viewfinder import Viewfinder
@@ -662,27 +662,11 @@ class ViewPanel(QtWidgets.QWidget):
         # -- display
         g = QtWidgets.QGroupBox("Display")
         form = QtWidgets.QFormLayout(g)
-        self.clo = dspin(-10, 10, 2, 0.1)
-        self.chi = dspin(-10, 10, 2, 0.1)
-        row = QtWidgets.QHBoxLayout()
-        row.addWidget(self.clo)
-        row.addWidget(self.chi)
-        b = QtWidgets.QPushButton("Auto")
-        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        b.setToolTip("colour range from the gas in view (C)")
-        b.clicked.connect(vm.auto_clim)
-        row.addWidget(b)
-        form.addRow("log Σ [M☉/pc²]", row)
-        self.cmap = QtWidgets.QComboBox()
-        self.cmap.addItems(CMAPS)
-        form.addRow("colormap", self.cmap)
         self.checks = {}
         row = QtWidgets.QHBoxLayout()
-        for key, text in (("show_gas", "gas"), ("time_label", "time label")):
-            c = QtWidgets.QCheckBox(text)
-            c.toggled.connect(self._look_edited)
-            self.checks[key] = c
-            row.addWidget(c)
+        c = self.checks["time_label"] = QtWidgets.QCheckBox("time label")
+        c.toggled.connect(self._look_edited)
+        row.addWidget(c)
         self.grid = QtWidgets.QCheckBox("thirds grid")
         self.grid.toggled.connect(lambda on: None if self._updating else vm.toggle_grid())
         row.addWidget(self.grid)
@@ -693,21 +677,33 @@ class ViewPanel(QtWidgets.QWidget):
         form.addRow("render size", self.scale)
         lay.addWidget(g)
 
-        # -- sinks: only the controls of the sink mode (inspectors.SinkLook, as in the movie panel)
-        g = QtWidgets.QGroupBox("Sinks")
-        v = QtWidgets.QVBoxLayout(g)
-        self.sink_look = sl = SinkLook(self._look_edited)
-        self.sinks, self.star_racc = sl.mode, sl.thr
-        v.addWidget(sl)
+        # -- what is drawn: the layers box and a panel per ticked layer (inspectors.LookPanels, as in
+        # the movie editor); the gas panel has the view's Σ range, the sinks panel the star exposure
+        self.clo = dspin(-10, 10, 2, 0.1)
+        self.chi = dspin(-10, 10, 2, 0.1)
+        srow = QtWidgets.QWidget()
+        row = QtWidgets.QHBoxLayout(srow)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.clo)
+        row.addWidget(self.chi)
+        b = QtWidgets.QPushButton("Auto")
+        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        b.setToolTip("colour range from the gas in view (C)")
+        b.clicked.connect(vm.auto_clim)
+        row.addWidget(b)
         self.expo = dspin(-10, 10, 2, 0.25, " dex")
-        self.expo_form = QtWidgets.QFormLayout()
+        expo_box = QtWidgets.QWidget()
+        self.expo_form = QtWidgets.QFormLayout(expo_box)
+        self.expo_form.setContentsMargins(0, 0, 0, 0)
         self.expo_form.addRow("star exposure", self.expo)
-        v.addLayout(self.expo_form)
+        self.look_panels = self.layer_look = LookPanels(self._look_edited, gas_extra=("log Σ [M☉/pc²]", srow),
+                                                        sinks_extra=expo_box)  # fmt: skip
+        self.sink_look = sl = self.look_panels.sink_look
+        self.sinks, self.star_racc = sl.mode, sl.thr
         for w in (self.clo, self.chi, self.expo):
             w.valueChanged.connect(self._look_edited)
-        for w in (self.cmap, self.scale):
-            w.currentIndexChanged.connect(self._look_edited)
-        lay.addWidget(g)
+        self.scale.currentIndexChanged.connect(self._look_edited)
+        lay.addWidget(self.look_panels)
 
         # -- image
         g = QtWidgets.QGroupBox("Image")
@@ -751,13 +747,10 @@ class ViewPanel(QtWidgets.QWidget):
         self.clo.setValue(st.clim[0])
         self.chi.setValue(st.clim[1])
         self.expo.setValue(st.exposure)
-        gas = layer_look(vm.look, "gas")
-        if gas["cmap"] not in CMAPS:
-            self.cmap.addItem(gas["cmap"])
-        self.cmap.setCurrentText(gas["cmap"])
+        self.look_panels.set_layers(vm.ed.dump_layers())
+        self.look_panels.set_look(vm.look, st.clim)
         for k, c in self.checks.items():
-            c.setChecked(bool(gas["show"] if k == "show_gas" else vm.look[k]))
-        self.sink_look.set_look(vm.look)
+            c.setChecked(bool(vm.look[k]))
         self.sink_look.radius.setSpecialValueText(vm.ed.disc_radius_hint(vm.look))
         self.expo_form.setRowVisible(self.expo, has_stars(vm.look))
         self.grid.setChecked(vm.canvas.show_grid)
@@ -790,15 +783,10 @@ class ViewPanel(QtWidgets.QWidget):
         vm = self.vm
         vm.live.clim = (self.clo.value(), self.chi.value())
         vm.live.exposure = self.expo.value()
-        gas = layer_look(vm.look, "gas")
-        gas["cmap"] = self.cmap.currentText()
+        self.look_panels.write(vm.look)
+        self.look_panels.set_look(vm.look, vm.live.clim)  # the panels of the ticked layers, the controls of the sink mode
         for k, c in self.checks.items():
-            if k == "show_gas":
-                gas["show"] = c.isChecked()
-            else:
-                vm.look[k] = c.isChecked()
-        self.sink_look.write(vm.look)
-        self.sink_look.set_look(vm.look)  # the controls of the (new) sink mode
+            vm.look[k] = c.isChecked()
         self.sink_look.radius.setSpecialValueText(vm.ed.disc_radius_hint(vm.look))
         self.expo_form.setRowVisible(self.expo, has_stars(vm.look))
         vm.render_scale = RENDER_SCALES[self.scale.currentText()]

@@ -624,7 +624,6 @@ def test_sink_mode_in_the_panels(viewer):
     ("markers", False, True, False, True),
     ("cluster", True, True, True, False),
     ("stars", True, False, False, False),
-    ("hidden", False, False, False, False),
 ])  # fmt: skip
 def test_sink_panels_show_only_the_controls_of_the_mode(viewer, mode, stars, discs, threshold, markers):
     ed = viewer.ed
@@ -682,3 +681,80 @@ def test_a_render_for_a_view_that_changed_is_cancelled(qapp, viewer):
     n = len(be.requests)
     assert wait(qapp, lambda: len(be.requests) > n, 3)  # asked again once the view settles
     assert be.requests[-1]["dump"] == viewer.dump_path()
+
+
+def test_layer_panels(qapp, monkeypatch, tmp_path):
+    """A checkbox per layer the dumps have; ticking one adds it to the look, with its options, and the renders ask for it."""
+    import types
+
+    from phantom import write_dusty
+
+    dumps = [write_dusty(str(tmp_path / f"d{i}"), time=0.1 * i) for i in range(2)]
+    ed = make_editor(qapp, types.SimpleNamespace(dumps=dumps), monkeypatch)
+    try:
+        ed.set_mode("movie")
+        assert wait(qapp, lambda: ed.path.tracks is not None and ed.sample is not None)
+        assert ed.dump_layers() == [("gas", "sph"), ("dust/0", "sph")]
+        ll = ed.movie_insp.layer_look
+        assert ll.names == ["gas", "dust/0"] and "own" not in ll.rows["gas"] and "own" in ll.rows["dust/0"]
+        dust = ll.rows["dust/0"]
+        assert not dust["show"].isChecked() and dust["body"].isHidden() and list(ed.path.look["layers"]) == ["gas"]
+        dust["show"].setChecked(True)  # tick: added over the gas, its options shown
+        assert not dust["body"].isHidden()
+        assert ed.path.look["layers"]["dust/0"] == {"show": True, "cmap": "inferno", "clim": None, "opacity": 1.0}
+        dust["cmap"].setCurrentText("viridis")
+        dust["own"].setChecked(True)
+        dust["lo"].setValue(-1.0)
+        dust["opacity"].setValue(0.5)
+        assert ed.path.look["layers"]["dust/0"] == {"show": True, "cmap": "viridis", "clim": [-1.0, ed.live.clim[1]], "opacity": 0.5}
+        ll.rows["gas"]["show"].setChecked(False)
+        assert ed.path.look["layers"]["gas"]["show"] is False
+        ed.request_refine()
+        assert wait(qapp, lambda: ed.render_client.requests)
+        assert "dust/0" in ed.render_client.requests[-1]["look"]["layers"]
+        dust["show"].setChecked(False)  # unticked: kept in the look, not drawn
+        assert ed.path.look["layers"]["dust/0"]["show"] is False and dust["body"].isHidden()
+        # the view mode has its own look, with the same rows
+        ed.set_mode("view")
+        vl = ed.viewmode.panel.layer_look
+        assert vl.names == ["gas", "dust/0"] and not vl.rows["dust/0"]["show"].isChecked()
+        vl.rows["dust/0"]["show"].setChecked(True)
+        assert ed.viewmode.look["layers"]["dust/0"]["show"] and not ed.path.look["layers"]["dust/0"]["show"]
+    finally:
+        close_editor(qapp, ed)
+
+
+def test_layer_rows_of_gas_only_dumps(editor):
+    assert editor.movie_insp.layer_look.names == ["gas"]
+    editor.movie_insp.layer_look.rows["gas"]["show"].setChecked(False)
+    assert editor.path.look["layers"]["gas"]["show"] is False
+
+
+def test_sinks_are_a_layer_with_their_panel(viewer):
+    """The sinks checkbox in the layers box: unticked, no sink is drawn and the sinks panel goes, the mode is kept."""
+    lp = viewer.panel.look_panels
+    viewer.panel.sink_look.mode.setCurrentIndex(viewer.panel.sink_look.mode.findData("cluster"))
+    assert lp.sinks_check.isChecked() and not lp.sinks_panel.isHidden()
+    lp.sinks_check.setChecked(False)
+    assert viewer.look["show_sinks"] is False and lp.sinks_panel.isHidden() and viewer.look["sinks"] == "cluster"
+    sk = viewer.display_sinks()
+    assert len(sk["star_id"]) == len(sk["core_id"]) == 0
+    assert viewer.panel.expo.isHidden()  # no star exposure without stars
+    lp.sinks_check.setChecked(True)
+    assert not lp.sinks_panel.isHidden() and viewer.look["sinks"] == "cluster"
+    gas = lp.rows["gas"]
+    assert gas["body"].title() == "Gas" and not gas["body"].isHidden()
+    gas["show"].setChecked(False)  # its panel goes with it
+    assert gas["body"].isHidden() and viewer.look["layers"]["gas"]["show"] is False
+
+
+def test_old_hidden_sink_mode_loads_as_sinks_unticked():
+    from plouf.path.campath import CameraPath
+
+    q = CameraPath.from_dict({"look": {"sinks": "hidden"}})
+    assert q.look["show_sinks"] is False and q.look["sinks"] == "markers"
+
+
+def test_movie_panels_scroll(editor):
+    assert isinstance(editor.movie_insp.parentWidget().parentWidget(), QtWidgets.QScrollArea)
+    assert isinstance(editor.cam_insp.parentWidget().parentWidget(), QtWidgets.QScrollArea)

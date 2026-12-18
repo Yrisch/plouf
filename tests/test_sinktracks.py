@@ -68,12 +68,13 @@ def test_cache_roundtrip(sim):
 
 
 def test_sink_modes(tracks):
-    """How sinks are drawn: plain markers (default), cluster (stars / cores by accretion radius), all stars, hidden."""
+    """How sinks are drawn: plain markers (default), cluster (stars / cores by accretion radius), all stars; or not at all."""
     n = lambda sk: (list(sk["star_id"]), list(sk["core_id"]))  # noqa: E731
     assert n(tracks.sinks_at(3)) == ([], [0, 1, 2, 3])  # markers: every sink a disc
     assert n(tracks.sinks_at(3, {"sinks": "cluster"})) == ([0, 1, 3], [2])
     assert n(tracks.sinks_at(3, {"sinks": "cluster", "star_max_racc_pc": 1e-5})) == ([], [0, 1, 2, 3])  # threshold
     assert n(tracks.sinks_at(3, {"sinks": "stars"})) == ([0, 1, 2, 3], [])
-    assert n(tracks.sinks_at(3, {"sinks": "hidden"})) == ([], [])
+    assert n(tracks.sinks_at(3, {"sinks": "hidden"})) == ([], [])  # the old mode
+    assert n(tracks.sinks_at(3, {"sinks": "stars", "show_sinks": False})) == ([], [])  # the sinks layer unticked
     sk = tracks.sinks_at(3, {"sinks": "stars"})
     np.testing.assert_allclose(sk["star_mass"], [8, 1, 50, 0.5])

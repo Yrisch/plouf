@@ -12,7 +12,7 @@ from PyQt6 import QtWidgets
 from PyQt6.QtCore import Qt
 
 from ..constants import SINK_MODES
-from ..path.campath import layer_look
+from ..path.campath import DEFAULT_LAYER_LOOK, layer_look
 
 RESOLUTIONS = {
     "1280x720 (720p)": (1280, 720),
@@ -32,15 +32,14 @@ SINK_TIPS = (
     "plain markers: every sink a disc of its accretion radius (at least a few px)\n"
     "cluster: sinks with an accretion radius below the threshold are stars (photometry from their mass),\n"
     "    the others cores (discs of their accretion radius)\n"
-    "all stars: every sink is a star\n"
-    "hidden: not drawn (still selectable and followable)"
+    "all stars: every sink is a star"
 )
 STAR_MODES = ("cluster", "stars")  # sink modes with stars (photometry, PSF, exposure)
 DISC_MODES = ("cluster", "markers")  # sink modes with discs (cores or markers)
 
 
 def has_stars(look):
-    return look["sinks"] in STAR_MODES
+    return look.get("show_sinks", True) and look["sinks"] in STAR_MODES
 
 
 class SinkLook(QtWidgets.QWidget):
@@ -157,6 +156,151 @@ class SinkLook(QtWidgets.QWidget):
         self.glow.setEnabled(psf)
         self.radius.setEnabled(look["show_cores"])
         self.marker_size.setEnabled(look["show_cores"])
+
+    def _edited(self):
+        if self._updating:
+            return
+        self.on_edit()
+
+
+def layer_title(name):
+    """Panel title of a layer: "gas" -> "Gas", "dust/0" -> "Dust 0"."""
+    return name.replace("/", " ")[:1].upper() + name.replace("/", " ")[1:]
+
+
+class LookPanels(QtWidgets.QWidget):
+    """
+    What is drawn, in a look (shared by the movie editor and the view mode): a "Layers" box
+    with a checkbox per layer the dumps have that plouf can draw, and the sinks; under it a
+    panel per ticked layer with its options: for a column layer its colormap, opacity
+    (over the layers drawn before it) and, for a layer other than the gas, its own log Σ
+    range (else the key's, like the gas); for the sinks the sink look (SinkLook).
+
+    gas_extra / sinks_extra: (label, widget) rows the caller adds to the gas / sinks panel
+    (the view mode's Σ range, star exposure). set_layers([(name, kind)]) gives the layers;
+    on_edit() is called after any change; write(look) puts the values in the look (a layer
+    never ticked is not added to look["layers"]).
+    """
+
+    def __init__(self, on_edit, gas_extra=None, sinks_extra=None):
+        super().__init__()
+        self._updating = False
+        self.on_edit = on_edit
+        self.gas_extra = gas_extra
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        box = QtWidgets.QGroupBox("Layers")
+        box.setToolTip("what is drawn: tick a layer to draw it and show its panel")
+        self.grid = QtWidgets.QGridLayout(box)
+        lay.addWidget(box)
+        self.panels = QtWidgets.QVBoxLayout()
+        self.panels.setContentsMargins(0, 0, 0, 0)
+        lay.addLayout(self.panels)
+        self.sinks_check = QtWidgets.QCheckBox("sinks")
+        self.sinks_check.setToolTip("draw the sink particles (stars, cores or markers); not drawn: still selectable")
+        self.sinks_check.toggled.connect(self._edited)
+        self.sink_look = SinkLook(on_edit)
+        self.sinks_panel = QtWidgets.QGroupBox("Sinks")
+        v = QtWidgets.QVBoxLayout(self.sinks_panel)
+        v.addWidget(self.sink_look)
+        if sinks_extra is not None:
+            v.addWidget(sinks_extra)
+        lay.addWidget(self.sinks_panel)
+        self.names = []
+        self.rows = {}  # name -> {"show", "body" (its panel), "cmap", "opacity", ["own", "lo", "hi"]}
+        self.set_layers([("gas", "sph")])
+
+    def _row(self, name, kind):
+        show = QtWidgets.QCheckBox(name)
+        show.setToolTip(f"draw the {name} layer ({kind} data) as a column density map")
+        body = QtWidgets.QGroupBox(layer_title(name))
+        form = QtWidgets.QFormLayout(body)
+        cmap = QtWidgets.QComboBox()
+        cmap.addItems(CMAPS)
+        opacity = dspin(0.0, 1.0, 2, 0.05)
+        opacity.setToolTip("over the layers drawn before it: opacity x its colormap position (its faint parts let them show)")
+        r = {"show": show, "body": body, "cmap": cmap, "opacity": opacity}
+        if name == "gas" and self.gas_extra is not None:
+            form.addRow(*self.gas_extra)
+        form.addRow("colormap", cmap)
+        form.addRow("opacity", opacity)
+        if name != "gas":
+            own = QtWidgets.QCheckBox("own")
+            own.setToolTip("its own log Σ range [M☉/pc²]; else the key's, like the gas")
+            lo, hi = dspin(-10, 10, 2, 0.1), dspin(-10, 10, 2, 0.1)
+            rr = QtWidgets.QHBoxLayout()
+            for w in (own, lo, hi):
+                rr.addWidget(w)
+            form.addRow("log Σ range", rr)
+            own.toggled.connect(self._edited)
+            lo.valueChanged.connect(self._edited)
+            hi.valueChanged.connect(self._edited)
+            r.update(own=own, lo=lo, hi=hi)
+        show.toggled.connect(self._edited)
+        cmap.currentIndexChanged.connect(self._edited)
+        opacity.valueChanged.connect(self._edited)
+        return r
+
+    def set_layers(self, layers):
+        """The column layers offered (another set of dumps): rows kept by name, new ones made, gone ones removed."""
+        names = [name for name, _ in layers]
+        if names == self.names:
+            return
+        for name in set(self.rows) - set(names):
+            r = self.rows.pop(name)
+            for w in (r["show"], r["body"]):
+                w.hide()  # gone now: deleteLater may only run once back in the event loop
+                w.setParent(None)
+                w.deleteLater()
+        for name, kind in layers:
+            if name not in self.rows:
+                self.rows[name] = self._row(name, kind)
+        self.names = names
+        # checkboxes two by two, the sinks last; the panels in the layers' order, before the sinks'
+        for k, name in enumerate([*names, None]):
+            w = self.sinks_check if name is None else self.rows[name]["show"]
+            self.grid.addWidget(w, k // 2, k % 2)
+        for name in names:
+            self.panels.addWidget(self.rows[name]["body"])
+
+    def set_look(self, look, clim=(0.1, 3.5)):
+        """clim: the current key's range (the start of a layer's own range)."""
+        self._updating = True
+        layers = look.get("layers", {})
+        for name, r in self.rows.items():
+            opts = {**DEFAULT_LAYER_LOOK, "show": False, **layers.get(name, {})}
+            r["show"].setChecked(bool(opts["show"]))
+            if r["cmap"].findText(opts["cmap"]) < 0:
+                r["cmap"].addItem(opts["cmap"])
+            r["cmap"].setCurrentText(opts["cmap"])
+            r["opacity"].setValue(opts["opacity"])
+            if "own" in r:
+                r["own"].setChecked(opts["clim"] is not None)
+                c = opts["clim"] if opts["clim"] is not None else clim
+                r["lo"].setValue(c[0])
+                r["hi"].setValue(c[1])
+                r["lo"].setEnabled(opts["clim"] is not None)
+                r["hi"].setEnabled(opts["clim"] is not None)
+            r["body"].setVisible(bool(opts["show"]))
+        show_sinks = bool(look.get("show_sinks", True))
+        self.sinks_check.setChecked(show_sinks)
+        self.sinks_panel.setVisible(show_sinks)
+        self._updating = False
+        self.sink_look.set_look(look)
+
+    def write(self, look):
+        layers = look.setdefault("layers", {})
+        for name, r in self.rows.items():
+            if name not in layers and not r["show"].isChecked():
+                continue  # never drawn: the look stays as it was
+            opts = layer_look(look, name)
+            opts["show"] = r["show"].isChecked()
+            opts["cmap"] = r["cmap"].currentText()
+            opts["opacity"] = r["opacity"].value()
+            if "own" in r:
+                opts["clim"] = [r["lo"].value(), r["hi"].value()] if r["own"].isChecked() else None
+        look["show_sinks"] = self.sinks_check.isChecked()
+        self.sink_look.write(look)
 
     def _edited(self):
         if self._updating:
@@ -352,33 +496,35 @@ class CameraInspector(QtWidgets.QGroupBox):
         self.ed.commit()
 
 
-class MovieInspector(QtWidgets.QGroupBox):
+class MovieInspector(QtWidgets.QWidget):
+    """The movie editor's right panel: the movie (duration, fps, sizes, label), then what is drawn (LookPanels)."""
+
     def __init__(self, ed):
-        super().__init__("Movie & look")
+        super().__init__()
         self.ed = ed
-        lay = QtWidgets.QFormLayout(self)
+        outer = QtWidgets.QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        box = QtWidgets.QGroupBox("Movie")
+        lay = QtWidgets.QFormLayout(box)
         self.duration = dspin(0.1, 3600, 2, 1, " s")
         self.fps = dspin(1, 240, 2, 1)
         self.res = QtWidgets.QComboBox()
         self.res.addItems(list(RESOLUTIONS))
         self.prev = QtWidgets.QComboBox()
         self.prev.addItems([str(w) for w in PREVIEW_WIDTHS])
-        self.cmap = QtWidgets.QComboBox()
-        self.cmap.addItems(CMAPS)
+        self.look_panels = self.layer_look = LookPanels(self._edited)
         self.label = dspin(4, 400, 0, 2, " px")
         self.label.setToolTip("time label height in pixels of a 1080 px tall frame (scaled with the output height)")
-        self.sink_look = SinkLook(self._edited)
+        self.sink_look = self.look_panels.sink_look
         # shortcuts to the sink controls
         sl = self.sink_look
         self.sinks, self.star_racc, self.core_r = sl.mode, sl.thr, sl.radius
         self.psf, self.spike, self.glow = sl.psf, sl.spike, sl.glow
         self.checks = {}
         crow = QtWidgets.QHBoxLayout()
-        for key, text in (("show_gas", "gas"), ("time_label", "time label")):
-            c = QtWidgets.QCheckBox(text)
-            c.toggled.connect(self._edited)
-            self.checks[key] = c
-            crow.addWidget(c)
+        c = self.checks["time_label"] = QtWidgets.QCheckBox("time label")
+        c.toggled.connect(self._edited)
+        crow.addWidget(c)
         self.grid = QtWidgets.QCheckBox("thirds grid")
         self.grid.toggled.connect(self._grid)
         crow.addWidget(self.grid)
@@ -386,16 +532,17 @@ class MovieInspector(QtWidgets.QGroupBox):
         self.checks.update(sl.checks)
         for w in (self.duration, self.fps, self.label):
             w.valueChanged.connect(self._edited)
-        for w in (self.res, self.prev, self.cmap):
+        for w in (self.res, self.prev):
             w.currentIndexChanged.connect(self._edited)
         lay.addRow("duration", self.duration)
         lay.addRow("fps", self.fps)
         lay.addRow("output", self.res)
         lay.addRow("preview width", self.prev)
-        lay.addRow("colormap", self.cmap)
         lay.addRow("time label size", self.label)
         lay.addRow(crow)
-        lay.addRow(sl)
+        outer.addWidget(box)
+        outer.addWidget(self.look_panels)
+        outer.addStretch(1)
         self._updating = False
 
     def _grid(self, on):
@@ -417,15 +564,11 @@ class MovieInspector(QtWidgets.QGroupBox):
             names = [name]
         self.res.setCurrentText(names[0])
         self.prev.setCurrentText(str(ed.preview_width))
-        gas = layer_look(path.look, "gas")
-        if gas["cmap"] not in CMAPS:
-            self.cmap.addItem(gas["cmap"])
-        self.cmap.setCurrentText(gas["cmap"])
+        self.layer_look.set_layers(ed.dump_layers())
+        self.layer_look.set_look(path.look, ed.live.clim)
         self.label.setValue(path.look["label_size"])
-        self.checks["show_gas"].setChecked(bool(gas["show"]))
         self.checks["time_label"].setChecked(bool(path.look["time_label"]))
         self.label.setEnabled(path.look["time_label"])
-        self.sink_look.set_look(path.look)
         self.core_r.setSpecialValueText(ed.disc_radius_hint(path.look))
         self._updating = False
 
@@ -438,13 +581,10 @@ class MovieInspector(QtWidgets.QGroupBox):
         path.fps = self.fps.value()
         path.resolution = RESOLUTIONS[self.res.currentText()]
         ed.preview_width = int(self.prev.currentText())
-        gas = layer_look(path.look, "gas")
-        gas["cmap"] = self.cmap.currentText()
-        gas["show"] = self.checks["show_gas"].isChecked()
+        self.look_panels.write(path.look)
+        self.look_panels.set_look(path.look, ed.live.clim)  # the panels of the ticked layers, the controls of the sink mode
         path.look["label_size"] = self.label.value()
         path.look["time_label"] = self.checks["time_label"].isChecked()
-        self.sink_look.write(path.look)
-        self.sink_look.set_look(path.look)  # the controls of the (new) sink mode
         self.core_r.setSpecialValueText(ed.disc_radius_hint(path.look))
         self.label.setEnabled(path.look["time_label"])
         path.invalidate()

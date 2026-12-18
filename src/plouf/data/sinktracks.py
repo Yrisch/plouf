@@ -35,8 +35,12 @@ def split_sinks(id, pos, mass, racc, pc_per_unit, look=None):  # noqa: A002 (the
     """
     look = look or {}
     mode = look.get("sinks", DEFAULT_SINK_MODE)
+    if not look.get("show_sinks", True):
+        mode = "hidden"  # none drawn
     ids = np.asarray(id, dtype=int)
-    if mode == "cluster":
+    if mode == "hidden":
+        star = np.zeros(len(ids), bool)
+    elif mode == "cluster":
         star = racc * pc_per_unit < look.get("star_max_racc_pc", STAR_MAX_RACC_PC)
     elif mode == "stars":
         star = np.ones(len(ids), bool)

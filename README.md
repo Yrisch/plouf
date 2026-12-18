@@ -87,8 +87,8 @@ timeline: fly around a dump, step through the dumps, follow a star, save images.
 
 All of them are also in the **Navigate** menu. The panel has the dump slider and
 play controls, the camera (fov, distance, axis views, follow), the display (Σ range,
-colormap, star exposure, layers, *render size*: the real render's size relative to
-the view, lower is faster) and the image export. Like in the movie editor, the view shows
+star exposure, *render size*: the real render's size relative to the view, lower is
+faster), the layers, the sinks and the image export. Like in the movie editor, the view shows
 the instant particle proxy while you move, then the real render when you stop.
 
 The view mode has its own camera and look, independent from the movie editor's (switching
@@ -100,10 +100,10 @@ trajectories.
 | area | what |
 |---|---|
 | left, **world view** | simulation overview (particle splat, stars, cores), the path (coloured by time), every keyframe as a frustum with its number, the live camera in white. Drag the dots to move camera positions, the crosses to move targets (Ctrl: both). |
-| right, **viewfinder** | what the camera sees. Instant particle proxy while you move, then the real render (shamrock or numpy; gas + stars + cores, same compositor as the movie) ~0.2 s after you stop. Moving again drops a render in progress, so it never slows the view down. |
+| right, **viewfinder** | what the camera sees. Instant particle proxy while you move, then the real render (shamrock or native; layers + stars + cores, same compositor as the movie) ~0.2 s after you stop. Moving again drops a render in progress, so it never slows the view down. |
 | **timeline** | keyframes (drag to retime, Shift+drag to stretch the segment before a key, right-click to delete), simulation dump track, playhead (click / drag to scrub). Stretched segments are drawn in orange with their factor. |
 | **camera inspector** | exact numbers for the camera at the playhead + per-key look (Σ range, star exposure, extinction). |
-| **movie & look** | duration, fps, output resolution, preview resolution, colormap, layers, star PSF on/off (off: the proxy dots), spikes, bright star glow, auto exposure, time label size. |
+| **movie & look** | duration, fps, output resolution, preview resolution, time label; the Layers box (a checkbox per layer and the sinks) and a panel per ticked layer (column layers: colormap, opacity, Σ range; sinks: mode, star PSF on/off (off: the proxy dots), spikes, bright star glow, auto exposure, markers / cores). Both bottom panels scroll when they do not fit. |
 
 Started without dumps (`./plouf`), plouf asks for them: select the dumps, or a
 camera path `.json`, which is opened in the movie editor with the dumps it lists.
@@ -182,9 +182,14 @@ the reader (`scenes/native/sph.py`, any SPH layer: the gas without shamrock, the
 The layers drawn are in the look (`"layers"` in the path file): by name, bottom first,
 each with `show`, `cmap`, `clim` (its Σ range, `null`: the key's) and `opacity`. The first
 layer shown is opaque; each next one is blended over it, more opaque where it is denser
-(opacity × its colormap position), so gas and dust can be seen together. The panels
-control the gas layer for now; the other layers are set in the path file (to be added to
-the panels). The instant views show the gas only.
+(opacity × its colormap position), so gas and dust can be seen together. In both
+panels, the **Layers** box has a checkbox per layer the dumps have (read from the first
+and last dump) that plouf can draw, and one for the **sinks**. Each ticked layer gets its
+own panel under the box: a column layer's has its colormap, its opacity and, for layers
+other than the gas, its own log Σ range (else the key's; in the view mode the gas panel
+holds the view's Σ range); the sinks panel has the sink mode and the controls of that
+mode. Unticking a layer hides its panel and keeps its settings. The instant views show
+the gas only.
 
 ## Following a star or a core
 
@@ -293,8 +298,10 @@ camera stays level; only a roll (Q/E) changes it.
   * `cluster`: the stars and cores above: sinks with an accretion radius below
     `star_max_racc_pc` (default 0.01 pc) are stars, the others cores. Path files from before
     the sink modes open in this mode, so they render as before;
-  * `stars`: every sink is a star (photometry from its mass);
-  * `hidden`: not drawn (still selectable and followable).
+  * `stars`: every sink is a star (photometry from its mass).
+
+  The *sinks* checkbox of the Layers box (`show_sinks`) draws them or not (not drawn: still
+  selectable and followable); the old mode `hidden` loads as that checkbox unticked.
 * time label (`time_label`): simulation time in the bottom right corner, `label_size` px
   high on a 1080 px tall frame (default 36), scaled with the output height.
 
