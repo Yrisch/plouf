@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 from plouf.path.camera import CamState
-from plouf.path.campath import DEFAULT_LOOK, CameraPath, Keyframe, SerialHermite, Smoothstep, make_orbit
+from plouf.path.campath import DEFAULT_LAYER_LOOK, DEFAULT_LOOK, CameraPath, Keyframe, SerialHermite, Smoothstep, make_orbit
 
 rng = np.random.default_rng(7)
 
@@ -260,11 +260,25 @@ def test_old_files_get_the_new_look_defaults_and_per_key_ease():
     q = CameraPath.from_dict({"keyframes": [{"t": 1, "pos": [0, -1, 0], "target": [0, 0, 0], "up": [0, 0, 1]},
                                             {"t": 0, "pos": [0, -2, 0], "target": [0, 0, 0], "up": [0, 0, 1]}],
                               "look": {"cmap": "magma", "ease": True}})  # fmt: skip
-    assert q.look["cmap"] == "magma"
+    assert q.look["layers"] == {"gas": dict(DEFAULT_LAYER_LOOK, cmap="magma")}  # from before the layers
+    assert "cmap" not in q.look and "show_gas" not in q.look
     assert q.look["sinks"] == "cluster"  # from before the sink modes: rendered as they were
-    assert all(q.look[k] == v for k, v in DEFAULT_LOOK.items() if k not in ("cmap", "sinks"))
+    assert all(q.look[k] == v for k, v in DEFAULT_LOOK.items() if k not in ("layers", "sinks"))
     assert CameraPath().look["sinks"] == "markers" and CameraPath.from_dict({}).look["sinks"] == "markers"
     assert "ease" not in q.look
     assert [k.state.ease for k in q.keyframes] == [True, False]  # the old global ease eased the first key
     assert [k.stretch for k in q.keyframes] == [1, 1]
     assert q.format is None  # detected from the dumps
+
+
+def test_look_layers():
+    """Layer options with their defaults, in order; the old gas keys act on the gas layer."""
+    from plouf.path.campath import layer_looks, new_look, normalize_look
+
+    look = normalize_look({"layers": {"gas": {"cmap": "magma"}, "dust/0": {"cmap": "viridis", "opacity": 0.5}}})
+    assert list(look["layers"]) == ["gas", "dust/0"] and look["layers"]["dust/0"]["show"] is True
+    assert [n for n, _ in layer_looks(dict(look, show_gas=False))] == ["dust/0"]
+    assert layer_looks(new_look()) == [("gas", DEFAULT_LAYER_LOOK)]
+    a, b = new_look(), new_look()
+    a["layers"]["gas"]["cmap"] = "viridis"  # not shared
+    assert b["layers"]["gas"]["cmap"] == DEFAULT_LOOK["layers"]["gas"]["cmap"] == "inferno"

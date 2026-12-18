@@ -180,39 +180,44 @@ class NativeSPHScene:
 
     name = "native"
     kind = "sph"
+    main_only = False  # renders any SPH layer (gas, dust, ...)
 
     def __init__(self, fmt=None):
         self.reader = get_reader(fmt) if fmt else None  # else from the first dump loaded
         self.path = None
+        self.layer = None
         self.gas = None
 
     @property
     def loaded(self):
         return self.gas is not None
 
-    def load(self, path, fmt=None):
-        """fmt: the dump format, or None: as before, detected from the first dump."""
+    def load(self, path, fmt=None, layer=None):
+        """fmt: the dump format, or None: as before, detected from the first dump. layer: its name, None: the gas."""
         if (fmt and (self.reader is None or fmt != self.reader.name)) or self.reader is None:
             self.reader = get_reader(fmt, path)
             self.path = None
-        if path == self.path:
+        if path == self.path and layer == self.layer:
             return False
         t0 = time.perf_counter()
         self.gas = None
-        g = self.reader.read_gas(path)
+        dump = self.reader.open(path)
+        lay = dump[layer] if layer is not None else self.reader.gas_layer(dump)
+        g = lay.get("pos", "size", "alive", "mass")
         alive = g["alive"]
         m = g["mass"]
-        self.gas = {
+        self.gas = {  # the particles of the layer (gas or not: "gas" is the name of the arrays rendered)
             "pos": np.ascontiguousarray(g["pos"][alive], dtype=float),
-            "h": np.abs(np.asarray(g["h"][alive], dtype=float)),
+            "h": np.asarray(g["size"][alive], dtype=float),
             "mass": m[alive].astype(float) if np.ndim(m) else float(m),
         }
-        self.path = path
-        self.pc_per_unit = g["udist"] / PC_CM
-        self.msun_per_unit = g["umass"] / MSUN_G
+        self.path, self.layer = path, layer
+        u = dump.units
+        self.pc_per_unit = u["udist"] / PC_CM
+        self.msun_per_unit = u["umass"] / MSUN_G
         self.sigma_unit = self.msun_per_unit / self.pc_per_unit**2  # code column -> Msun/pc^2
-        self.time = g["time"]
-        self.time_myr = g["time"] * g["utime"] / MYR_S
+        self.time = dump.time
+        self.time_myr = dump.time * u["utime"] / MYR_S
         self.npart = int(alive.sum())
         self.particle_mass = float(np.mean(m[alive])) if np.ndim(m) else float(m)
         self.sinks = alive_sinks(self.reader.read_sinks(path), self.msun_per_unit)

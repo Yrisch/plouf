@@ -13,7 +13,7 @@ import numpy as np
 
 from ..kernels import image as kimage
 from ..path.camera import ZNEAR, pixel_size, project
-from ..path.campath import DEFAULT_LOOK
+from ..path.campath import DEFAULT_LAYER_LOOK, DEFAULT_LOOK, normalize_look
 
 LABEL_REF_HEIGHT = 1080  # label_size is in pixels of a 1080 px tall frame (same look at any resolution)
 
@@ -141,48 +141,106 @@ def sink_discs(state, look, sinks, nx, ny):
 # ---------------------------------------------------------------------- full frame
 
 
-def compose(sigma, state, look, sinks=None, star_layer=None, label=None):
+def planes_of(sigma, look):
+    """
+    The column density maps to draw, [(sigma, layer options)], bottom first: sigma a list
+    of them already, or one map drawn as the gas layer (hidden if the look hides it).
+    """
+    if isinstance(sigma, np.ndarray):
+        opts = normalize_look(look)["layers"].get("gas", DEFAULT_LAYER_LOOK)
+        return [(sigma, opts)] if opts["show"] else [], sigma.shape
+    planes = list(sigma)
+    return planes, (planes[0][0].shape if planes else None)
+
+
+def blend_layers(planes, state):
+    """
+    float64 (ny, nx, 3) RGB of several layers: the first one opaque, each next one over it
+    with alpha = opacity x its colormap position (its faint parts let the layers under it show).
+    """
+    out = None
+    for sigma, opts in planes:
+        clim = opts["clim"] if opts["clim"] is not None else state.clim
+        idx = gas_index(sigma, clim)
+        rgb = lut(opts["cmap"])[idx].astype(np.float64)
+        if out is None:
+            out = rgb
+        else:
+            a = (float(opts["opacity"]) * idx.astype(np.float64) / 255.0)[..., None]
+            out = out * (1 - a) + rgb * a
+    return out
+
+
+def compose(sigma, state, look, sinks=None, star_layer=None, label=None, shape=None):
     """
     Final RGB uint8 frame.
 
-    sigma: (ny, nx) column density [Msun/pc^2], top row first.
+    sigma: (ny, nx) column density [Msun/pc^2], top row first, drawn as the gas layer
+    (look["layers"]["gas"]); or a list [(sigma, layer options)] of the layers to draw,
+    bottom first (render/frame.py; blend_layers when there are several). shape: (ny, nx)
+    when that list is empty (nothing but sinks and stars, on black).
     sinks: dict with "core_pos" (and "core_racc") in code units if discs are drawn
     (cores, or the markers of look["sinks"] == "markers", see sink_discs).
     star_layer: from StarLight.render (RGB: screen blend, RGBA: drawn over) or None.
     """
-    ny, nx = sigma.shape
-    show_gas = look.get("show_gas", True)
-    idx = gas_index(sigma, state.clim) if show_gas else None
+    planes, shp = planes_of(sigma, look)
+    ny, nx = shp if shp is not None else shape
     discs = None
     if look.get("show_cores", True) and sinks is not None and len(sinks["core_pos"]):
         discs = sink_discs(state, look, sinks, nx, ny)
-    if star_layer is None:
-        # no star layer (the instant views): pixels straight from the uint8 colormap, the
-        # discs blended in float on the pixels they cover only (the same pixels as below)
-        out = kimage.gather(idx, lut8(look["cmap"])) if show_gas else np.zeros((ny, nx, 3), np.uint8)
-        if discs is not None:
-            sx, sy, rad, col = discs
-            pix, T = disc_cover(ny, nx, sx, sy, rad)
-            bg = lut(look["cmap"])[idx.reshape(-1)[pix]].astype(np.float64) if show_gas else np.zeros((len(pix), 3))
-            col = np.asarray(col, dtype=float)
-            out.reshape(-1, 3)[pix] = _quantize(col + (bg - col) * T[:, None])
+    if len(planes) > 1:
+        out = _compose_rgb(blend_layers(planes, state), discs, star_layer)
     else:
-        # every pixel shaded in one pass (gas colour, star layer: RGBA dots over the gas,
-        # RGB glow screen-blended), then the pixels under the discs redone in float: the disc
-        # over the gas, then the stars
-        out = kimage.shade(idx, lut(look["cmap"]), star_layer)
-        if discs is not None:
-            sx, sy, rad, col = discs
-            pix, T = disc_cover(ny, nx, sx, sy, rad)
-            bg = lut(look["cmap"])[idx.reshape(-1)[pix]].astype(np.float64) if show_gas else np.zeros((len(pix), 3))
-            col = np.asarray(col, dtype=float)
-            v = col + (bg - col) * T[:, None]
-            st = star_layer.reshape(-1, star_layer.shape[-1])[pix]
-            v = v * (1 - st[:, 3:]) + st[:, :3] if st.shape[1] == 4 else screen_blend(v, st)
-            out.reshape(-1, 3)[pix] = _quantize(v)
+        if planes:
+            sg, opts = planes[0]
+            cmap = opts["cmap"]
+            idx = gas_index(sg, opts["clim"] if opts["clim"] is not None else state.clim)
+        else:
+            cmap, idx = DEFAULT_LAYER_LOOK["cmap"], None
+        show_gas = idx is not None
+        if star_layer is None:
+            # no star layer (the instant views): pixels straight from the uint8 colormap, the
+            # discs blended in float on the pixels they cover only (the same pixels as below)
+            out = kimage.gather(idx, lut8(cmap)) if show_gas else np.zeros((ny, nx, 3), np.uint8)
+            if discs is not None:
+                sx, sy, rad, col = discs
+                pix, T = disc_cover(ny, nx, sx, sy, rad)
+                bg = lut(cmap)[idx.reshape(-1)[pix]].astype(np.float64) if show_gas else np.zeros((len(pix), 3))
+                col = np.asarray(col, dtype=float)
+                out.reshape(-1, 3)[pix] = _quantize(col + (bg - col) * T[:, None])
+        else:
+            # every pixel shaded in one pass (gas colour, star layer: RGBA dots over the gas,
+            # RGB glow screen-blended), then the pixels under the discs redone in float: the disc
+            # over the gas, then the stars
+            out = kimage.shade(idx, lut(cmap), star_layer)
+            if discs is not None:
+                sx, sy, rad, col = discs
+                pix, T = disc_cover(ny, nx, sx, sy, rad)
+                bg = lut(cmap)[idx.reshape(-1)[pix]].astype(np.float64) if show_gas else np.zeros((len(pix), 3))
+                col = np.asarray(col, dtype=float)
+                v = col + (bg - col) * T[:, None]
+                st = star_layer.reshape(-1, star_layer.shape[-1])[pix]
+                v = v * (1 - st[:, 3:]) + st[:, :3] if st.shape[1] == 4 else screen_blend(v, st)
+                out.reshape(-1, 3)[pix] = _quantize(v)
     if label:
         out = draw_label(out, label, look.get("label_size", 36.0))
     return out
+
+
+def _compose_rgb(bg, discs, star_layer):
+    """compose() on a float64 RGB background (several layers blended): discs over it, then the stars."""
+    ny, nx = bg.shape[:2]
+    v = bg.copy()
+    if discs is not None:
+        sx, sy, rad, col = discs
+        pix, T = disc_cover(ny, nx, sx, sy, rad)
+        col = np.asarray(col, dtype=float)
+        flat = v.reshape(-1, 3)
+        flat[pix] = col + (flat[pix] - col) * T[:, None]
+    if star_layer is not None:
+        st = np.asarray(star_layer, dtype=np.float64)
+        v = v * (1 - st[..., 3:]) + st[..., :3] if st.shape[-1] == 4 else screen_blend(v, st)
+    return _quantize(v)
 
 
 def draw_label(img, text, label_size=36.0):

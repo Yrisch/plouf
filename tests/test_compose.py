@@ -137,3 +137,26 @@ def test_frames_with_the_camera_next_to_cores(cores):
     for look in (dict(DEFAULT_LOOK, sinks="cluster"), dict(DEFAULT_LOOK, sinks="cluster", show_gas=False)):
         assert proxy_frame(sigma, st, look, sinks).shape == (90, 160)
         assert compose(sigma, st, look, sinks).shape == (90, 160, 3)
+
+
+def test_layers_compose():
+    """One layer as a list is the array path, pixel for pixel; several are blended (first opaque, the next by their colormap position)."""
+    from plouf.path.campath import DEFAULT_LAYER_LOOK
+    from plouf.render.compose import _quantize, gas_index
+
+    st = view()
+    rng = np.random.default_rng(1)
+    a, b = 10 ** rng.uniform(-1, 4, (90, 160)), 10 ** rng.uniform(-1, 4, (90, 160))
+    sinks = {"core_pos": np.array([st.target]), "core_racc": np.array([0.05])}
+    stars = rng.uniform(0, 1, (90, 160, 4)) * [1, 1, 1, 0.5]
+    gas = dict(DEFAULT_LAYER_LOOK)
+    for star_layer in (None, stars):
+        ref = compose(a, st, LOOK, sinks, star_layer, None)
+        np.testing.assert_array_equal(compose([(a, gas)], st, LOOK, sinks, star_layer, None), ref)
+    dust = dict(DEFAULT_LAYER_LOOK, cmap="viridis", clim=(0.0, 2.0), opacity=0.5)
+    got = compose([(a, gas), (b, dust)], st, dict(LOOK, show_cores=False), None, None, None)
+    alpha = 0.5 * gas_index(b, (0.0, 2.0)).astype(float)[..., None] / 255
+    want = gas_rgb(a, st.clim, "inferno") * (1 - alpha) + gas_rgb(b, (0.0, 2.0), "viridis") * alpha
+    np.testing.assert_array_equal(got, _quantize(want))
+    black = compose([], st, dict(LOOK, show_cores=False), None, None, None, shape=(90, 160))
+    assert black.shape == (90, 160, 3) and not black.any()

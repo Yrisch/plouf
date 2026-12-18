@@ -15,7 +15,6 @@ class DumpReader:
     """
 
     name = None  # format name: --format, "format" in camera path files, READERS key
-    kind = None  # data paradigm of the gas: "sph" (particles with smoothing lengths); picks the scenes (scenes/)
 
     @classmethod
     def sniff(cls, path):

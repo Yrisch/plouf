@@ -12,6 +12,7 @@ from PyQt6 import QtWidgets
 from PyQt6.QtCore import Qt
 
 from ..constants import SINK_MODES
+from ..path.campath import layer_look
 
 RESOLUTIONS = {
     "1280x720 (720p)": (1280, 720),
@@ -416,12 +417,13 @@ class MovieInspector(QtWidgets.QGroupBox):
             names = [name]
         self.res.setCurrentText(names[0])
         self.prev.setCurrentText(str(ed.preview_width))
-        if path.look["cmap"] not in CMAPS:
-            self.cmap.addItem(path.look["cmap"])
-        self.cmap.setCurrentText(path.look["cmap"])
+        gas = layer_look(path.look, "gas")
+        if gas["cmap"] not in CMAPS:
+            self.cmap.addItem(gas["cmap"])
+        self.cmap.setCurrentText(gas["cmap"])
         self.label.setValue(path.look["label_size"])
-        for k in ("show_gas", "time_label"):
-            self.checks[k].setChecked(bool(path.look[k]))
+        self.checks["show_gas"].setChecked(bool(gas["show"]))
+        self.checks["time_label"].setChecked(bool(path.look["time_label"]))
         self.label.setEnabled(path.look["time_label"])
         self.sink_look.set_look(path.look)
         self.core_r.setSpecialValueText(ed.disc_radius_hint(path.look))
@@ -436,10 +438,11 @@ class MovieInspector(QtWidgets.QGroupBox):
         path.fps = self.fps.value()
         path.resolution = RESOLUTIONS[self.res.currentText()]
         ed.preview_width = int(self.prev.currentText())
-        path.look["cmap"] = self.cmap.currentText()
+        gas = layer_look(path.look, "gas")
+        gas["cmap"] = self.cmap.currentText()
+        gas["show"] = self.checks["show_gas"].isChecked()
         path.look["label_size"] = self.label.value()
-        for k in ("show_gas", "time_label"):
-            path.look[k] = self.checks[k].isChecked()
+        path.look["time_label"] = self.checks["time_label"].isChecked()
         self.sink_look.write(path.look)
         self.sink_look.set_look(path.look)  # the controls of the (new) sink mode
         self.core_r.setSpecialValueText(ed.disc_radius_hint(path.look))

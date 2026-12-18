@@ -4,8 +4,9 @@
 # plouf is licensed under the CeCILL 2.1 License, see LICENSE for more information
 
 """
-A full frame from a scene: gas column (the scene's engine), sinks split by the look,
-star layer, exact compositing (render/compose.py). Real renders only: full precision,
+A full frame from the scenes of a dump: the column of each layer drawn (look["layers"],
+each by its scene's engine), sinks split by the look, star layer, exact compositing
+(render/compose.py, layers blended there). Real renders only: full precision,
 never through the instant views' helpers (render/proxy.py).
 """
 
@@ -15,12 +16,16 @@ import numpy as np
 
 from ..data.sinktracks import split_sinks
 from ..path.camera import ZNEAR
+from ..path.campath import layer_looks
 from .compose import compose
 from .stars import StarLight
 
 
 class FrameRenderer:
-    """Full frame (gas + cores + stars + label) from a scene (scenes/), shared by the render process and the batch renderer."""
+    """
+    Full frame (layers + cores + stars + label) from the scenes of a dump (scenes.LayerScenes,
+    or a single scene: then the gas only), shared by the render process and the batch renderer.
+    """
 
     def __init__(self, scene, tracks=None):
         self.scene = scene
@@ -59,7 +64,19 @@ class FrameRenderer:
         timings = {} if timings is None else timings
         sc = self.scene
         t0 = time.perf_counter()
-        sigma = sc.column(state, nx, ny, check=check) if look.get("show_gas", True) else np.zeros((ny, nx))
+        planes = []
+        for name, opts in layer_looks(look):
+            if hasattr(sc, "has"):  # LayerScenes: any layer loaded for this dump
+                if not sc.has(name):
+                    continue
+                sigma = sc.column(state, nx, ny, check=check, layer=name)
+            elif name == "gas":  # a lone scene renders the gas
+                sigma = sc.column(state, nx, ny, check=check)
+            else:
+                continue
+            planes.append((sigma, opts))
+            if check:
+                check()
         timings["gas"] = time.perf_counter() - t0
         if check:
             check()
@@ -81,4 +98,4 @@ class FrameRenderer:
             timings["stars"] = time.perf_counter() - t0
 
         label = f"t = {sc.time_myr:.2f} Myr" if look.get("time_label", True) else None
-        return compose(sigma, state, look, sinks, star_layer, label)
+        return compose(planes, state, look, sinks, star_layer, label, shape=(ny, nx))

@@ -18,6 +18,7 @@ from scipy.ndimage import gaussian_filter
 
 from ..kernels import splat as ksplat
 from ..path.camera import ZNEAR, pixel_size, project
+from ..path.campath import DEFAULT_LAYER_LOOK, normalize_look
 from .compose import _quantize, disc_cover, gas_index, lut, lut8, sink_discs
 
 
@@ -157,14 +158,16 @@ def proxy_frame(sigma, state, look, sinks=None):
     colormap step boundary). Approximate on purpose: never for a real render (compose).
     """
     ny, nx = sigma.shape
-    show_gas = look.get("show_gas", True)
+    gas = normalize_look(look)["layers"].get("gas", DEFAULT_LAYER_LOOK)  # the previews are of the gas layer
+    show_gas, cmap = gas["show"], gas["cmap"]
+    clim = tuple(gas["clim"]) if gas["clim"] is not None else state.clim
     bits = _fast_bits(sigma) if show_gas else None
-    out = _colour_table(state.clim, look["cmap"])[bits] if show_gas else np.full((ny, nx), 0xFF000000, np.uint32)
+    out = _colour_table(clim, cmap)[bits] if show_gas else np.full((ny, nx), 0xFF000000, np.uint32)
     if look.get("show_cores", True) and sinks is not None and len(sinks["core_pos"]):
         sx, sy, rad, col = sink_discs(state, look, sinks, nx, ny)
         pix, T = disc_cover(ny, nx, sx, sy, rad)
         if show_gas:
-            bg = lut(look["cmap"])[_index_table(state.clim)[bits.reshape(-1)[pix]]].astype(np.float64)
+            bg = lut(cmap)[_index_table(clim)[bits.reshape(-1)[pix]]].astype(np.float64)
         else:
             bg = np.zeros((len(pix), 3))
         c = _quantize(np.asarray(col, dtype=float) + (bg - np.asarray(col, dtype=float)) * T[:, None]).astype(np.uint32)

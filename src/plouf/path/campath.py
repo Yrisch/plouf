@@ -7,6 +7,7 @@
 Keyframed camera path: serial interpolation of the keys, following sinks, path files.
 """
 
+import copy
 import json
 import math
 from dataclasses import dataclass, field
@@ -133,9 +134,18 @@ class Smoothstep:
         return out[0] if np.ndim(t) == 0 else out
 
 
-DEFAULT_LOOK = {
+# options of a layer of the dump drawn as a column density map (look["layers"])
+DEFAULT_LAYER_LOOK = {
+    "show": True,
     "cmap": "inferno",
-    "show_gas": True,
+    "clim": None,  # log10 column density range [Msun/pc^2], None: the key's (CamState.clim, interpolated)
+    "opacity": 1.0,  # layers after the first shown one: drawn over it, opacity x their colormap position
+}
+
+DEFAULT_LOOK = {
+    # layers of the dump drawn as column densities, by name (data/model.py), bottom first:
+    # the first shown one is opaque, the next ones are blended over it (render/compose.py)
+    "layers": {"gas": dict(DEFAULT_LAYER_LOOK)},
     "show_stars": True,
     "show_cores": True,
     "core_radius": None,  # code length units, None: physical size (sink accretion radius)
@@ -153,6 +163,45 @@ DEFAULT_LOOK = {
     "marker_size": 3.0,  # "markers": smallest disc radius, px on a 1080 px tall frame
     "marker_color": [0.55, 0.85, 1.0],
 }
+
+
+def new_look():
+    """A fresh default look (its layer options are not shared with DEFAULT_LOOK)."""
+    return copy.deepcopy(DEFAULT_LOOK)
+
+
+def normalize_look(look):
+    """
+    A complete look (a new dict): defaults for the missing keys and layer options. The
+    keys of looks from before the layers, "show_gas" and "cmap", are the gas layer's
+    options: when present they are moved into look["layers"]["gas"] (so they also act as
+    aliases: dict(look, show_gas=False) hides the gas).
+    """
+    out = new_look()
+    out.update({k: copy.deepcopy(v) for k, v in look.items() if k not in ("show_gas", "cmap")})
+    layers = out["layers"]
+    if "show_gas" in look or "cmap" in look:
+        gas = layers.setdefault("gas", {})
+        if "show_gas" in look:
+            gas["show"] = bool(look["show_gas"])
+        if "cmap" in look:
+            gas["cmap"] = look["cmap"]
+    for name, opts in list(layers.items()):
+        layers[name] = {**DEFAULT_LAYER_LOOK, **opts}
+    return out
+
+
+def layer_look(look, name):
+    """The options of one layer in a look (added with the defaults if missing): edited in place by the GUI."""
+    opts = look.setdefault("layers", {}).setdefault(name, {})
+    for k, v in DEFAULT_LAYER_LOOK.items():
+        opts.setdefault(k, v)
+    return opts
+
+
+def layer_looks(look):
+    """[(name, options)] of the layers to draw, bottom first (look normalized on the way)."""
+    return [(k, v) for k, v in normalize_look(look)["layers"].items() if v["show"]]
 
 
 # ---------------------------------------------------------------------- path
@@ -181,14 +230,13 @@ class CameraPath:
     duration: float = 10.0
     resolution: tuple = (1920, 1080)
     dumps: list = field(default_factory=list)
-    look: dict = field(default_factory=lambda: dict(DEFAULT_LOOK))
+    look: dict = field(default_factory=lambda: new_look())
     format: str = None  # dump format (data/readers/), or None: detected from the dumps
 
     def __post_init__(self):
         self._interp = None
         self.tracks = None  # sinktracks.SinkTracks for keys following a sink (not saved)
-        for k, v in DEFAULT_LOOK.items():
-            self.look.setdefault(k, v)
+        self.look = normalize_look(self.look)
 
     # -- editing
 
@@ -446,7 +494,7 @@ class CameraPath:
             "resolution": list(self.resolution),
             "dumps": list(self.dumps),
             "format": self.format,
-            "look": dict(self.look),
+            "look": normalize_look(self.look),
             "keyframes": [k.to_dict() for k in self.keyframes],
         }
 

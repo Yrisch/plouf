@@ -173,11 +173,18 @@ or a `"format"` in the path file overrides it. A reader describes a dump as *lay
 its kind (`sph` particles, `points`, or `unknown` for what plouf cannot interpret yet) and
 its fields, which are only read when needed. For Phantom: one layer per particle type
 (dust types named from the header), the sinks, and any other block as an `unknown` layer. Supporting another code (gadget, RAMSES,
-shamrock dumps, ...) means adding a reader module there. Each reader also says which kind of
-data its dumps hold (`kind`: `sph` today; AMR or moving mesh data would be new kinds,
-with their own scenes). The real renders load the dumps through a *scene*
-(`src/plouf/scenes/`): shamrock's (`scenes/shamrock/sph.py`), or, without shamrock, the
-native one, which reads the whole dump with this reader (`scenes/native/sph.py`).
+shamrock dumps, ...) means adding a reader module there. The real renders load each layer
+they draw through a *scene* (`src/plouf/scenes/`) for its kind (`sph` today; AMR or
+moving mesh data would be new kinds, with their own scenes): shamrock's
+(`scenes/shamrock/sph.py`, the gas only), or the native one, which reads the layer with
+the reader (`scenes/native/sph.py`, any SPH layer: the gas without shamrock, the dust).
+
+The layers drawn are in the look (`"layers"` in the path file): by name, bottom first,
+each with `show`, `cmap`, `clim` (its Σ range, `null`: the key's) and `opacity`. The first
+layer shown is opaque; each next one is blended over it, more opaque where it is denser
+(opacity × its colormap position), so gas and dust can be seen together. The panels
+control the gas layer for now; the other layers are set in the path file (to be added to
+the panels). The instant views show the gas only.
 
 ## Following a star or a core
 
@@ -197,8 +204,8 @@ from one key's frame to the next one's, so following, switching from one sink to
 releasing are all smooth. Changing the dump of a following key moves it with its sink.
 
 Sink trajectories are read from the sink block of every dump in the background (a few
-seconds for 1000 dumps, cached in `~/.cache/plouf/`). A sink is its index in the dump
-sink arrays, which Phantom keeps across dumps. Between two dumps the sinks follow a cubic
+seconds for 1000 dumps, cached in `~/.cache/plouf/`). A sink is identified by an id its
+reader gives, stable across dumps (for Phantom its slot in the sink block). Between two dumps the sinks follow a cubic
 Hermite curve built from their positions and velocities; stars and cores are also drawn
 there in the renders, so a followed sink stays exactly where the camera expects it.
 
@@ -207,7 +214,9 @@ there in the renders, so a followed sink stays exactly where the camera expects 
 ```json
 { "fps": 30, "duration": 12, "resolution": [1920, 1080],
   "dumps": ["/abs/esc_00400", "/abs/esc_00500"], "format": "phantom",
-  "look": {"cmap": "inferno", "show_stars": true, "show_cores": true, "core_radius": null, ...},
+  "look": {"layers": {"gas": {"show": true, "cmap": "inferno", "clim": null, "opacity": 1},
+                      "dust/0": {"show": true, "cmap": "viridis", "clim": [-1, 2], "opacity": 0.8}},
+           "show_stars": true, "show_cores": true, "core_radius": null, ...},
   "keyframes": [{"t": 0, "pos": [..], "target": [..], "up": [..], "fov": 45, "dump": 0,
                  "clim": [0.1, 3.5], "exposure": 0, "extinction": 1,
                  "follow": null, "ride": false, "ease": false, "stretch": 1}, ...] }

@@ -24,9 +24,7 @@ from .base import DumpReader
 from .phantom import PhantomReader
 
 READERS = {r.name: r for r in (PhantomReader,)}
-DEFAULT_FORMAT = "phantom"  # only when there is no dump to detect the format from
-
-__all__ = ["DEFAULT_FORMAT", "READERS", "DumpReader", "detect", "get_reader", "resolve_format"]
+__all__ = ["READERS", "DumpReader", "detect", "get_reader", "resolve_format"]
 
 
 def detect(path):
@@ -38,16 +36,18 @@ def detect(path):
 
 
 def resolve_format(fmt=None, dumps=()):
-    """fmt if given, else the format detected from the first dump, else DEFAULT_FORMAT (no dump)."""
+    """fmt if given, else the format detected from the first dump, else None (no dump)."""
     if fmt:
         return fmt
     dumps = list(dumps)
-    return detect(dumps[0]) if dumps else DEFAULT_FORMAT
+    return detect(dumps[0]) if dumps else None
 
 
 def get_reader(fmt=None, path=None):
-    """A reader of format fmt, or of the format detected from path (DEFAULT_FORMAT without either)."""
+    """A reader of format fmt, or of the format detected from path (ValueError without either)."""
     fmt = resolve_format(fmt, [path] if path else ())
+    if fmt is None:
+        raise ValueError("no dump format given and no dump to detect it from")
     try:
         return READERS[fmt]()
     except KeyError:

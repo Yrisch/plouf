@@ -19,7 +19,7 @@ from plouf.path.campath import CameraPath, Keyframe
 class StubScene:
     name, kind, path, time_myr, load_time = "stub", "sph", None, 0.0, 0.0
 
-    def load(self, path, fmt=None):
+    def load(self, path, fmt=None, layers=()):
         new, self.path = path != self.path, path
         return new
 

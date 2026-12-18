@@ -23,6 +23,7 @@ from . import init_shamrock
 class ShamrockSPHScene:
     name = "shamrock"
     kind = "sph"
+    main_only = True  # shamrock's Phantom loader makes the gas model only
 
     def __init__(self, fmt=None):
         """fmt: ignored, shamrock reads Phantom dumps only."""
@@ -35,7 +36,8 @@ class ShamrockSPHScene:
     def loaded(self):
         return self.model is not None
 
-    def load(self, path, fmt=None):
+    def load(self, path, fmt=None, layer=None):
+        """layer: the gas layer's name (main_only: other layers are rendered by the native scene)."""
         if path == self.path:
             return False
         sham = self.sham

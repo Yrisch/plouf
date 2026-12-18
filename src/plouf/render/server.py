@@ -15,6 +15,7 @@ import traceback
 
 from ..data.sinktracks import SinkTracks
 from ..path.camera import CamState
+from ..path.campath import layer_looks
 from ..scenes import Cancelled, make_scene
 from .frame import FrameRenderer
 
@@ -86,9 +87,10 @@ def server_main(conn, sycl_cfg="0:0", sample_n=400_000, engine="auto", generatio
 
             try:
                 check()
+                layers = [name for name, _ in layer_looks(m["look"])]
                 if m["dump"] and m["dump"] != scene.path:
                     conn.send({"type": "status", "msg": f"loading {os.path.basename(m['dump'])} ..."})
-                    scene.load(m["dump"], m.get("format"))
+                if m["dump"] and scene.load(m["dump"], m.get("format"), layers):  # the main (gas) layer was loaded
                     xyz, w = scene.gas_sample(sample_n)
                     conn.send(
                         {"type": "loaded", "meta": scene.meta(), "sample": xyz, "weight": w, "sinks": scene.sinks}

@@ -26,7 +26,7 @@ import time
 from .data.readers import READERS, resolve_format
 from .data.sinktracks import SinkTracks
 from .path.camera import stereo_eyes
-from .path.campath import CameraPath
+from .path.campath import CameraPath, layer_looks
 from .render.compose import save_png
 from .render.frame import FrameRenderer
 from .render.stars import star_exposure
@@ -73,7 +73,7 @@ def main():
 
     fmt = resolve_format(args.format or path.format, path.dumps)
     scene = make_scene(args.engine, args.sycl, fmt)
-    print(f"renderer: {scene.name} ({scene.kind})", flush=True)
+    print(f"renderer: {scene.name}", flush=True)
     renderer = FrameRenderer(scene)
     # sink trajectories: cameras following a sink, sinks drawn between dumps
     t0 = time.perf_counter()
@@ -94,7 +94,7 @@ def main():
             continue
         t0 = time.perf_counter()
         st = path.evaluate(path.frame_time(i))
-        if scene.load(path.dump_path(st), fmt):
+        if scene.load(path.dump_path(st), fmt, [name for name, _ in layer_looks(path.look)]):
             print(f"loaded {scene.path} (t = {scene.time_myr:.3f} Myr, {scene.load_time:.1f} s)", flush=True)
         timings = {}
         exposure = star_exposure(path, path.frame_time(i), renderer.starlight, nx, ny)  # of the mono camera: same for both eyes

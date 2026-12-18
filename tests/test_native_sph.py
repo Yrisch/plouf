@@ -172,12 +172,15 @@ def test_frame_renderer_with_the_native_scene(scene):
     assert "stars" in tm  # stars with extinction through the gas
 
 
-def test_make_scene(monkeypatch):
+def test_make_scene(monkeypatch, sim):
     from plouf import scenes
     from plouf.scenes import shamrock
 
     sc = scenes.make_scene("native")
-    assert isinstance(sc, sph.NativeSPHScene) and sc.kind == "sph"
+    assert sc.name == "native" and sc.path is None and not sc.loaded
+    assert sc.load(sim.dumps[1]) and not sc.load(sim.dumps[1])
+    assert isinstance(sc.main_scene, sph.NativeSPHScene) and sc.kind == "sph" and sc.main == "gas"
+    assert sc.npart == NGAS - 150 and sc.meta()["layers"] == {"gas": {"engine": "native", "kind": "sph"}}
 
     def no_shamrock(cfg="0:0", loglevel=0):
         raise ImportError("No module named 'shamrock'")
@@ -292,3 +295,72 @@ def test_the_native_renderer_checks_for_cancellation_while_rendering():
     with pytest.raises(Cancelled):
         sph.column_render(pos, h, 1.0, CAM, 640, 360, check=check)
     assert len(calls) == 3  # stopped at the third check, mid-frame
+
+
+# ---------------------------------------------------------------------- layers
+
+
+@pytest.fixture
+def dusty(tmp_path):
+    """A dump with gas (type 1) and one dust size (type 7): two balls side by side, a sink."""
+    from phantom import INT, DEFAULT_REAL, write_dump
+
+    rng = np.random.default_rng(3)
+    n = 4000
+    pos = rng.normal(0, 0.3, (n, 3))
+    pos[n // 2 :, 0] += 1.5  # the dust ball, to the right
+    itype = np.where(np.arange(n) < n // 2, 1, 7).astype(np.int8)
+    g = {"x": pos[:, 0], "y": pos[:, 1], "z": pos[:, 2], "h": np.full(n, 0.1, np.float32), "iorig": np.arange(n), "itype": itype}
+    s = {k: np.array([v]) for k, v in dict(x=0.0, y=0.0, z=0.0, m=1.0, h=0.05, vx=0.0, vy=0.0, vz=0.0).items()}
+    f = tmp_path / "dusty"
+    write_dump(str(f), 0.0, g, s, massoftype=[1e-3, 0, 0, 0, 0, 0, 1e-4],
+               header={INT: [("idust", 7), ("ndustlarge", 1)], DEFAULT_REAL: [("grainsize", 1e-3)]})  # fmt: skip
+    return str(f)
+
+
+def test_scenes_of_several_layers(dusty, monkeypatch):
+    """Each layer drawn gets its own scene; an engine that only renders the gas leaves the others to the native one."""
+    from plouf import scenes
+
+    sc = scenes.make_scene("native")
+    assert sc.load(dusty, None, ["dust/0", "nothing"])  # a layer the dump does not have: left out
+    assert set(sc.scenes) == {"gas", "dust/0"} and sc.has("dust/0") and not sc.has("nothing")
+    assert sc.scenes["dust/0"].npart == 2000 and sc.scenes["dust/0"].particle_mass == pytest.approx(1e-4)
+    st = CamState(pos=[0.75, -8, 0], target=[0.75, 0, 0], up=[0, 0, 1], fov=12)  # the balls at x = 18 and 46 px
+    gas, dust = sc.column(st, 64, 32), sc.column(st, 64, 32, layer="dust/0")
+    assert gas[:, :24].sum() > 10 * gas[:, 40:].sum() and dust[:, 40:].sum() > 10 * dust[:, :24].sum()  # side by side
+    assert dust.sum() == pytest.approx(gas.sum() / 10, rel=0.05)  # 10x lighter particles
+
+    class GasOnly(sph.NativeSPHScene):
+        name, main_only = "gasonly", True
+
+    monkeypatch.setitem(scenes.SCENES, ("gasonly", "sph"), ("native.sph", "NativeSPHScene"))
+    monkeypatch.setattr(scenes, "scene_class", lambda engine, kind: GasOnly if engine == "gasonly" else sph.NativeSPHScene)
+    sc = scenes.LayerScenes("gasonly")
+    sc.load(dusty, None, ["dust/0"])
+    assert sc.meta()["layers"] == {"gas": {"engine": "gasonly", "kind": "sph"}, "dust/0": {"engine": "native", "kind": "sph"}}
+
+
+def test_frames_blend_the_layers(dusty):
+    from plouf import scenes
+    from plouf.path.campath import new_look
+    from plouf.render.frame import FrameRenderer
+
+    sc = scenes.make_scene("native")
+    fr = FrameRenderer(sc)
+    st = CamState(pos=[0.75, -8, 0], target=[0.75, 0, 0], up=[0, 0, 1], fov=12, clim=(-1, 2))
+    look = new_look()
+    look.update(time_label=False, show_cores=False)
+    sc.load(dusty, None, [])
+    gas_only = fr.render(st, 64, 32, look)
+    look["layers"]["dust/0"] = {"cmap": "viridis"}
+    sc.load(dusty, None, ["dust/0"])
+    both = fr.render(st, 64, 32, look)
+    np.testing.assert_array_equal(both[:, :12], gas_only[:, :12])  # no dust there: the gas as it was
+    assert (both[:, 40:] != gas_only[:, 40:]).sum() > 100  # the dust over the gas
+    look["layers"]["dust/0"]["opacity"] = 0.0
+    np.testing.assert_array_equal(fr.render(st, 64, 32, look), gas_only)
+    look["layers"]["gas"]["show"] = False  # the dust alone, opaque
+    look["layers"]["dust/0"]["opacity"] = 1.0
+    alone = fr.render(st, 64, 32, look)
+    assert alone[:, :12].max() < gas_only[:, :12].max()  # no gas there any more

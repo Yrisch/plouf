@@ -32,7 +32,6 @@ class PhantomReader(DumpReader):
     """
 
     name = "phantom"
-    kind = "sph"
 
     @classmethod
     def sniff(cls, path):

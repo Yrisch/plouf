@@ -11,15 +11,19 @@ later) and on the engine that integrates the columns:
     shamrock/<kind>.py   through shamrock (MPI + SYCL), one module per shamrock solver
     native/<kind>.py     plouf's own renderers (numba kernels, kernels/)
 
-The paradigm of a dump comes from its reader (data/readers/, DumpReader.kind); the
-registry SCENES maps (engine, kind) to the scene class. Everything after the scene
-(render/: frames, stars, compositing, the render process) only sees this interface:
+A scene renders one layer of a dump (data/model.py); the paradigm is the layer's kind,
+and the registry SCENES maps (engine, kind) to the scene class. LayerScenes holds the
+scenes of the layers drawn, the gas layer's being the main one (time, units, sinks, star
+extinction). Everything after the scenes (render/: frames, stars, compositing, the
+render process) only sees this interface:
 
     name                  the engine ("shamrock" or "native")
     kind                  the paradigm ("sph")
+    main_only             True if it can only render the main (gas) layer (shamrock's loader)
     loaded                a dump is loaded
-    load(path, fmt)       load a dump (False if it already is); sets path, time, time_myr,
-                          pc_per_unit, msun_per_unit, npart, sinks (alive_sinks)
+    load(path, fmt, layer)  load a layer of a dump (layer None: the gas; False if it already
+                          is); sets path, time, time_myr, pc_per_unit, msun_per_unit, npart,
+                          sinks (alive_sinks)
     gas_sample(n)         (pos float32 (n, 3) [code units], weight [Msun/pc^2 per particle
                           per code area]): a random sample for the editor's first proxy
     meta()                dict of the above, for the GUI
@@ -54,31 +58,118 @@ def scene_class(engine, kind):
     return getattr(importlib.import_module(f".{mod}", __name__), cls)
 
 
-def make_scene(engine="auto", sycl_cfg="0:0", fmt=None):
+def resolve_engine(engine="auto", sycl_cfg="0:0"):
     """
-    The scene for dumps of format fmt (default phantom) with an engine: "shamrock",
-    "native", or "auto": shamrock when it imports and has a solver for the paradigm,
-    native otherwise.
+    "shamrock" or "native" for an engine option: "auto" is shamrock when it imports,
+    native otherwise; "shamrock" raises ImportError when it does not.
     """
     if engine not in ENGINES:
         raise ValueError(f"unknown engine {engine!r} (known: {', '.join(ENGINES)})")
-    kind = get_reader(fmt).kind
     if engine in ("auto", "shamrock"):
-        if ("shamrock", kind) in SCENES:
-            from . import shamrock
+        from . import shamrock
 
-            try:
-                shamrock.init_shamrock(sycl_cfg)
-            except ImportError:
-                if engine == "shamrock":
-                    raise
-            else:
-                return scene_class("shamrock", kind)(fmt)
-        elif engine == "shamrock":
-            raise ValueError(f"shamrock cannot render {kind} data in plouf yet")
-    if ("native", kind) not in SCENES:
-        raise ValueError(f"no native renderer for {kind} data")
-    return scene_class("native", kind)(fmt)
+        try:
+            shamrock.init_shamrock(sycl_cfg)
+            return "shamrock"
+        except ImportError:
+            if engine == "shamrock":
+                raise
+    return "native"
+
+
+def make_scene(engine="auto", sycl_cfg="0:0", fmt=None):
+    """The scenes of the layers of the dumps (LayerScenes), with an engine (resolve_engine)."""
+    return LayerScenes(resolve_engine(engine, sycl_cfg), fmt)
+
+
+class LayerScenes:
+    """
+    The scenes of the layers of one dump, created when a layer is first drawn, each with
+    the engine for its kind: the chosen one if it has a scene for the kind (and, for an
+    engine that only renders the gas, if the layer is the gas), else the native one.
+    Gives the main (gas) layer's scene interface (time, units, sinks, column, ...) and
+    column(..., layer=name) for the others.
+    """
+
+    def __init__(self, engine="native", fmt=None):
+        self.name = engine  # the engine asked for (the main scene's when it can)
+        self.fmt = fmt
+        self.scenes = {}  # layer name -> scene
+        self.main = None  # name of the main (gas) layer of the loaded dump
+        self.structure = (None, None, None)  # (path, data.model.Dump, its gas layer name) of the last dump opened
+
+    def _open(self, path, fmt):
+        if self.structure[0] != path:
+            reader = get_reader(fmt or self.fmt, path)
+            dump = reader.open(path)
+            gas = reader.gas_layer(dump)
+            if gas is None:
+                raise ValueError(f"{path}: no gas layer to render (layers: {', '.join(dump.layers)})")
+            self.structure = (path, dump, gas.name)
+        return self.structure[1], self.structure[2]
+
+    def _scene(self, name, kind, main):
+        sc = self.scenes.get(name)
+        if sc is not None and sc.kind == kind:
+            return sc
+        engine = self.name
+        if (engine, kind) not in SCENES or (scene_class(engine, kind).main_only and not main):
+            engine = "native"
+        if (engine, kind) not in SCENES:
+            raise ValueError(f"no renderer for layer {name!r} ({kind} data)")
+        sc = self.scenes[name] = scene_class(engine, kind)(self.fmt)
+        return sc
+
+    def load(self, path, fmt=None, layers=()):
+        """
+        Load the main (gas) layer of a dump, and these other layers (names; those the dump
+        does not have are left out). True if the main layer was loaded now.
+        """
+        dump, main = self._open(path, fmt)
+        self.main = main
+        changed = self._scene(main, dump[main].kind, True).load(path, fmt or self.fmt, main)
+        for name in layers:
+            if name != main and name in dump:
+                self._scene(name, dump[name].kind, False).load(path, fmt or self.fmt, name)
+        return changed
+
+    @property
+    def main_scene(self):
+        return self.scenes.get(self.main)
+
+    def has(self, layer):
+        """The layer is loaded for the current dump (can be drawn)."""
+        sc = self.scenes.get(layer)
+        return sc is not None and sc.loaded and sc.path == self.path
+
+    @property
+    def loaded(self):
+        sc = self.main_scene
+        return sc is not None and sc.loaded
+
+    @property
+    def kind(self):
+        sc = self.main_scene
+        return sc.kind if sc is not None else None
+
+    def column(self, state, nx, ny, check=None, layer=None):
+        sc = self.main_scene if layer in (None, self.main) else self.scenes[layer]
+        return sc.column(state, nx, ny, check)
+
+    def meta(self):
+        m = self.main_scene.meta()
+        m["layers"] = {k: {"engine": sc.name, "kind": sc.kind} for k, sc in self.scenes.items() if sc.path == self.path}
+        return m
+
+    def __getattr__(self, key):  # the main scene's attributes: path, time, sinks, column_to_points, ...
+        if key.startswith("__") or key in ("scenes", "main", "structure", "name", "fmt"):
+            raise AttributeError(key)
+        sc = self.__dict__.get("scenes", {}).get(self.__dict__.get("main"))
+        if sc is None:
+            if key == "path":
+                return None
+            raise AttributeError(f"{key} (no dump loaded)")
+        return getattr(sc, key)
 
 
 def alive_sinks(s, msun_per_unit):

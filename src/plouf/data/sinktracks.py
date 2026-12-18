@@ -123,7 +123,7 @@ class SinkTracks:
         """fmt: the dumps' format, None: detected from the first one."""
         fmt = resolve_format(fmt, dumps)
         cp = cache_path(dumps, fmt)
-        reader = get_reader(fmt)
+        reader = get_reader(fmt) if dumps else None
         if use_cache and os.path.exists(cp):
             try:
                 return cls.load(cp)

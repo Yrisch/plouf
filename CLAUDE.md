@@ -48,9 +48,9 @@ src/plouf/
 |---|---|---|
 | `constants.py` | units (cgs), `SINK_MODES`, `STAR_MAX_RACC_PC` (default star / core threshold of the cluster mode) | — |
 | `path/camera.py` | `CamState`, camera maths (`basis`, orbit/turntable/look/level, `_keep_hint`), `project`, `unproject_delta`, `frustum_corners`, `stereo_eyes` | numpy |
-| `path/campath.py` | `SerialHermite`, `Smoothstep`, `Keyframe`, `CameraPath` (keys → state at t, following, `retime_segment`), `make_orbit`, `DEFAULT_LOOK` | path |
+| `path/campath.py` | `SerialHermite`, `Smoothstep`, `Keyframe`, `CameraPath` (keys → state at t, following, `retime_segment`), `make_orbit`, `DEFAULT_LOOK` (`"layers"`: per layer `show` / `cmap` / `clim` / `opacity`), `normalize_look` (old `show_gas` / `cmap` → the gas layer), `layer_look`, `layer_looks` | path |
 | `data/model.py` | what a dump holds, whatever the code: `Dump` (units, time, layers), `Layer` (name, `kind`: `sph` / `points` / `unknown`, `n`, `fields`, `meta`, lazy `read(*fields)`, standard quantities `get("pos", "size", "alive", "id", "mass", "vel")`), `Field` (dtype, unit dimensions) | — |
-| `data/readers/` | dump readers, one module per simulation code: `base.py` (`DumpReader`: `name`, `kind`, `sniff`, `open` → `Dump`; `read_sinks`, `read_gas` generic, from the standard quantities), `fortran.py` (`FortranFile`), `phantom.py` (`PhantomReader`: layers from the blocks and particle types); `__init__.py`: `READERS`, `detect`, `resolve_format`, `get_reader` | numpy, data |
+| `data/readers/` | dump readers, one module per simulation code: `base.py` (`DumpReader`: `name`, `sniff`, `open` → `Dump`; `read_sinks`, `read_gas` generic, from the standard quantities), `fortran.py` (`FortranFile`), `phantom.py` (`PhantomReader`: layers from the blocks and particle types); `__init__.py`: `READERS`, `detect`, `resolve_format`, `get_reader` | numpy, data |
 | `data/sinktracks.py` | `SinkTracks`: every sink in every dump, Hermite positions, `raw_at` / `sinks_at(dump, look)`, `split_sinks` (sink modes), npz cache in `~/.cache/plouf/` | data, constants |
 | `data/previews/` | what the instant views draw of a dump, per layer kind (optional): `PREVIEWS` (kind → module), `make_preview(fmt, path, n)` (`None`: the kind has none); `sph.py`: `particle_rank`, `preview` (fixed-rank sample with grown smoothing lengths, type `points`) | data, constants |
 | `data/proxycache.py` | `ProxyCache(fmt, ...)`: previews in an LRU, prefetch by reader threads, in worker processes for the editor; `missing` (path → error, or `None` for a kind without preview); does not look inside a preview | data |
@@ -58,10 +58,10 @@ src/plouf/
 | `kernels/splat.py` | the proxy splat's per point pass (`class_grids`: project, size class, bilinear deposit; serial, nogil) | numpy, numba |
 | `kernels/image.py` | `upsample_add` (cubic, as scipy zoom), `gas_index`, `gather`, `shade` | numpy, scipy, numba |
 | `kernels/stars.py` | `moffat`, `psf`, `psf_table`, `stamp_stars`, `stretch` | numpy, numba |
-| `scenes/__init__.py` | the scene interface (docstring), `ENGINES`, `SCENES` registry (engine, kind) → class, `make_scene`, `Cancelled`, `alive_sinks` | data |
+| `scenes/__init__.py` | the scene interface (docstring), `ENGINES`, `SCENES` registry (engine, kind) → class, `resolve_engine`, `make_scene` → `LayerScenes` (a scene per layer drawn, by its kind; the gas one is the main scene: time, units, sinks, extinction; `main_only` engines leave other layers to native), `Cancelled`, `alive_sinks` | data |
 | `scenes/shamrock/` | `init_shamrock` (the only `import shamrock`, lazy); `sph.py`: `ShamrockSPHScene` (Phantom dump in a shamrock SPH model) | shamrock, path, scenes |
 | `scenes/native/sph.py` | `column_render`, `column_to_points`, `NativeSPHScene` | kernels, path, data, scenes |
-| `render/compose.py` | colormaps, `gas_index`, sink discs (`disc_cover`, `sink_discs`), label, `compose` (exact), `save_png` | kernels, path |
+| `render/compose.py` | colormaps, `gas_index`, sink discs (`disc_cover`, `sink_discs`), label, `compose` (exact; one layer: the uint8 / `shade` paths, several: `blend_layers` in float64), `save_png` | kernels, path |
 | `render/proxy.py` | instant views only: `splat_column`, `splat_sph`, float-bits colour tables (`gas_index_fast`, `lut32`), `proxy_frame` | kernels, path, compose |
 | `render/stars.py` | `StarLight` (photometry, PSF look constants, stretch, dots, auto exposure), `star_exposure` | kernels, path |
 | `render/frame.py` | `FrameRenderer`: scene column + sinks + stars + `compose` | render, data |
@@ -201,6 +201,13 @@ Imports inside the package are relative. Dependency rules:
    turn), never two threads on one pixel, no atomics: results do not depend on the thread
    count (`test_native_renderer_does_not_depend_on_the_threads`). No `fastmath`. Kernels
    that run in the GUI process (the proxy splat) are serial and `nogil`.
+17. **Layers are chosen by the look** (`look["layers"]`, bottom first), never by the
+   reader or the scene. A look with one layer composes exactly as before the layers (the
+   same uint8 / `shade` paths, `test_layers_compose`); several are blended in float64
+   (`blend_layers`: the first opaque, the next ones with alpha = opacity × colormap
+   position). The main (gas) layer is always loaded, shown or not: it gives the time, the
+   units, the sinks and the star extinction. Old looks (`show_gas`, `cmap`) are read as
+   the gas layer's options (`normalize_look`), and saved in the new form.
 
 ## Extending
 
@@ -211,7 +218,7 @@ Imports inside the package are relative. Dependency rules:
   an independent reference (the formula in numpy, a brute-force loop, a conservation
   law). Vectorised numpy that is already fast enough stays numpy where it is.
 * **New dump format** (same paradigm): a module in `data/readers/` with a `DumpReader`
-  subclass: `name`, `kind`, `sniff(path)` (recognise its files from their first bytes,
+  subclass: `name`, `sniff(path)` (recognise its files from their first bytes,
   cheaply, never raising: the format is detected from the dumps, `--format` / the path's
   `"format"` only override it), `open(path)` (the `Dump`: one layer per kind of matter the
   file holds, named `gas`, `dust/<k>`, `sinks`, ... where the code says what they are,
@@ -222,7 +229,7 @@ Imports inside the package are relative. Dependency rules:
   `tests/phantom.py`. If shamrock should render it, teach the shamrock scene of that kind
   to load it.
 * **Adding a data paradigm** (AMR cells, moving mesh cells, ...): a reader with the new
-  `kind`; a native scene `scenes/native/<kind>.py` (the interface in `scenes/__init__.py`)
+  `kind` on its layers; a native scene `scenes/native/<kind>.py` (the interface in `scenes/__init__.py`)
   with its kernels in `kernels/<kind>.py`; register it in `scenes.SCENES`; a brute-force
   column test like `test_native_sph.py`. Optionally a preview for the instant views,
   `data/previews/<kind>.py` registered in `PREVIEWS`: points with a size (type `points`,
@@ -233,8 +240,9 @@ Imports inside the package are relative. Dependency rules:
 * **New shamrock solver**: `scenes/shamrock/<kind>.py` (load the dump into the solver,
   `column` / `column_to_points` through its ray integrals), registered as
   `("shamrock", kind)` in `scenes.SCENES`.
-* **New look option**: add the key with its default to `DEFAULT_LOOK` (old path files
-  get it through `CameraPath.__post_init__`), a control in `gui/inspectors.py`
+* **New look option**: add the key with its default to `DEFAULT_LOOK`, or to
+  `DEFAULT_LAYER_LOOK` for an option of each layer (old path files get it through
+  `normalize_look`, in `CameraPath.__post_init__`), a control in `gui/inspectors.py`
   `MovieInspector`, and use it in `render/compose.py` / `render/stars.py` /
   `FrameRenderer.render`. If it affects the instant preview, mirror it in
   `gui/viewfinder.py`; if the view mode should offer it, add it to `ViewPanel`.

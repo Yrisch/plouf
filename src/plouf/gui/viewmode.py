@@ -27,7 +27,7 @@ from PyQt6.QtGui import QColor
 
 from ..constants import MYR_S
 from ..path.camera import CamState, normalize
-from ..path.campath import DEFAULT_LOOK
+from ..path.campath import layer_look, new_look
 from ..render.compose import save_png
 from ..render.proxy import splat_column
 from .inspectors import CMAPS, SinkLook, dspin, has_stars
@@ -140,7 +140,7 @@ class ViewMode(QtWidgets.QWidget):
         super().__init__()
         self.ed = ed
         self.live = CamState(pos=[0, -40, 15], target=[0, 0, 0], up=[0, 0, 1])
-        self.look = dict(DEFAULT_LOOK)
+        self.look = new_look()
         self.sample = None
         self.sample_size = None
         self.weight = None
@@ -751,11 +751,12 @@ class ViewPanel(QtWidgets.QWidget):
         self.clo.setValue(st.clim[0])
         self.chi.setValue(st.clim[1])
         self.expo.setValue(st.exposure)
-        if vm.look["cmap"] not in CMAPS:
-            self.cmap.addItem(vm.look["cmap"])
-        self.cmap.setCurrentText(vm.look["cmap"])
+        gas = layer_look(vm.look, "gas")
+        if gas["cmap"] not in CMAPS:
+            self.cmap.addItem(gas["cmap"])
+        self.cmap.setCurrentText(gas["cmap"])
         for k, c in self.checks.items():
-            c.setChecked(bool(vm.look[k]))
+            c.setChecked(bool(gas["show"] if k == "show_gas" else vm.look[k]))
         self.sink_look.set_look(vm.look)
         self.sink_look.radius.setSpecialValueText(vm.ed.disc_radius_hint(vm.look))
         self.expo_form.setRowVisible(self.expo, has_stars(vm.look))
@@ -789,9 +790,13 @@ class ViewPanel(QtWidgets.QWidget):
         vm = self.vm
         vm.live.clim = (self.clo.value(), self.chi.value())
         vm.live.exposure = self.expo.value()
-        vm.look["cmap"] = self.cmap.currentText()
+        gas = layer_look(vm.look, "gas")
+        gas["cmap"] = self.cmap.currentText()
         for k, c in self.checks.items():
-            vm.look[k] = c.isChecked()
+            if k == "show_gas":
+                gas["show"] = c.isChecked()
+            else:
+                vm.look[k] = c.isChecked()
         self.sink_look.write(vm.look)
         self.sink_look.set_look(vm.look)  # the controls of the (new) sink mode
         self.sink_look.radius.setSpecialValueText(vm.ed.disc_radius_hint(vm.look))
