@@ -34,7 +34,7 @@ Without `--path` the window opens in the view mode, with it in the movie editor.
 src/plouf/
   constants.py, path/      camera, camera paths: no data paradigm
   data/                    model.py (dump → layers → fields), readers/ (one module per simulation code,
-                           format detection), sink tracks, proxy cache
+                           format detection), previews/ (per layer kind), sink tracks, proxy cache
   kernels/                 the heavy loops, numba, one implementation each, by domain
   scenes/                  a dump loaded and rendered as columns: interface + registry
     shamrock/<kind>.py     through shamrock, one module per shamrock solver
@@ -52,7 +52,8 @@ src/plouf/
 | `data/model.py` | what a dump holds, whatever the code: `Dump` (units, time, layers), `Layer` (name, `kind`: `sph` / `points` / `unknown`, `n`, `fields`, `meta`, lazy `read(*fields)`, standard quantities `get("pos", "size", "alive", "id", "mass", "vel")`), `Field` (dtype, unit dimensions) | — |
 | `data/readers/` | dump readers, one module per simulation code: `base.py` (`DumpReader`: `name`, `kind`, `sniff`, `open` → `Dump`; `read_sinks`, `read_gas` generic, from the standard quantities), `fortran.py` (`FortranFile`), `phantom.py` (`PhantomReader`: layers from the blocks and particle types); `__init__.py`: `READERS`, `detect`, `resolve_format`, `get_reader` | numpy, data |
 | `data/sinktracks.py` | `SinkTracks`: every sink in every dump, Hermite positions, `raw_at` / `sinks_at(dump, look)`, `split_sinks` (sink modes), npz cache in `~/.cache/plouf/` | data, constants |
-| `data/proxycache.py` | `proxy_sample` (fixed-rank gas sample with grown smoothing lengths), `ProxyCache` (LRU, prefetch by reader threads, in worker processes for the editor) | data, constants |
+| `data/previews/` | what the instant views draw of a dump, per layer kind (optional): `PREVIEWS` (kind → module), `make_preview(fmt, path, n)` (`None`: the kind has none); `sph.py`: `particle_rank`, `preview` (fixed-rank sample with grown smoothing lengths, type `points`) | data, constants |
+| `data/proxycache.py` | `ProxyCache(fmt, ...)`: previews in an LRU, prefetch by reader threads, in worker processes for the editor; `missing` (path → error, or `None` for a kind without preview); does not look inside a preview | data |
 | `kernels/sph.py` | M4 column kernel (`kernel_column`, `F_Q2` table, `stamp_q2`), `deposit_stamps` (any widths, bands of rows in parallel), `deposit_whole` | numpy, numba |
 | `kernels/splat.py` | the proxy splat's per point pass (`class_grids`: project, size class, bilinear deposit; serial, nogil) | numpy, numba |
 | `kernels/image.py` | `upsample_add` (cubic, as scipy zoom), `gas_index`, `gather`, `shade` | numpy, scipy, numba |
@@ -74,8 +75,8 @@ Imports inside the package are relative. Dependency rules:
 * `kernels/` imports only numpy, scipy and numba: no camera, look or scene (callers turn
   them into numbers), so kernels serve any paradigm;
 * `path/`, `render/` and the GUI know no paradigm: they see columns, samples and sinks;
-  what is specific to SPH lives in `data/readers/`, `data/proxycache.py`,
-  `kernels/sph.py` and `scenes/*/sph.py`;
+  what is specific to SPH lives in `data/readers/` (behind the layers' standard
+  quantities), `data/previews/sph.py`, `kernels/sph.py` and `scenes/*/sph.py`;
 * the real-render path (`render/frame.py`, `render/server.py`, `render_movie.py`,
   `scenes/`) never imports `render/proxy.py` (tested).
 
@@ -147,10 +148,11 @@ Imports inside the package are relative. Dependency rules:
    `read_sinks` and `SinkTracks` (dead sinks keep their row with mass ≤ 0). Positions between dumps come from
    `SinkTracks` (Hermite with velocities) both in the editor and in renders, so a
    followed sink is exactly where the camera expects it.
-6. **Real renders never use the proxy cache.** The proxy samples only feed the instant
+6. **Real renders never use the proxy cache.** The previews only feed the instant
    views; a real render loads its dump through its scene (shamrock's own loader, or the
    native scene's full read with the fast reader).
-7. **Proxy sample stability**: the living particles with the lowest `particle_rank(iorig)`;
+7. **SPH preview stability** (`previews/sph.py`): the living particles with the lowest
+   `particle_rank(id)` (the layer's permanent ids, `iorig` in Phantom);
    accreted particles are replaced by the next ranked ones so the sample keeps *n*
    particles and does not flicker. Weight = living gas mass / n (in M☉/pc² splat units).
 8. **Resolution independence of stars**: PSF sizes are defined on a 1920 px frame and
@@ -222,8 +224,11 @@ Imports inside the package are relative. Dependency rules:
 * **Adding a data paradigm** (AMR cells, moving mesh cells, ...): a reader with the new
   `kind`; a native scene `scenes/native/<kind>.py` (the interface in `scenes/__init__.py`)
   with its kernels in `kernels/<kind>.py`; register it in `scenes.SCENES`; a brute-force
-  column test like `test_native_sph.py`. The instant views need a sample of points with a
-  size (`data/proxycache.py` today makes it from SPH particles). Nothing in `path/`,
+  column test like `test_native_sph.py`. Optionally a preview for the instant views,
+  `data/previews/<kind>.py` registered in `PREVIEWS`: points with a size (type `points`,
+  splatted like the SPH sample: moving mesh cells could), or a type of its own the
+  viewfinder must learn to draw (AMR coarse levels); without one the viewfinder shows the
+  real render when done, meanwhile the scene's `gas_sample` if it has one. Nothing in `path/`,
   `render/` or `gui/` should need to know the paradigm.
 * **New shamrock solver**: `scenes/shamrock/<kind>.py` (load the dump into the solver,
   `column` / `column_to_points` through its ray integrals), registered as

@@ -182,3 +182,17 @@ def test_generic_read_sinks_by_id():
     np.testing.assert_array_equal(r["mass"], [2, 0, 0, 0, 1])  # id 2 is dead
     np.testing.assert_array_equal(r["racc"], [0.2, 0, 0.3, 0, 0.1])
     np.testing.assert_array_equal(r["vel"], np.zeros((5, 3)))
+
+
+def test_sniff_reads_the_real_first_record(tmp_path):
+    """The first record as Phantom writes it (bytes of a real dump): 60769, real*8, 60878, version, 690706."""
+    import struct
+
+    from plouf.data.readers.phantom import PhantomReader
+
+    real = tmp_path / "real"
+    real.write_bytes(struct.pack("<i", 24) + struct.pack("<idiii", 60769, 0.0, 60878, 1, 690706) + struct.pack("<i", 24))
+    assert PhantomReader.sniff(str(real))
+    swapped = tmp_path / "swapped"  # 690706 right after the real: not Phantom's order
+    swapped.write_bytes(struct.pack("<i", 24) + struct.pack("<idiii", 60769, 0.0, 690706, 1, 60878) + struct.pack("<i", 24))
+    assert not PhantomReader.sniff(str(swapped))

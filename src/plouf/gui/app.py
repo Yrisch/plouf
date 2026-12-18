@@ -103,7 +103,7 @@ class Editor(QtWidgets.QMainWindow):
         self.live = CamState(pos=[0, -40, 15], target=[0, 0, 0], up=[0, 0, 1])
         self.live_dirty = False
         self.sample = None
-        self.sample_h = None  # smoothing lengths of the sample (grown for the sampling), None if unknown
+        self.sample_size = None  # sizes of the preview points (SPH: smoothing lengths grown for the sampling), None if unknown
         self.weight = None
         self.sinks = None
         self.meta = None
@@ -502,22 +502,22 @@ class Editor(QtWidgets.QMainWindow):
         return self._format[1]
 
     def ensure_proxy(self):
-        """Proxy cache with the fast reader of the dumps' format."""
+        """Proxy cache of the previews of the dumps (data/previews/), read with the fast reader of their format."""
         fmt = self.dump_format()
-        if self.proxy is not None and self.proxy.reader.name == fmt:
+        if self.proxy is not None and self.proxy.fmt == fmt:
             return
         if self.proxy is not None:
             self.proxy.close()
         try:
             if fmt is None:  # dumps of no known format (dump_format said so)
                 raise ValueError("unknown dump format")
-            reader = get_reader(fmt)
+            get_reader(fmt)
         except ValueError as e:
             self.proxy = None
             self.statusBar().showMessage(f"{e}: proxy views from shamrock only", 10000)
             return
         budget = getattr(self.args, "proxy_cache", 1024)
-        self.proxy = ProxyCache(reader, self.args.sample, budget, on_ready=self._proxy_bridge.ready.emit, processes=True)
+        self.proxy = ProxyCache(fmt, self.args.sample, budget, on_ready=self._proxy_bridge.ready.emit, processes=True)
         self.proxy_path = None
         self._prefetch_key = None
 
@@ -530,8 +530,8 @@ class Editor(QtWidgets.QMainWindow):
         cur = self.path.dump_path(self.live)
         if cur != self.proxy_path:
             e = self.proxy.get(cur)
-            if e is not None:
-                self._use_sample(e["pos"], e["weight"], cur, e["h"])
+            if e is not None and e["type"] == "points":
+                self._use_sample(e["pos"], e["weight"], cur, e["size"])
         self._prefetch()
 
     def _prefetch(self):
@@ -550,9 +550,9 @@ class Editor(QtWidgets.QMainWindow):
             order += fd[np.argsort(urgency, kind="stable")].tolist()
         self.proxy.want([self.path.dumps[i] for i in order])
 
-    def _use_sample(self, pos, weight, path, h=None):
+    def _use_sample(self, pos, weight, path, size=None):
         first = self.sample is None
-        self.sample, self.weight, self.proxy_path, self.sample_h = pos, weight, path, h
+        self.sample, self.weight, self.proxy_path, self.sample_size = pos, weight, path, size
         self.sample_id += 1
         if first:
             self.world.frame_all()
@@ -572,8 +572,8 @@ class Editor(QtWidgets.QMainWindow):
             self.viewmode.on_proxy_ready(path, err)
         elif path == self.path.dump_path(self.live) and path != self.proxy_path:
             e = self.proxy.get(path)
-            if e is not None:
-                self._use_sample(e["pos"], e["weight"], path, e["h"])
+            if e is not None and e["type"] == "points":
+                self._use_sample(e["pos"], e["weight"], path, e["size"])
                 self.world.update()
                 self.viewfinder.update()
         self.timeline.update()
@@ -849,7 +849,7 @@ class Editor(QtWidgets.QMainWindow):
         if self.mode == "view":
             self.viewmode.on_loaded(msg)
         cur = self.path.dump_path(self.live)
-        if self.mode == "movie" and (self.proxy is None or (self.proxy_path != cur and cur in self.proxy.errors)):
+        if self.mode == "movie" and (self.proxy is None or (self.proxy_path != cur and cur in self.proxy.missing)):
             self._use_sample(msg["sample"], msg["weight"], msg["meta"]["path"])  # no fast reader for it
         m = self.meta
         self.statusBar().showMessage(

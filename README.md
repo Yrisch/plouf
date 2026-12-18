@@ -144,7 +144,10 @@ then the dumps the movie visits, nearest in movie time first (ahead of the playh
 first). A green strip under the timeline dump track marks the frames whose gas is in
 memory. Scrubbing and playing (~15 fps) show the gas of every frame at once; the
 renderer only loads a dump for the real preview when you stop, and for the renders. The
-view mode uses the same cache (current dump first, then the next ones).
+view mode uses the same cache (current dump first, then the next ones). The sample is the
+preview of SPH data; for a kind of data without a preview of its own the viewfinder
+shows the real render once it is done, and meanwhile the render process's own sample of
+the loaded dump if its renderer gives one.
 
 The sample is the 400k living particles with the lowest fixed random rank of their id
 (`iorig` in Phantom): the same particles from one dump to the next, an accreted one is
@@ -371,7 +374,8 @@ examples/orbit.json     a 360° orbit path (open it with your dumps: ./plouf dum
 src/plouf/
   constants.py          units, star / core threshold
   path/                 camera.py (camera maths, projection), campath.py (keys, interpolation, following, files)
-  data/                 readers.py (fast dump readers), sinktracks.py (sink trajectories), proxycache.py (proxy samples)
+  data/                 model.py (dumps as layers), readers/ (one module per simulation code), previews/ (what the
+                        instant views draw, per layer kind), sinktracks.py (sink trajectories), proxycache.py
   kernels/              numba kernels: sph.py (SPH stamps), splat.py (proxy), image.py (colours), stars.py (PSF)
   scenes/               a dump rendered as columns: shamrock/ (through shamrock), native/ (plouf's own renderers)
   render/               compose.py (gas, cores, labels), stars.py (star layer), proxy.py (instant views),

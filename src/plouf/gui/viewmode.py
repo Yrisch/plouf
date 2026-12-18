@@ -142,7 +142,7 @@ class ViewMode(QtWidgets.QWidget):
         self.live = CamState(pos=[0, -40, 15], target=[0, 0, 0], up=[0, 0, 1])
         self.look = dict(DEFAULT_LOOK)
         self.sample = None
-        self.sample_h = None
+        self.sample_size = None
         self.weight = None
         self.sample_id = 0
         self.proxy_path = None
@@ -396,7 +396,7 @@ class ViewMode(QtWidgets.QWidget):
             return
         proxy = self.ed.proxy
         nxt = self.dumps[self.dump_index() + 1]
-        if proxy is not None and not proxy.has(nxt) and nxt not in proxy.errors:
+        if proxy is not None and not proxy.has(nxt) and nxt not in proxy.missing:
             return  # wait for its gas: the play never runs ahead of the reading
         self.step_dump(1)
 
@@ -410,15 +410,15 @@ class ViewMode(QtWidgets.QWidget):
         cur = self.dump_path()
         if cur != self.proxy_path:
             e = proxy.get(cur)
-            if e is not None:
-                self._use_sample(e["pos"], e["weight"], cur, e["h"])
+            if e is not None and e["type"] == "points":
+                self._use_sample(e["pos"], e["weight"], cur, e["size"])
         i, n = self.dump_index(), self.n_dumps
         ahead = 30 if self.playing else 4
         order = [i] + [j for d in range(1, ahead + 1) for j in ((i + d,) if d > 2 else (i + d, i - d)) if 0 <= j < n]
         proxy.want([self.dumps[j] for j in order])
 
-    def _use_sample(self, pos, weight, path, h=None):
-        self.sample, self.weight, self.proxy_path, self.sample_h = pos, weight, path, h
+    def _use_sample(self, pos, weight, path, size=None):
+        self.sample, self.weight, self.proxy_path, self.sample_size = pos, weight, path, size
         self.sample_id += 1
         if not self._framed:
             self._framed = True
@@ -429,14 +429,14 @@ class ViewMode(QtWidgets.QWidget):
             return  # reported by the editor
         if path == self.dump_path() and path != self.proxy_path:
             e = self.ed.proxy.get(path)
-            if e is not None:
-                self._use_sample(e["pos"], e["weight"], path, e["h"])
+            if e is not None and e["type"] == "points":
+                self._use_sample(e["pos"], e["weight"], path, e["size"])
                 self.canvas.update()
 
     def on_loaded(self, msg):
         """A dump loaded by the render process: its sample when the fast reader cannot read it."""
         proxy = self.ed.proxy
-        if msg["meta"]["path"] == self.dump_path() and (proxy is None or msg["meta"]["path"] in proxy.errors):
+        if msg["meta"]["path"] == self.dump_path() and (proxy is None or msg["meta"]["path"] in proxy.missing):
             self._use_sample(msg["sample"], msg["weight"], msg["meta"]["path"])
         self.canvas.update()
         self.panel.refresh()

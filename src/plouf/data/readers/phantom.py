@@ -20,7 +20,7 @@ from .fortran import FortranFile
 
 # numpy types of the 8 Phantom data kinds: fortran int, int8, int16, int32, int64, default real, real4, real8
 _PHANTOM_KINDS = ("<i4", "<i1", "<i2", "<i4", "<i8", "<f8", "<f4", "<f8")
-_MAGIC = (60769, 690706)  # the integers around the default real in the first record
+_MAGIC = (60769, 60878, 690706)  # first record: 60769, a default real, 60878, the file version, 690706
 
 
 class PhantomReader(DumpReader):
@@ -36,7 +36,7 @@ class PhantomReader(DumpReader):
 
     @classmethod
     def sniff(cls, path):
-        """The first record: magic int, a default real (4 or 8 bytes: small or full dump), then the magic ints of Phantom."""
+        """The first record: 60769, a default real (4 or 8 bytes: small or full dump), 60878, a version, 690706."""
         try:
             with open(path, "rb") as fh:
                 head = fh.read(4 + 24)
@@ -48,7 +48,10 @@ class PhantomReader(DumpReader):
         if n not in (20, 24) or struct.unpack("<i", head[4:8])[0] != _MAGIC[0]:
             return False
         rest = head[8 + (n - 16) : 4 + n]  # after the real
-        return len(rest) == 12 and struct.unpack("<i", rest[:4])[0] == _MAGIC[1]
+        if len(rest) != 12:
+            return False
+        after, _, last = struct.unpack("<3i", rest)
+        return (after, last) == _MAGIC[1:]
 
     def _open(self, fh):
         """Parse up to the block table. Returns (fortran file, header, [(n, nums)], kinds)."""

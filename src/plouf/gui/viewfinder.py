@@ -133,7 +133,7 @@ class Viewfinder(QtWidgets.QWidget):
         st = ed.live.copy()
         look = copy.deepcopy(self.look())
         sinks = ed.display_sinks()  # a new dict per dump / look (cached, never modified)
-        sample, h, weight = ed.sample, getattr(ed, "sample_h", None), ed.weight  # replaced, never modified in place
+        sample, size, weight = ed.sample, getattr(ed, "sample_size", None), ed.weight  # replaced, never modified in place
         stars = None
         if look.get("show_stars", True) and sinks is not None and len(sinks["star_pos"]):
             # drawn on the proxy with the gas, from the same snapshot: they cannot lag behind it
@@ -142,9 +142,9 @@ class Viewfinder(QtWidgets.QWidget):
         def job(stale):
             t0 = time.perf_counter()
             k = 2 if fast else 1
-            if h is not None:  # half of the sample: twice the mass, kernels 2^(1/3) wider
-                sig = splat_sph(sample[::k], h[::k] * k ** (1 / 3), weight * k, st, nx, ny, dtype=np.float32)
-            else:  # a sample without smoothing lengths (from the render process): plain splat
+            if size is not None:  # half of the sample: twice the mass, kernels 2^(1/3) wider
+                sig = splat_sph(sample[::k], size[::k] * k ** (1 / 3), weight * k, st, nx, ny, dtype=np.float32)
+            else:  # points without sizes (the render process's sample): plain splat
                 sig = splat_column(sample[::k], weight * k, st, nx, ny, smooth=max(0.7, nx / 640))
             if not fast and stale():
                 return None  # a full proxy the view moved on from: the coarse one asked now comes sooner

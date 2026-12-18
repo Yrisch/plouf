@@ -1,0 +1,53 @@
+# plouf: camera paths through SPH simulations, rendered with shamrock
+# Copyright (c) 2026 the plouf authors
+# SPDX-License-Identifier: CECILL-2.1
+# plouf is licensed under the CeCILL 2.1 License, see LICENSE for more information
+
+"""
+Previews: what the instant views (viewfinder proxy, world view) draw of a dump while
+the real render is not there, read in the background by the proxy cache
+(data/proxycache.py) from each dump, so scrubbing and playing show the right dump at once.
+
+A preview depends on the kind of the layer it shows, and a kind may have none: then
+the viewfinder shows the real render once it is done, and meanwhile the sample the
+render process's scene sends with the loaded dump, if it gives one (scenes gas_sample). One module per kind, registered in PREVIEWS,
+with preview(dump, layer, n) -> dict or None. The dict has "type" (what the instant
+views draw), "time", "load_time" (filled here) and:
+
+    type "points"   "pos" (m, 3) float32 [code units], "size" (m,) float32 [code units]
+                    or None (then a plain splat), "weight" [Msun/pc^2 per point per code
+                    area], "nalive": elements the sample stands for
+
+SPH particles make one (previews/sph.py); moving mesh cells could make points too; AMR
+grids would rather give their coarse levels, a type of their own.
+"""
+
+import importlib
+import time
+
+PREVIEWS = {  # layer kind -> module in this package
+    "sph": "sph",
+}
+
+
+def preview_function(kind):
+    """The preview function of a layer kind, None if the kind has none."""
+    mod = PREVIEWS.get(kind)
+    return None if mod is None else importlib.import_module(f".{mod}", __name__).preview
+
+
+def make_preview(fmt, path, n):
+    """The preview of the gas layer of a dump (None: its kind has no preview). Runs in worker processes."""
+    from ..readers import get_reader
+
+    t0 = time.perf_counter()
+    reader = get_reader(fmt, path)
+    dump = reader.open(path)
+    layer = reader.gas_layer(dump)
+    fn = None if layer is None else preview_function(layer.kind)
+    if fn is None:
+        return None
+    p = fn(dump, layer, n)
+    if p is not None:
+        p["load_time"] = time.perf_counter() - t0
+    return p

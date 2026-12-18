@@ -66,9 +66,9 @@ def write_dump(path, time, gas, sinks=None, single=False, massoftype=1e-3, units
 
     with open(path, "wb") as f:
         if single:
-            _rec(f, struct.pack("<ifiii", 60769, 1.0, 690706, 1, 60878))
+            _rec(f, struct.pack("<ifiii", 60769, 1.0, 60878, 1, 690706))  # as Phantom's write_header
         else:
-            _rec(f, struct.pack("<idiii", 60769, 1.0, 690706, 1, 60878))
+            _rec(f, struct.pack("<idiii", 60769, 1.0, 60878, 1, 690706))
         _rec(f, b"FT:Phantom synthetic test dump".ljust(100))
         for kind in range(8):
             items = hdr.get(kind, [])
