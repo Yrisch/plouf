@@ -6,5 +6,6 @@ markers = [
     "shamrock: need the shamrock python module and a real dump (PLOUF_TEST_DUMP)",
 ]
 
-# Optional: numba (pip install numba) speeds up the proxy, the numpy renderer, stars and
-# compositing (plouf --compute, render/accel.py); everything works without it.
+# Dependencies (no [project] table: plouf runs from its launcher, see README "Installation"):
+# numpy, scipy, numba (the kernels in src/plouf/kernels/), matplotlib, pillow, PyQt6, pytest;
+# shamrock optional.

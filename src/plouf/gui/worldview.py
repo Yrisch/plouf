@@ -14,7 +14,8 @@ from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QPainter, QPen, QPolygonF
 
 from ..path.camera import ZNEAR, CamState, frustum_corners, normalize, project, rotate, unproject_delta
-from ..render.compose import gas_rgb, splat_column
+from ..render.compose import gas_rgb
+from ..render.proxy import splat_column
 from .keymaps import KEYMAPS
 from .qtutil import draw_dots, np_to_qimage
 

@@ -11,7 +11,7 @@ plouf main window, two modes (Mode menu, Ctrl+1 / Ctrl+2):
   camera path through a Phantom simulation and preview it with column density renders
   (shamrock, or the numpy SPH renderer without it).
 
-    ./plouf [dumps ...] [--path path.json] [--sycl 0:0] [--backend auto|shamrock|numpy] [--compute auto|numpy|numba]
+    ./plouf [dumps ...] [--path path.json] [--sycl 0:0] [--engine auto|shamrock|native]
 
 The modes are independent (each its own camera and look); they share the dumps, the
 proxy samples, the sink tracks and the render process.
@@ -61,10 +61,10 @@ from ..data.readers import READERS, get_reader
 from ..data.sinktracks import cache_path, split_sinks
 from ..path.camera import ZNEAR, CamState, project
 from ..path.campath import CameraPath, make_orbit
-from ..render import accel
-from ..render.backend import BACKENDS
-from ..render.compose import save_png, splat_column
+from ..render.compose import save_png
+from ..render.proxy import splat_column
 from ..render.stars import StarLight, star_exposure
+from ..scenes import ENGINES
 from .inspectors import CameraInspector, MovieInspector, OrbitDialog, RenderDialog
 from .keymaps import KEYMAPS, keymap_hint
 from .qtutil import np_to_qimage
@@ -131,9 +131,7 @@ class Editor(QtWidgets.QMainWindow):
 
         self.mode = None  # "view" or "movie", see set_mode
         self.starlight = StarLight()  # star colours / auto exposure in the editor
-        # numpy or numba (render/accel.py) for the proxy here and for the render process
-        self.compute = accel.set_compute(getattr(args, "compute", None))
-        self.backend = Backend(args.sycl, args.sample, getattr(args, "backend", None) or "auto", compute=self.compute)
+        self.backend = Backend(args.sycl, args.sample, getattr(args, "engine", None) or "auto")
         self.backend.loaded.connect(self.on_loaded)
         self.backend.frame.connect(self.on_frame)
         self.backend.error.connect(self.on_error)
@@ -998,10 +996,8 @@ class Editor(QtWidgets.QMainWindow):
             str(dlg.scale.value()),
             "--sycl",
             self.args.sycl,
-            "--backend",
-            getattr(self.args, "backend", None) or "auto",
-            "--compute",
-            self.compute,
+            "--engine",
+            getattr(self.args, "engine", None) or "auto",
         ]
         if dlg.stereo.isChecked():
             cmd += ["--stereo", str(dlg.angle.value())]
@@ -1085,11 +1081,8 @@ def main():
     ap.add_argument("--path", help="camera path JSON to open in the movie editor (created on save if missing)")
     ap.add_argument("--sycl", default="0:0", help="shamrock sycl config (default 0:0)")
     ap.add_argument(
-        "--backend", choices=BACKENDS, default="auto", help="renderer: shamrock, numpy (slower), auto: shamrock if installed"
-    )
-    ap.add_argument(
-        "--compute", choices=accel.COMPUTES, default=None,
-        help="heavy loops in numpy or numba (faster, needs numba); default auto: numba if installed (or $PLOUF_COMPUTE)",
+        "--engine", choices=ENGINES, default="auto",
+        help="renderer: shamrock, native (plouf's own, no shamrock needed), auto: shamrock if installed",
     )  # fmt: skip
     ap.add_argument("--sample", type=int, default=400_000, help="particles kept for the instant proxy views")
     ap.add_argument(
@@ -1102,10 +1095,6 @@ def main():
         "--keyboard", choices=list(KEYMAPS), default=None, help="fly keys layout (default: last used, else qwerty)"
     )
     args = ap.parse_args()
-    try:
-        accel.set_compute(args.compute)
-    except ImportError as e:
-        ap.error(str(e))
 
     app = QtWidgets.QApplication(sys.argv)
     app.setStyle("Fusion")

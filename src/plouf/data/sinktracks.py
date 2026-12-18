@@ -30,7 +30,7 @@ def split_sinks(id, pos, mass, racc, pc_per_unit, look=None):  # noqa: A002 (the
     "star_pos", "core_pos", "star_mass", "core_mass" [Msun], "core_racc" [code units]}.
     Stars get the star photometry (render/stars.py), "cores" are drawn as discs (the cores
     of "cluster", every sink with "markers", see compose.sink_discs). id, pos, mass [Msun],
-    racc [code units]: the alive sinks (the dict of SinkTracks.raw_at, SimScene.sinks).
+    racc [code units]: the alive sinks (the dict of SinkTracks.raw_at, a scene's sinks).
     """
     look = look or {}
     mode = look.get("sinks", DEFAULT_SINK_MODE)
@@ -210,7 +210,7 @@ class SinkTracks:
     def raw_at(self, dump):
         """
         The sinks alive at a (fractional) dump, at their smooth position there: {"id", "pos",
-        "mass" [Msun], "racc" [code units]} (the same dict as backend.SimScene.sinks).
+        "mass" [Msun], "racc" [code units]} (the same dict as a scene's sinks, scenes.alive_sinks).
         """
         i = int(np.clip(round(dump), 0, self.ndump - 1))
         ids = np.flatnonzero(self.alive[i])

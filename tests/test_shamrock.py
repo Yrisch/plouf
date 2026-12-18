@@ -25,10 +25,11 @@ pytestmark = [
 @pytest.fixture(scope="module")
 def scene():
     pytest.importorskip("shamrock")
-    from plouf.render.backend import SimScene, init_shamrock
+    from plouf.scenes.shamrock import init_shamrock
+    from plouf.scenes.shamrock.sph import ShamrockSPHScene
 
     init_shamrock("0:0")
-    sc = SimScene()
+    sc = ShamrockSPHScene()
     sc.load(DUMP)
     return sc
 
@@ -50,7 +51,7 @@ def test_fast_reader_matches_shamrock(scene):
 def test_frame_render(scene):
     from plouf.path.camera import CamState
     from plouf.path.campath import DEFAULT_LOOK
-    from plouf.render.backend import FrameRenderer
+    from plouf.render.frame import FrameRenderer
 
     c = np.median(scene.sinks["pos"], axis=0) if len(scene.sinks["pos"]) else np.zeros(3)
     st = CamState(pos=c + [0, -30, 8], target=c, up=[0, 0, 1])
@@ -65,7 +66,7 @@ def test_render_process_roundtrip():
     pytest.importorskip("shamrock")
     from plouf.path.camera import CamState
     from plouf.path.campath import DEFAULT_LOOK
-    from plouf.render.backend import server_main
+    from plouf.render.server import server_main
 
     ctx = mp.get_context("spawn")
     conn, child = ctx.Pipe()
@@ -118,12 +119,12 @@ def test_stereo_movie_render(tmp_path):
     assert sorted(os.listdir(out)) == [f"frame_{j:05d}.png" for j in (2, 3, 4, 5)]
 
 
-def test_numpy_renderer_matches_shamrock(scene):
-    """The fallback renderer (render/sph.py) gives the same column density maps as shamrock."""
+def test_native_renderer_matches_shamrock(scene):
+    """The native SPH renderer (scenes/native/sph.py) gives the same column density maps as shamrock."""
     from plouf.path.camera import CamState
-    from plouf.render.sph import NumpyScene
+    from plouf.scenes.native.sph import NativeSPHScene
 
-    ns = NumpyScene()
+    ns = NativeSPHScene()
     ns.load(DUMP)
     c = np.median(ns.gas["pos"], axis=0)
     R = np.percentile(np.linalg.norm(ns.gas["pos"] - c, axis=1), 90)

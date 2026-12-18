@@ -7,13 +7,14 @@
 Star layer of the frames, in true colour: photometry, point spread function, stretch,
 dots (the editor proxy look), automatic exposure.
 
-Only numpy: used both by the render server (shamrock process) and by the editor.
+The look constants are here; the per pixel work (PSF table, stamps, stretch) is in
+kernels/stars.py. Used both by the render process and by the editor (dots, exposure).
 """
 
 import numpy as np
 
+from ..kernels import stars as kstars
 from ..path.camera import ZNEAR, project
-from . import accel
 
 PC_M = 3.0857e16
 
@@ -146,18 +147,7 @@ class StarLight:
 
     def stretch(self, img, exposure):
         """Linear RGB flux image -> display RGB in [0, 1], colours kept, highlights fade to white."""
-        if accel.use_numba():
-            return accel.kernels().stretch(img, exposure, self.I_SOFT, self.I_WHITE)
-        g = 10.0**exposure
-        Is, Iw = self.I_SOFT, self.I_WHITE
-        I = img.mean(axis=-1, keepdims=True) * g
-        with np.errstate(divide="ignore", invalid="ignore"):
-            k = np.where(I > 0, np.arcsinh(I / Is) / np.arcsinh(Iw / Is) / I, 0.0)
-        out = img * g * k
-        m = out.max(axis=-1, keepdims=True)
-        over = np.maximum(m, 1.0)
-        w = 1.0 - 1.0 / over  # how far above white: blend toward white
-        return np.clip(out / over * (1 - w) + w, 0.0, 1.0)
+        return kstars.stretch(img, exposure, self.I_SOFT, self.I_WHITE)
 
     def visible_intensity(self, exposure):
         """Smallest pixel intensity that shows up (half a grey level)."""
@@ -166,34 +156,7 @@ class StarLight:
 
     # -- point spread function
 
-    @staticmethod
-    def _moffat(r2, fwhm, beta):
-        a2 = (fwhm / (2 * np.sqrt(2 ** (1 / beta) - 1))) ** 2
-        return (beta - 1) / (np.pi * a2) * (1 + r2 / a2) ** -beta
-
-    def _psf(self, x, y, s, lam, spikes, angle=0.0):
-        """
-        Analytic PSF (sum 1 over the plane) at offsets x, y [pixels, y down], size factor s,
-        wavelength lam [nm]; spikes turned by angle [degrees, counterclockwise on screen].
-        """
-        w = s * lam / 550.0
-        r2 = x * x + y * y
-        core = self._moffat(r2, self.CORE_FWHM * w, self.CORE_BETA)
-        halo = self._moffat(r2, self.HALO_FWHM * w, self.HALO_BETA)
-        psf = (1 - self.HALO_FRAC - self.SPIKE_FRAC * spikes) * core + self.HALO_FRAC * halo
-        if spikes:
-            # 4 spikes (along the frame axes at angle 0): thin across, ~1/r^2 along, their
-            # length grows with wavelength
-            sw = 0.6 * self.CORE_FWHM * w
-            L = 6.0 * w
-            a = np.radians(angle)
-            u = x * np.cos(a) - y * np.sin(a)  # along the first spike pair (y is down)
-            v = x * np.sin(a) + y * np.cos(a)
-            spk = 0.0
-            for along, across in ((u, v), (v, u)):
-                spk = spk + np.exp(-0.5 * (across / sw) ** 2) / (np.sqrt(2 * np.pi) * sw) / (1 + (along / L) ** 2) / (2 * np.pi * L)
-            psf = psf + self.SPIKE_FRAC * spk
-        return psf
+    _moffat = staticmethod(kstars.moffat)  # peak brightness of a star: _moffat(0, CORE_FWHM, CORE_BETA) per unit flux
 
     def kernels(self, nx, psf_scale, spikes, over=4, angle=0.0):
         """
@@ -207,10 +170,8 @@ class StarLight:
         if key in self._kernels:
             return self._kernels[key]
         R = int(min(max(8, round(self.RADIUS * s)), 400))
-        if accel.use_numba():
-            K = accel.kernels().psf_table(self, R, over, s, spikes, angle)
-        else:
-            K = self._psf_table(R, over, s, spikes, angle)
+        K = kstars.psf_table(R, over, s, self.LAMBDA_RGB, spikes, angle, self.CORE_FWHM, self.CORE_BETA,
+                             self.HALO_FWHM, self.HALO_BETA, self.HALO_FRAC, self.SPIKE_FRAC)  # fmt: skip
         # smooth radial taper to zero at the stamp edge (no visible square cut on bright stars)
         ii = np.arange(-R, R + 1, dtype=float)
         rr = np.hypot(*np.meshgrid(ii, ii))
@@ -220,25 +181,6 @@ class StarLight:
         env = np.array([K[:, :, :, rr >= r].max() if (rr >= r).any() else 0.0 for r in range(R + 1)])
         self._kernels[key] = (K, env, R)
         return self._kernels[key]
-
-    def _psf_table(self, R, over, s, spikes, angle):
-        """The PSF integrated over each pixel (4x4 sub-samples) for each sub-pixel phase: (over, over, 3, n, n)."""
-        n = 2 * R + 1
-        sub = (np.arange(4) + 0.5) / 4 - 0.5
-        ii = np.arange(-R, R + 1, dtype=float)
-        K = np.zeros((over, over, 3, n, n), np.float32)
-        for py in range(over):
-            for px in range(over):
-                fy, fx = (py + 0.5) / over - 0.5, (px + 0.5) / over - 0.5  # star offset inside its pixel
-                acc = np.zeros((3, n, n))
-                for sy in sub:
-                    for sx in sub:
-                        Y = (ii + sy - fy)[:, None]
-                        X = (ii + sx - fx)[None, :]
-                        for c in range(3):
-                            acc[c] += self._psf(X, Y, s, self.LAMBDA_RGB[c], spikes, angle)
-                K[py, px] = acc / 16.0
-        return K
 
     # -- image
 
@@ -292,20 +234,7 @@ class StarLight:
         iy = np.floor(sy).astype(int)
         phx = np.clip(((sx - ix) * over).astype(int), 0, over - 1)
         phy = np.clip(((sy - iy) * over).astype(int), 0, over - 1)
-        if accel.use_numba():
-            accel.kernels().stamp_stars(lin, K, F, ix, iy, phx, phy, rad, R)
-            return lin[R : R + ny, R : R + nx]
-        for k in np.flatnonzero(rad >= 0):
-            r = int(rad[k])
-            x0, y0 = ix[k] + R - r, iy[k] + R - r
-            if x0 + 2 * r + 1 <= 0 or y0 + 2 * r + 1 <= 0 or x0 >= nx + 2 * R or y0 >= ny + 2 * R:
-                continue
-            st = K[phy[k], phx[k], :, R - r : R + r + 1, R - r : R + r + 1]  # (3, n, n)
-            # clip the stamp to the padded canvas
-            ax0, ay0 = max(x0, 0), max(y0, 0)
-            ax1, ay1 = min(x0 + 2 * r + 1, nx + 2 * R), min(y0 + 2 * r + 1, ny + 2 * R)
-            sub = st[:, ay0 - y0 : ay1 - y0, ax0 - x0 : ax1 - x0]
-            lin[ay0:ay1, ax0:ax1] += np.moveaxis(sub, 0, -1) * F[k]
+        kstars.stamp_stars(lin, K, F, ix, iy, phx, phy, rad, R)
         return lin[R : R + ny, R : R + nx]
 
     def dots(self, F, exposure):

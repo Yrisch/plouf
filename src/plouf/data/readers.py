@@ -29,6 +29,7 @@ class DumpReader:
     """
 
     name = None
+    kind = None  # data paradigm of the gas: "sph" (particles with smoothing lengths); picks the scenes (scenes/)
 
     def read_sinks(self, path):
         """
@@ -90,6 +91,7 @@ class PhantomReader(DumpReader):
     """
 
     name = "phantom"
+    kind = "sph"
 
     def _open(self, fh):
         """Parse up to the block table. Returns (fortran file, header, [(n, nums)], kinds)."""

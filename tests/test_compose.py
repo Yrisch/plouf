@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from plouf.path.camera import CamState, pixel_size
-from plouf.render.compose import compose, core_radius, draw_label, gas_rgb, lut, splat_column
+from plouf.render.compose import compose, core_radius, draw_label, gas_rgb, lut
 
 LOOK = {"cmap": "inferno", "show_gas": True, "show_cores": True, "core_radius": None, "core_color": [1.0, 0.27, 0.0],
         "sinks": "cluster"}
@@ -25,16 +25,6 @@ def test_gas_rgb_maps_the_log_range_to_the_colormap():
     np.testing.assert_array_equal(rgb[0, 1], lut("inferno")[0])
     np.testing.assert_array_equal(rgb[0, 2], lut("inferno")[255])
     np.testing.assert_array_equal(rgb[0, 3], lut("inferno")[255])
-
-
-def test_splat_conserves_mass():
-    """Particles in the plane of the target: sum of column x pixel area = total mass."""
-    rng = np.random.default_rng(0)
-    pts = np.c_[rng.uniform(-1, 1, 5000), np.zeros(5000), rng.uniform(-1, 1, 5000)]
-    st = view()
-    img = splat_column(pts, 0.01, st, 200, 100, smooth=0.7)
-    area = pixel_size(st, 10.0, 100) ** 2
-    assert img.sum() * area == pytest.approx(50.0, rel=1e-6)
 
 
 def test_core_radius_physical_or_override():
@@ -109,73 +99,6 @@ def test_compose_without_star_layer_is_the_same_frame_as_with_the_float_path():
         np.testing.assert_array_equal(compose(sigma, st, look, sinks, None, None), _quantize(ref))
 
 
-def test_proxy_splat_with_smoothing_lengths():
-    """splat_sph: the column of the particles (mass kept), each as wide as its kernel on screen."""
-    from plouf.render.compose import SPLAT_SIGMA_H, splat_sph
-
-    st = view()
-    for h in (1e-4, 0.05, 0.4):  # below a pixel, a few pixels, tens of pixels (coarse grids)
-        img = splat_sph(np.zeros((1, 3)), np.array([h]), 2.0, st, 320, 180)
-        assert img.sum() * pixel_size(st, st.distance, 180) ** 2 == pytest.approx(2.0, rel=0.01)
-        sig_px = max(SPLAT_SIGMA_H * h / pixel_size(st, st.distance, 180), 0.7)
-        prof = img[90]
-        width = np.sqrt(np.sum(prof * (np.arange(320) + 0.5 - 160) ** 2) / prof.sum())
-        assert width == pytest.approx(np.sqrt(sig_px**2 + 1 / 12), rel=0.25)  # Gaussian of the kernel's width
-
-
-def test_proxy_frame_is_compose_within_one_colormap_step():
-    """proxy_frame (viewfinder only): compose's pixels, packed 0xffRRGGBB, the float32 index at most one step off."""
-    from plouf.render.compose import disc_cover, gas_index, gas_index_fast, lut8, proxy_frame, sink_discs
-
-    st = view()
-    rng = np.random.default_rng(1)
-    sigma = 10 ** rng.uniform(-1, 4, (90, 160))
-    sinks = {"core_pos": rng.normal(scale=0.5, size=(6, 3)), "core_racc": rng.uniform(0.01, 0.3, 6)}
-    exact, fast = gas_index(sigma, st.clim), gas_index_fast(sigma, st.clim)
-    assert np.abs(exact.astype(int) - fast).max() <= 1 and (exact == fast).mean() > 0.99
-    for look in (LOOK, dict(LOOK, sinks="markers"), dict(LOOK, show_gas=False)):
-        px = proxy_frame(sigma, st, look, sinks)
-        assert px.dtype == np.uint32 and px.shape == sigma.shape and ((px >> 24) == 0xFF).all()
-        rgb = np.stack([(px >> 16) & 0xFF, (px >> 8) & 0xFF, px & 0xFF], axis=-1).astype(np.uint8)
-        ref = compose(sigma, st, look, sinks, None, None)
-        same = (exact == fast) if look["show_gas"] else np.ones(sigma.shape, bool)
-        np.testing.assert_array_equal(rgb[same], ref[same])
-        if look["show_gas"]:  # elsewhere (off the discs): the neighbouring colour of the colormap
-            discs = np.zeros(sigma.size, bool)
-            discs[disc_cover(90, 160, *sink_discs(st, look, sinks, 160, 90)[:3])[0]] = True
-            off = ~same & ~discs.reshape(sigma.shape)
-            np.testing.assert_array_equal(rgb[off], lut8("inferno")[fast][off])
-
-
-def test_renders_keep_full_precision():
-    """The approximations of the instant views stay out of the render path: float64 columns, exact index."""
-    from plouf.render.compose import gas_index, splat_sph
-
-    st = view()
-    assert splat_sph(np.zeros((1, 3)), np.array([0.05]), 2.0, st, 32, 18).dtype == np.float64  # default: as before
-    # two columns 1e-9 dex apart around a colour step boundary: float64 tells them apart, float32 cannot
-    edge = 10 ** (st.clim[0] + 100 / 255 * (st.clim[1] - st.clim[0]))
-    sig = np.array([[edge * (1 - 1e-9), edge * (1 + 1e-9)]])
-    idx = gas_index(sig, st.clim)
-    assert idx[0, 1] - idx[0, 0] == 1
-
-
-def test_proxy_projection_in_float32_is_project():
-    """splat_sph's float32 projection: project()'s screen positions (lens shift included), behind the camera dropped."""
-    from plouf.path.camera import project
-    from plouf.render.compose import _project_f32
-
-    st = view()
-    st.shift = 0.1
-    pts = np.random.default_rng(2).normal(scale=4.0, size=(2000, 3))
-    sx, sy, ipix, front = _project_f32(st, pts, 320, 180)
-    rx, ry, z = project(st, pts, 320, 180)
-    np.testing.assert_array_equal(front, np.flatnonzero(np.isfinite(rx)))
-    np.testing.assert_allclose(sx, rx[front], rtol=1e-5, atol=1e-2)  # float32: ~1e-6 relative (far off-screen too)
-    np.testing.assert_allclose(sy, ry[front], rtol=1e-5, atol=1e-2)
-    np.testing.assert_allclose(1 / ipix, pixel_size(st, z[front], 180), rtol=1e-5)
-
-
 def test_disc_cover_with_no_disc_on_the_frame():
     """Discs all off the frame (moving close to the gas, the cores behind or beside): nothing covered, no error."""
     from plouf.render.compose import disc_cover
@@ -206,7 +129,7 @@ def test_disc_cover_of_discs_wider_than_the_frame():
 def test_frames_with_the_camera_next_to_cores(cores):
     """A core behind the camera (no disc on the frame) and one around it (a disc wider than the frame)."""
     from plouf.path.campath import DEFAULT_LOOK
-    from plouf.render.compose import proxy_frame
+    from plouf.render.proxy import proxy_frame
 
     st = CamState(pos=[0, -10.01, 0], target=[0, 0, 0], up=[0, 0, 1])
     sinks = {"core_pos": np.array(cores), "core_racc": np.full(len(cores), 0.5)}

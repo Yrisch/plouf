@@ -17,7 +17,7 @@ from plouf.path.campath import CameraPath, Keyframe
 
 
 class StubScene:
-    name, path, time_myr, load_time = "stub", None, 0.0, 0.0
+    name, kind, path, time_myr, load_time = "stub", "sph", None, 0.0, 0.0
 
     def load(self, path, fmt=None):
         new, self.path = path != self.path, path
@@ -42,7 +42,7 @@ class StubRenderer:
 
 @pytest.fixture
 def run(sim, tmp_path, monkeypatch):
-    monkeypatch.setattr(render_movie, "make_scene", lambda backend, sycl, fmt: StubScene())
+    monkeypatch.setattr(render_movie, "make_scene", lambda engine, sycl, fmt: StubScene())
     monkeypatch.setattr(render_movie, "FrameRenderer", StubRenderer)
     StubRenderer.calls = []
     p = CameraPath(keyframes=[Keyframe(0, CamState(pos=[0, -3, 1], target=[0, 0, 0], up=[0, 0, 1], dump=0, exposure=0.5)),

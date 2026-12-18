@@ -23,7 +23,7 @@ from PyQt6.QtCore import QPointF, Qt, QTimer
 from PyQt6.QtGui import QColor, QPainter, QPen
 
 from ..path.camera import ZNEAR, normalize, project
-from ..render.compose import proxy_frame, splat_column, splat_sph
+from ..render.proxy import proxy_frame, splat_column, splat_sph
 from .keymaps import KEYMAPS, key_char, keymap_hint
 from .qtutil import draw_dots, fit_rect, rgb32_to_qimage
 from .workers import LatestWorker
@@ -192,7 +192,7 @@ class Viewfinder(QtWidgets.QWidget):
             p.drawImage(rect, ed.preview_img)
             self._count_frame(ed.preview_img)
             self._shown_cam = ed.live  # the render is of the current view (preview_valid)
-            name = ed.preview_info.get("backend", "render").upper()
+            name = ed.preview_info.get("engine", "render").upper()
             return f"{name} {ed.preview_img.width()}×{ed.preview_img.height()} · {ed.preview_info.get('total', 0):.2f} s"
         img = self.proxy_image(rect)
         self._shown_cam = self._proxy_cam if img is not None else None

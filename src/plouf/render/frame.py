@@ -1,0 +1,84 @@
+# plouf: camera paths through SPH simulations, rendered with shamrock
+# Copyright (c) 2026 the plouf authors
+# SPDX-License-Identifier: CECILL-2.1
+# plouf is licensed under the CeCILL 2.1 License, see LICENSE for more information
+
+"""
+A full frame from a scene: gas column (the scene's engine), sinks split by the look,
+star layer, exact compositing (render/compose.py). Real renders only: full precision,
+never through the instant views' helpers (render/proxy.py).
+"""
+
+import time
+
+import numpy as np
+
+from ..data.sinktracks import split_sinks
+from ..path.camera import ZNEAR
+from .compose import compose
+from .stars import StarLight
+
+
+class FrameRenderer:
+    """Full frame (gas + cores + stars + label) from a scene (scenes/), shared by the render process and the batch renderer."""
+
+    def __init__(self, scene, tracks=None):
+        self.scene = scene
+        self.starlight = StarLight()
+        self._lum_cache = (None, None)
+        self.tracks = tracks  # sinktracks.SinkTracks: sinks drawn at their position between dumps
+
+    def sinks_at(self, dump, look=None):
+        """
+        Sinks of the loaded dump to draw with this look (sinktracks.split_sinks), moved to
+        their smooth position at a fractional dump.
+        """
+        raw = self.scene.sinks
+        tr = self.tracks
+        if tr is not None and abs(dump - round(dump)) > 1e-6:
+            raw = dict(raw)
+            ids = raw["id"]
+            ok = ids < tr.nsink
+            pos = raw["pos"].copy()
+            if ok.any():
+                pos[ok] = tr.positions_at(ids[ok], dump)
+            raw["pos"] = pos
+        return split_sinks(**raw, pc_per_unit=self.scene.pc_per_unit, look=look)
+
+    def star_lum(self, star_mass):
+        key = (self.scene.path, star_mass.tobytes())
+        if self._lum_cache[0] != key:
+            self._lum_cache = (key, self.starlight.luminosities(star_mass)[0])
+        return self._lum_cache[1]
+
+    def render(self, state, nx, ny, look, timings=None, exposure=None, check=None):
+        """
+        exposure: star exposure to use instead of state.exposure (auto exposure), dex.
+        check: called now and then, raises Cancelled to drop the render (see server_main).
+        """
+        timings = {} if timings is None else timings
+        sc = self.scene
+        t0 = time.perf_counter()
+        sigma = sc.column(state, nx, ny, check=check) if look.get("show_gas", True) else np.zeros((ny, nx))
+        timings["gas"] = time.perf_counter() - t0
+        if check:
+            check()
+
+        sinks = self.sinks_at(state.dump, look)
+        star_layer = None
+        if look.get("show_stars", True) and len(sinks["star_pos"]):
+            t0 = time.perf_counter()
+            pos = sinks["star_pos"]
+            sig = None
+            if state.extinction > 0:
+                # only stars in front of the camera matter
+                d = state.basis()[0]
+                front = (pos - state.pos) @ d > ZNEAR
+                sig = np.zeros(len(pos))
+                sig[front] = sc.column_to_points(state.pos, pos[front], state=state, check=check)
+            lum = self.star_lum(sinks["star_mass"])
+            star_layer = self.starlight.render(state, pos, lum, sig, nx, ny, look, sc.pc_per_unit, exposure)
+            timings["stars"] = time.perf_counter() - t0
+
+        label = f"t = {sc.time_myr:.2f} Myr" if look.get("time_label", True) else None
+        return compose(sigma, state, look, sinks, star_layer, label)

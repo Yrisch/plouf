@@ -28,7 +28,8 @@ from PyQt6.QtGui import QColor
 from ..constants import MYR_S
 from ..path.camera import CamState, normalize
 from ..path.campath import DEFAULT_LOOK
-from ..render.compose import save_png, splat_column
+from ..render.compose import save_png
+from ..render.proxy import splat_column
 from .inspectors import CMAPS, SinkLook, dspin, has_stars
 from .keymaps import keymap_hint, view_shortcuts
 from .qtutil import np_to_qimage
@@ -767,11 +768,9 @@ class ViewPanel(QtWidgets.QWidget):
         else:
             self.follow_label.setText("click a star / core in the view")
         name = getattr(vm.backend, "name", None)
-        text = {"shamrock": "renderer: shamrock", "numpy": "renderer: numpy SPH (slower than shamrock)"}.get(
+        text = {"shamrock": "renderer: shamrock", "native": "renderer: native (plouf's own, no shamrock)"}.get(
             name, "renderer: starting…"
         )
-        if name and getattr(vm.backend, "compute", None) == "numba":
-            text += " · numba"
         self.renderer.setText(text)
         self._updating = False
 

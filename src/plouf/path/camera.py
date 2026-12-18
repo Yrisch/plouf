@@ -252,7 +252,7 @@ def stereo_eyes(state, angle_deg, nx, ny):
     target is at the centre of both: zero parallax on the target, which sits on the
     screen plane; what is behind it appears behind the screen. The shift is a whole
     number of pixels so that the gas render can be a wider image cropped exactly
-    (SimScene.column). Returns (left, right).
+    (the scenes' column, scenes/). Returns (left, right).
     """
     d, r, u = state.basis()
     D = state.distance

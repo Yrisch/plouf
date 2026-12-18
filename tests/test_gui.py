@@ -32,9 +32,8 @@ class StubBackend(QtCore.QObject):
     status = pyqtSignal(str)
     cancelled = pyqtSignal(object)
 
-    def __init__(self, sycl, sample_n, renderer="auto", compute="auto"):
+    def __init__(self, sycl, sample_n, engine="auto"):
         super().__init__()
-        self.compute = compute
         self.cancels = 0
         self.requests = []
         self.busy = False
@@ -51,7 +50,7 @@ class StubBackend(QtCore.QObject):
         r = self.requests[i]
         rid = len(self.requests) + i + 1 if i < 0 else i + 1
         rgb = np.zeros((r["ny"], r["nx"], 3), np.uint8)
-        self.frame.emit({"id": rid, "rgb": rgb, "info": {"total": 0.1, "backend": "stub"}, "keep": r["keep"]})
+        self.frame.emit({"id": rid, "rgb": rgb, "info": {"total": 0.1, "engine": "stub"}, "keep": r["keep"]})
 
     def cancel(self):
         self.cancels += 1
@@ -83,7 +82,7 @@ def make_editor(qapp, sim, monkeypatch, path=None):
 
     monkeypatch.setattr(gui_app, "Backend", StubBackend)
     args = argparse.Namespace(dumps=sim.dumps, path=path, sycl="0:0", sample=1000, keyboard="qwerty", format=None,
-                              proxy_cache=100, backend="auto")  # fmt: skip
+                              proxy_cache=100, engine="auto")  # fmt: skip
     ed = gui_app.Editor(args)
     ed.resize(1200, 800)
     ed.show()

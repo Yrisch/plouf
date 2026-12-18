@@ -10,7 +10,7 @@
 # Environment (see README.md, "Installation"):
 #   PLOUF_PYTHON     python interpreter to use (default: python3 on PATH, e.g. the active venv)
 #   SHAMROCK_BUILD   shamrock build directory holding pysham/ (default: ../../build; optional:
-#                    without it renders use the numpy SPH renderer)
+#                    without it renders use plouf's native renderer)
 HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 SHAMROCK_BUILD="${SHAMROCK_BUILD:-$HERE/../../build}"
 PY="${PLOUF_PYTHON:-python3}"
@@ -18,9 +18,9 @@ if [ -d "$SHAMROCK_BUILD/pysham" ]; then
     export PYTHONPATH="$HERE/src:$SHAMROCK_BUILD/pysham${PYTHONPATH:+:$PYTHONPATH}"
     export LD_LIBRARY_PATH="$SHAMROCK_BUILD${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 else
-    # still works without shamrock: renders fall back to the numpy SPH renderer
+    # still works without shamrock: renders fall back to plouf's native renderer
     [ "$1" = "test" ] || echo "plouf: no shamrock python module in $SHAMROCK_BUILD/pysham" \
-         "(set SHAMROCK_BUILD to your shamrock build directory); using the numpy renderer" >&2
+         "(set SHAMROCK_BUILD to your shamrock build directory); using the native renderer" >&2
     export PYTHONPATH="$HERE/src${PYTHONPATH:+:$PYTHONPATH}"
 fi
 if [ "$1" = "render" ]; then

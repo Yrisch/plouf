@@ -4,8 +4,8 @@
 # plouf is licensed under the CeCILL 2.1 License, see LICENSE for more information
 
 """
-Render all the frames of a plouf camera path with shamrock (or the numpy SPH renderer
-when shamrock is not installed, see --backend).
+Render all the frames of a plouf camera path with shamrock (or plouf's native renderer
+when shamrock is not installed, see --engine).
 
     ./plouf render campath.json --out frames/ [--frames 0:300] [--scale 0.5] [--mp4 movie.mp4]
 
@@ -26,10 +26,10 @@ import time
 from .data.sinktracks import SinkTracks
 from .path.camera import stereo_eyes
 from .path.campath import CameraPath
-from .render import accel
-from .render.backend import BACKENDS, FrameRenderer, make_scene
 from .render.compose import save_png
+from .render.frame import FrameRenderer
 from .render.stars import star_exposure
+from .scenes import ENGINES, make_scene
 
 
 def main():
@@ -39,10 +39,8 @@ def main():
     ap.add_argument("--frames", default=None, help="frame range a:b (python slice, b excluded)")
     ap.add_argument("--scale", type=float, default=1.0, help="resolution scale, e.g. 0.5 for a draft")
     ap.add_argument("--sycl", default="0:0", help="shamrock sycl config")
-    ap.add_argument("--backend", choices=BACKENDS, default="auto",
-                    help="renderer: shamrock, numpy (no shamrock needed, slower), auto: shamrock if installed")  # fmt: skip
-    ap.add_argument("--compute", choices=accel.COMPUTES, default=None,
-                    help="heavy loops in numpy or numba (faster, needs numba); default auto: numba if installed")  # fmt: skip
+    ap.add_argument("--engine", choices=ENGINES, default="auto",
+                    help="renderer: shamrock, native (plouf's own, no shamrock needed), auto: shamrock if installed")  # fmt: skip
     ap.add_argument("--mp4", default=None, help="encode the frames into this movie with ffmpeg at the end")
     ap.add_argument("--crf", type=int, default=18, help="x264 quality for --mp4 (lower is better)")
     ap.add_argument("--skip-existing", action="store_true")
@@ -71,13 +69,9 @@ def main():
         b = min(int(sb), n) if sb else n
     frames = range(a, b)
 
-    try:
-        compute = accel.set_compute(args.compute)
-    except ImportError as e:
-        sys.exit(f"ERROR: {e}")
     fmt = args.format or path.format
-    scene = make_scene(args.backend, args.sycl, fmt)
-    print(f"renderer: {scene.name}, compute: {compute}", flush=True)
+    scene = make_scene(args.engine, args.sycl, fmt)
+    print(f"renderer: {scene.name} ({scene.kind})", flush=True)
     renderer = FrameRenderer(scene)
     # sink trajectories: cameras following a sink, sinks drawn between dumps
     t0 = time.perf_counter()

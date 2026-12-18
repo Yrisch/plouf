@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: CECILL-2.1
 # plouf is licensed under the CeCILL 2.1 License, see LICENSE for more information
 
-"""The numpy SPH renderer (render/sph.py), the fallback without shamrock."""
+"""The native SPH renderer (scenes/native/sph.py, kernels/sph.py), for when shamrock is not installed."""
 
 import math
 import multiprocessing as mp
@@ -15,7 +15,8 @@ import pytest
 from conftest import NGAS, sink_pos
 
 from plouf.path.camera import CamState, pixel_size, project
-from plouf.render import sph
+from plouf.kernels.sph import SUPPORT, kernel_column
+from plouf.scenes.native import sph
 
 CAM = CamState(pos=[0, -20, 0], target=[0, 0, 0], up=[0, 0, 1], fov=20)
 
@@ -42,17 +43,17 @@ def exact_column(pos, h, state, nx, ny):
     rel = np.asarray(pos, float) - state.pos
     out = np.zeros((ny, nx))
     for i in range(len(rel)):
-        out += sph.kernel_column(ray_distance(rel[i : i + 1], rays)[0] / h[i]) / h[i] ** 2
+        out += kernel_column(ray_distance(rel[i : i + 1], rays)[0] / h[i]) / h[i] ** 2
     return out
 
 
 def test_column_kernel_integrates_to_one():
-    q = np.linspace(0, sph.SUPPORT, 4001)
-    F = sph.kernel_column(q)
+    q = np.linspace(0, SUPPORT, 4001)
+    F = kernel_column(q)
     assert np.trapezoid(F * 2 * np.pi * q, q) == pytest.approx(1.0, abs=1e-4)
     assert F[-1] == 0 and np.all(np.diff(F) <= 1e-12)  # decreasing to zero at the support
     # through the centre: twice the integral of the M4 kernel along a radius, 3 / (2 pi) h^-2
-    assert sph.kernel_column(0.0) == pytest.approx(3 / (2 * np.pi), rel=1e-3)
+    assert kernel_column(0.0) == pytest.approx(3 / (2 * np.pi), rel=1e-3)
 
 
 @pytest.mark.parametrize("h", [1e-4, 0.005, 0.05, 0.3, 1.0])
@@ -112,7 +113,7 @@ def test_column_to_points_matches_brute_force(fov):
         ray = (p - st.pos) / np.linalg.norm(p - st.pos)
         b = np.linalg.norm(np.cross(rel, ray), axis=1)
         ok = (z > 1e-3) & (z < (p - st.pos) @ d)
-        ref.append(np.sum(sph.kernel_column(b[ok] / h[ok]) / h[ok] ** 2))
+        ref.append(np.sum(kernel_column(b[ok] / h[ok]) / h[ok] ** 2))
     np.testing.assert_allclose(got, ref, rtol=1e-3)  # the renderer's kernel table vs np.interp
     assert got.max() > 0
 
@@ -136,7 +137,7 @@ def test_wide_angle_columns_are_exact_off_axis():
 
 @pytest.fixture
 def scene(sim):
-    sc = sph.NumpyScene()
+    sc = sph.NativeSPHScene()
     assert sc.load(sim.dumps[1]) and not sc.load(sim.dumps[1])  # loaded once
     return sc
 
@@ -160,9 +161,9 @@ def test_scene_column_holds_the_gas_mass(scene):
     assert sig.sum() * pixel_size(st, 60.0, 200) ** 2 == pytest.approx(scene.npart * 1e-3, rel=0.02)
 
 
-def test_frame_renderer_with_the_numpy_scene(scene):
+def test_frame_renderer_with_the_native_scene(scene):
     from plouf.path.campath import DEFAULT_LOOK
-    from plouf.render.backend import FrameRenderer
+    from plouf.render.frame import FrameRenderer
 
     st = CamState(pos=[0, -4, 1], target=[0, 0, 0], up=[0, 0, 1], extinction=1.0)
     tm = {}
@@ -172,29 +173,33 @@ def test_frame_renderer_with_the_numpy_scene(scene):
 
 
 def test_make_scene(monkeypatch):
-    from plouf.render import backend
+    from plouf import scenes
+    from plouf.scenes import shamrock
 
-    assert isinstance(backend.make_scene("numpy"), sph.NumpyScene)
+    sc = scenes.make_scene("native")
+    assert isinstance(sc, sph.NativeSPHScene) and sc.kind == "sph"
 
     def no_shamrock(cfg="0:0", loglevel=0):
         raise ImportError("No module named 'shamrock'")
 
-    monkeypatch.setattr(backend, "init_shamrock", no_shamrock)
-    assert backend.make_scene("auto").name == "numpy"  # the fallback
+    monkeypatch.setattr(shamrock, "init_shamrock", no_shamrock)
+    assert scenes.make_scene("auto").name == "native"  # the fallback
     with pytest.raises(ImportError):
-        backend.make_scene("shamrock")
+        scenes.make_scene("shamrock")
     with pytest.raises(ValueError):
-        backend.make_scene("povray")
+        scenes.make_scene("povray")
+    for engine, kind in scenes.SCENES:  # the registry names real classes
+        assert scenes.scene_class(engine, kind).kind == kind
 
 
 def test_render_process_without_shamrock(sim):
-    """The editor's render process with the numpy backend: spawned from the package, answers a render."""
+    """The editor's render process with the native engine: spawned from the package, answers a render."""
     from plouf.path.campath import DEFAULT_LOOK
-    from plouf.render.backend import server_main
+    from plouf.render.server import server_main
 
     ctx = mp.get_context("spawn")
     conn, child = ctx.Pipe()
-    proc = ctx.Process(target=server_main, args=(child, "0:0", 500, "numpy"), daemon=True)
+    proc = ctx.Process(target=server_main, args=(child, "0:0", 500, "native"), daemon=True)
     proc.start()
     try:
         st = CamState(pos=[0, -4, 1], target=[0, 0, 0], up=[0, 0, 1])
@@ -206,9 +211,9 @@ def test_render_process_without_shamrock(sim):
             m = conn.recv()
             got[m["type"]] = m
         assert "error" not in got, got.get("error", {}).get("msg")
-        assert got["backend"]["name"] == "numpy"
+        assert got["engine"]["name"] == "native"
         assert got["loaded"]["sample"].shape == (500, 3)
-        assert got["frame"]["rgb"].shape == (36, 64, 3) and got["frame"]["info"]["backend"] == "numpy"
+        assert got["frame"]["rgb"].shape == (36, 64, 3) and got["frame"]["info"]["engine"] == "native"
         conn.send({"cmd": "quit"})
         proc.join(30)
     finally:
@@ -226,7 +231,7 @@ def test_movie_render_without_shamrock(sim, tmp_path, monkeypatch):
     f = tmp_path / "p.json"
     p.save(f)
     out = tmp_path / "frames"
-    monkeypatch.setattr(sys, "argv", ["plouf render", str(f), "--out", str(out), "--backend", "numpy"])
+    monkeypatch.setattr(sys, "argv", ["plouf render", str(f), "--out", str(out), "--engine", "native"])
     render_movie.main()
     assert sorted(os.listdir(out)) == [f"frame_{i:05d}.png" for i in range(p.n_frames)]
 
@@ -244,12 +249,12 @@ def test_huge_particle_and_camera_inside_the_gas():
 
 def test_render_process_drops_stale_renders_but_not_exports(sim):
     from plouf.path.campath import DEFAULT_LOOK
-    from plouf.render.backend import server_main
+    from plouf.render.server import server_main
 
     ctx = mp.get_context("spawn")
     conn, child = ctx.Pipe()
     gen = ctx.Value("i", 1)  # the view changed since generation 0
-    proc = ctx.Process(target=server_main, args=(child, "0:0", 500, "numpy", gen), daemon=True)
+    proc = ctx.Process(target=server_main, args=(child, "0:0", 500, "native", gen), daemon=True)
     proc.start()
     try:
         st = CamState(pos=[0, -4, 1], target=[0, 0, 0], up=[0, 0, 1]).to_dict()
@@ -271,8 +276,8 @@ def test_render_process_drops_stale_renders_but_not_exports(sim):
             proc.terminate()
 
 
-def test_the_numpy_renderer_checks_for_cancellation_while_rendering():
-    from plouf.render.backend import Cancelled
+def test_the_native_renderer_checks_for_cancellation_while_rendering():
+    from plouf.scenes import Cancelled
 
     rng = np.random.default_rng(6)
     pos = rng.normal(size=(200_000, 3))

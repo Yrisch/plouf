@@ -1,0 +1,172 @@
+# plouf: camera paths through SPH simulations, rendered with shamrock
+# Copyright (c) 2026 the plouf authors
+# SPDX-License-Identifier: CECILL-2.1
+# plouf is licensed under the CeCILL 2.1 License, see LICENSE for more information
+
+"""
+The instant views (viewfinder proxy, world view): column density estimates from a
+sample of the gas and their colours, approximate on purpose for speed: float32
+projection and grids, colours from tables indexed by the float32 bits of the column.
+Never imported by a real render (render/frame.py, render/server.py, render_movie: they
+go through compose's exact path; tested).
+"""
+
+import math
+
+import numpy as np
+from scipy.ndimage import gaussian_filter
+
+from ..kernels import splat as ksplat
+from ..path.camera import ZNEAR, pixel_size, project
+from .compose import _quantize, disc_cover, gas_index, lut, lut8, sink_discs
+
+
+
+def splat_column(pts, weights, state, nx, ny, smooth=0.7):
+    """
+    Cheap column density estimate from a particle subsample: each particle deposits
+    weight / (pixel area at its depth) in its pixel. Same units as the real render
+    if weights are particle masses in Msun and positions in code units with the
+    area converted by the caller.
+    """
+    sx, sy, z = project(state, pts, nx, ny)
+    ok = (z > ZNEAR) & (sx >= 0) & (sx < nx) & (sy >= 0) & (sy < ny)
+    ix = sx[ok].astype(np.int64)
+    iy = sy[ok].astype(np.int64)
+    area = pixel_size(state, z[ok], ny) ** 2
+    w = weights[ok] if np.ndim(weights) else np.full(ix.shape, float(weights))
+    img = np.bincount(iy * nx + ix, weights=w / area, minlength=nx * ny).reshape(ny, nx)
+    if smooth:
+        img = gaussian_filter(img, smooth)
+    return img
+
+SPLAT_SIGMA_H = 0.548  # Gaussian with the second moment of the M4 column kernel, in smoothing lengths
+SPLAT_SIGMA_MIN = 0.7  # px: the smallest blur (unresolved particles)
+
+
+def splat_sph(pts, h, weights, state, nx, ny, dtype=np.float64):
+    """
+    Column density estimate from a particle subsample with smoothing lengths (the proxy
+    sample's, grown for the sampling): each particle is a Gaussian of its kernel's width
+    on screen (at least SPLAT_SIGMA_MIN px), sharp where the gas is dense and smooth where
+    it is diffuse, at any resolution. Particles are sorted by width into classes a factor
+    sqrt(2) apart, each deposited (bilinear) on a grid where its width is 0.7-1.4 px
+    (halving the resolution per factor 2) and blurred once per class; the grids are
+    upsampled and summed. Much cheaper than the native renderer's kernel splatting (a few
+    ms for 400k particles in a full HD frame), within ~0.1 dex of it. Units as splat_column.
+    The per particle pass (projection in float32, as project() does with the lens shift,
+    culling, classes, deposit) is kernels/splat.py; grids are float32, dtype the result's.
+    """
+    d, r, u = state.basis()
+    nlev = max(0, int(math.log2(max(nx, ny) / 8)))
+    grids = ksplat.class_grids(
+        pts, h, weights, np.concatenate((d, r, u)), state.pos, 0.5 * nx * (1.0 - state.shift), 0.5 * ny,
+        ny / (2 * math.tan(math.radians(state.fov) / 2)), ZNEAR, nx, ny, nlev, SPLAT_SIGMA_H, SPLAT_SIGMA_MIN,
+    )  # fmt: skip
+    acc = None
+    for L in range(nlev, -1, -1):  # coarse to fine: upsample what is accumulated, add this level
+        mx, my = -(-nx // 2**L), -(-ny // 2**L)
+        if acc is not None:
+            acc = _upsample2(acc)[:my, :mx]
+        for k in (0, 1):
+            img = grids[2 * L + k]
+            if img is None:
+                continue
+            s_level = SPLAT_SIGMA_MIN * 2 ** ((k + 0.5) / 2) if L else SPLAT_SIGMA_MIN * 1.2
+            gaussian_filter(img, math.sqrt(max(s_level**2 - 0.17, 0.0)), output=img, truncate=3.0)  # bilinear adds ~0.4 px
+            if acc is None:
+                acc = img
+            else:
+                acc += img
+    return acc.astype(dtype, copy=False) if acc is not None else np.zeros((ny, nx), dtype)
+
+
+def _upsample2(a):
+    """Linear upsampling by 2 of a pixel grid (pixel centres aligned as scipy zoom grid_mode), edges held."""
+    p = np.pad(a, 1, mode="edge")
+    rows = np.empty((2 * a.shape[0], p.shape[1]), a.dtype)
+    rows[0::2] = 0.75 * p[1:-1] + 0.25 * p[:-2]
+    rows[1::2] = 0.75 * p[1:-1] + 0.25 * p[2:]
+    out = np.empty((rows.shape[0], 2 * a.shape[1]), a.dtype)
+    out[:, 0::2] = 0.75 * rows[:, 1:-1] + 0.25 * rows[:, :-2]
+    out[:, 1::2] = 0.75 * rows[:, 1:-1] + 0.25 * rows[:, 2:]
+    return out
+
+
+_LUTS32 = {}
+
+
+def lut32(name):
+    """The colormap of lut8 packed as 0xffRRGGBB uint32 (QImage Format_RGB32): one gather per pixel instead of three."""
+    if name not in _LUTS32:
+        c = lut8(name).astype(np.uint32)
+        _LUTS32[name] = np.uint32(0xFF000000) | (c[:, 0] << 16) | (c[:, 1] << 8) | c[:, 2]
+    return _LUTS32[name]
+
+
+# the instant views' colour index, without a log per pixel: a table indexed by the top
+# FAST_BITS bits of the float32 column (sign, exponent, the first mantissa bits), each entry
+# gas_index of the middle of its bucket. Buckets are 2^-(FAST_BITS - 9) wide in relative
+# terms (~1e-4 dex): a pixel is at most one colormap step off, on a step boundary only.
+FAST_BITS = 21
+_FAST_SHIFT = 32 - FAST_BITS
+_FAST_TABLES = {}  # (kind, clim[, cmap]) -> table, a few kept (rebuilt in ~30 ms when the colour range changes)
+
+
+def _fast_table(key, build):
+    t = _FAST_TABLES.get(key)
+    if t is None:
+        if len(_FAST_TABLES) >= 8:
+            _FAST_TABLES.pop(next(iter(_FAST_TABLES)))
+        t = _FAST_TABLES[key] = build()
+    return t
+
+
+def _index_table(clim):
+    def build():
+        mid = (np.arange(2**FAST_BITS, dtype=np.uint32) << _FAST_SHIFT) | np.uint32(1 << (_FAST_SHIFT - 1))
+        with np.errstate(invalid="ignore"):
+            return gas_index(mid.view(np.float32).astype(np.float64), clim)  # negative and NaN buckets: index 0
+
+    return _fast_table(("index", tuple(clim)), build)
+
+
+def _colour_table(clim, cmap):
+    return _fast_table(("rgb32", tuple(clim), cmap), lambda: lut32(cmap)[_index_table(clim)])
+
+
+def _fast_bits(sigma):
+    """Bucket of each pixel in the fast tables: the top FAST_BITS bits of its float32 value."""
+    return np.ascontiguousarray(sigma, dtype=np.float32).view(np.uint32) >> np.uint32(_FAST_SHIFT)
+
+
+def gas_index_fast(sigma, clim):
+    """
+    gas_index for the instant views only (a table lookup, no log: ~10x faster on a full HD
+    frame): a pixel can be one colormap step away from gas_index. Never for the renders.
+    """
+    return _index_table(clim)[_fast_bits(sigma)]
+
+
+def proxy_frame(sigma, state, look, sinks=None):
+    """
+    The viewfinder proxy's frame: (ny, nx) uint32 0xffRRGGBB pixels (QImage Format_RGB32).
+    compose()'s instant path with the packed pixels read straight from a table indexed by
+    the float32 bits of the column (gas_index_fast, no log per pixel): ~10x cheaper on a
+    full HD frame. Pixels are those of compose except where the index is one step off (on a
+    colormap step boundary). Approximate on purpose: never for a real render (compose).
+    """
+    ny, nx = sigma.shape
+    show_gas = look.get("show_gas", True)
+    bits = _fast_bits(sigma) if show_gas else None
+    out = _colour_table(state.clim, look["cmap"])[bits] if show_gas else np.full((ny, nx), 0xFF000000, np.uint32)
+    if look.get("show_cores", True) and sinks is not None and len(sinks["core_pos"]):
+        sx, sy, rad, col = sink_discs(state, look, sinks, nx, ny)
+        pix, T = disc_cover(ny, nx, sx, sy, rad)
+        if show_gas:
+            bg = lut(look["cmap"])[_index_table(state.clim)[bits.reshape(-1)[pix]]].astype(np.float64)
+        else:
+            bg = np.zeros((len(pix), 3))
+        c = _quantize(np.asarray(col, dtype=float) + (bg - np.asarray(col, dtype=float)) * T[:, None]).astype(np.uint32)
+        out.reshape(-1)[pix] = np.uint32(0xFF000000) | (c[:, 0] << 16) | (c[:, 1] << 8) | c[:, 2]
+    return out
