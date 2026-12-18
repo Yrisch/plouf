@@ -11,35 +11,35 @@
 plouf (French for *splash*) has two modes, switched in the **Mode** menu (Ctrl+1 / Ctrl+2):
 a [view mode](#view-mode) to navigate through the dumps, the default, and a
 [movie editor](#movie-editor) to build keyframed camera paths, opened by `--path` or
-when you open a camera path. The renders use shamrock, or a numpy SPH renderer when
-shamrock is not installed (see [Rendering without shamrock](#rendering-without-shamrock)).
+when you open a camera path. The renders use shamrock, or plouf's own native renderer
+when shamrock is not installed (see [Rendering without shamrock](#rendering-without-shamrock)).
 
 Working on the code (or letting an AI agent do it)? Read [`CLAUDE.md`](CLAUDE.md) first:
 architecture, invariants of the path interpolation, how to extend and test.
 
 ## Installation
 
-plouf is pure Python; nothing to compile besides shamrock itself, which is optional.
+plouf is Python (its heavy loops are compiled by numba at first use); nothing to build
+besides shamrock itself, which is optional.
 
 1. **Build shamrock with its python module** (see the shamrock documentation). The build
    directory must contain `pysham/` and the `libsham*.so` libraries. The launcher looks
    for it in `../../build` (plouf sitting in `<shamrock>/tmp/plouf`); otherwise set
-   `SHAMROCK_BUILD`. Without shamrock, plouf still runs: the renders use the numpy SPH
-   renderer (slower, see [Rendering without shamrock](#rendering-without-shamrock)) and
-   the launcher says so at start.
+   `SHAMROCK_BUILD`. Without shamrock, plouf still runs: the renders use the native
+   renderer (see [Rendering without shamrock](#rendering-without-shamrock)) and the
+   launcher says so at start.
 2. **Create a python environment** with the dependencies. Use the same python version
    as the one shamrock was built against, or `import shamrock` will fail (plouf then
-   falls back to the numpy renderer):
+   falls back to the native renderer):
 
    ```bash
    python3 -m venv ~/venvs/plouf
-   ~/venvs/plouf/bin/pip install numpy scipy matplotlib pillow PyQt6 pytest
-   ~/venvs/plouf/bin/pip install numba   # optional: faster proxy, numpy renderer, stars and compositing
+   ~/venvs/plouf/bin/pip install numpy scipy numba matplotlib pillow PyQt6 pytest
    ```
 
-   `ffmpeg` on the `PATH` is only needed for `render --mp4`. With numba, the first start
-   compiles its kernels (~10 s, cached in `src/plouf/render/__pycache__` afterwards; see
-   [numpy or numba](#numpy-or-numba)).
+   `ffmpeg` on the `PATH` is only needed for `render --mp4`. The first start compiles
+   plouf's kernels with numba (~10 s, cached in `src/plouf/kernels/__pycache__`, or in a
+   user cache directory if that is not writable).
 3. **Tell the launcher which python to use.** It runs `$PLOUF_PYTHON`, or `python3`
    from the `PATH` when it is not set (so an activated venv works):
 
@@ -165,9 +165,11 @@ The fast readers (gas sample for the proxy, sinks for the trajectories) are plug
 `src/plouf/data/readers.py` defines `DumpReader` (`read_gas`, `read_sinks`) and the `READERS`
 registry. `phantom` is the only one so far and the default; the format is stored in the
 path file (`"format"`) and can be set with `--format`. Supporting another code (gadget,
-shamrock dumps, ...) means adding a reader there. The real renders load the dumps
-through shamrock (`src/plouf/render/backend.py`), or, without shamrock, with this
-reader (`src/plouf/render/sph.py`).
+shamrock dumps, ...) means adding a reader there. Each reader also says which kind of
+data its dumps hold (`kind`: `sph` today; AMR or moving mesh data would be new kinds,
+with their own scenes). The real renders load the dumps through a *scene*
+(`src/plouf/scenes/`): shamrock's (`scenes/shamrock/sph.py`), or, without shamrock, the
+native one, which reads the whole dump with this reader (`scenes/native/sph.py`).
 
 ## Following a star or a core
 
@@ -237,12 +239,12 @@ camera stays level; only a roll (Q/E) changes it.
 ## Rendering
 
 * gas: `model.render_column_integ("rho")` with `shamrock.math.Camera3d_f64_3`, log Σ in M☉/pc²
-  (or the numpy SPH renderer, below).
+  (or the native SPH renderer, below).
 * stars (sinks with accretion radius < 0.01 pc), in true colour:
   * luminosity, radius, temperature from the mass (main sequence relations); black body
     through the CIE 1931 colour matching functions → linear sRGB (a lookup table in T);
   * flux at the true distance from the camera, dimmed by the gas column between camera and
-    star (two shamrock half-ray integrals, or the numpy renderer's kernel sum, Cardelli
+    star (two shamrock half-ray integrals, or the native renderer's kernel sum, Cardelli
     extinction at the sRGB wavelengths,
     `extinction` multiplier per key);
   * analytic PSF stamped at each star's sub-pixel position: Moffat core (FWHM 1.6 px on a
@@ -281,35 +283,25 @@ camera stays level; only a roll (Q/E) changes it.
 
 ### Rendering without shamrock
 
-`--backend auto|shamrock|numpy` (editor and `render`, default `auto`): `auto` uses
-shamrock when its python module imports, the numpy SPH renderer (`render/sph.py`)
-otherwise. The panel of the view mode and the HUD say which one renders.
+`--engine auto|shamrock|native` (editor and `render`, default `auto`): `auto` uses
+shamrock when its python module imports (and it can render the dumps' kind of data),
+plouf's native renderer otherwise. The panel of the view mode and the HUD say which one
+renders.
 
-The numpy renderer reads the gas with the fast reader and splats each particle's M4
-kernel integrated along the line of sight of each pixel, as splash does, with the exact
-perspective (the distance from the particle to each pixel's ray). Kernels wider than a
-few pixels are drawn on coarser grids and upsampled, so the cost per particle is bounded.
-Its images match shamrock's to ~1% (median 0.001 dex on a 2M particle dump, from outside
-and from inside the cloud; `tests/test_shamrock.py`). The star extinction integrates the
-same kernels between the camera and each star. It runs on the CPU (a few threads): about
-2-3 s for 2M particles at 640×360, 5 s at 1080p, so lower the view mode's *render size*
-or the editor's *preview width* for snappier previews. Only Phantom dumps are rendered
-through shamrock; the numpy renderer renders any format with a fast reader. With numba
-(below) it uses all the cores: ~1.3 s for 2.5M particles at 1080p.
+The native SPH renderer (`scenes/native/sph.py`) reads the gas with the fast reader and
+splats each particle's M4 kernel integrated along the line of sight of each pixel, as
+splash does, with the exact perspective (the distance from the particle to each pixel's
+ray). Kernels wider than a few pixels are drawn on coarser grids and upsampled, so the
+cost per particle is bounded. Its images match shamrock's to ~1% (median 0.001 dex on a
+2M particle dump, from outside and from inside the cloud; `tests/test_shamrock.py`). The
+star extinction integrates the same kernels between the camera and each star. It runs on
+the CPU, compiled with numba on all the cores: ~1.3 s for 2.5M particles at 1080p (16
+cores), less than 0.1 s for a few 100k particles. Lower the view mode's *render size* or
+the editor's *preview width* for snappier previews of big dumps. Only Phantom dumps are
+rendered through shamrock; the native renderer renders any format with a fast reader.
 
-### numpy or numba
-
-`--compute auto|numpy|numba` (editor and `render`, default `auto`, or `$PLOUF_COMPUTE`):
-the heavy loops (proxy splat, numpy renderer stamps and upsampling, star PSF table, star
-stamps and stretch, colour mapping and compositing) run either in numpy or in numba
-kernels (`render/numba_kernels.py`); `auto` takes numba when it is installed. Both give
-the same images: the numba renderer differs from numpy by float rounding only (~1e-7 of
-the peak, the summation order), stars and compositing are identical. Measured on a 16 core
-machine, numpy → numba: numpy renderer 1080p 5.5 s → 1.3 s (2.5M particles), 2.2 s →
-0.07 s (a few 100k particles, 1915 stars); star PSF table 1.9 s → 0.3 s, star layer
-365 → 34 ms; compositing 55-140 ms → 3-11 ms; view mode drag ~25 → ~60 fps. The panel of
-the view mode says "· numba" when the renders use it. shamrock renders are unaffected
-(only the compositing and stars around them speed up).
+The other heavy loops (proxy splat, star PSF and stamps, colour mapping and compositing)
+are numba kernels too (`src/plouf/kernels/`), for any engine.
 
 ### Star exposure
 
@@ -375,8 +367,10 @@ src/plouf/
   constants.py          units, star / core threshold
   path/                 camera.py (camera maths, projection), campath.py (keys, interpolation, following, files)
   data/                 readers.py (fast dump readers), sinktracks.py (sink trajectories), proxycache.py (proxy samples)
-  render/               compose.py (gas, cores, labels), stars.py (star layer), sph.py (numpy SPH renderer),
-                        backend.py (shamrock scene, backend choice, render process)
+  kernels/              numba kernels: sph.py (SPH stamps), splat.py (proxy), image.py (colours), stars.py (PSF)
+  scenes/               a dump rendered as columns: shamrock/ (through shamrock), native/ (plouf's own renderers)
+  render/               compose.py (gas, cores, labels), stars.py (star layer), proxy.py (instant views),
+                        frame.py (full frame), server.py (the editor's render process)
   gui/                  app.py (main window, modes), viewmode (view mode), worldview, viewfinder, timeline, inspectors,
                         workers, keymaps, qtutil
   render_movie.py       batch renderer (./plouf render)
@@ -386,7 +380,7 @@ tests/                  pytest suite, with a writer of small synthetic Phantom d
 ## Tests
 
 ```bash
-./plouf test                                 # everything that needs neither shamrock nor a dump (numpy renderer included)
+./plouf test                                 # everything that needs neither shamrock nor a dump (native renderer included)
 PLOUF_TEST_DUMP=../esc_00500 ./plouf test    # + the shamrock tests on a real dump
 ./plouf test -m "not gui"                    # without the (offscreen) editor tests
 ```
@@ -394,10 +388,10 @@ PLOUF_TEST_DUMP=../esc_00500 ./plouf test    # + the shamrock tests on a real du
 The tests run on small synthetic Phantom dumps (`tests/phantom.py`): camera maths, the serial
 interpolation (adding / editing a key only changes the path next to it, holds, ease,
 no overshoot), following sinks, the dump reader, sink tracks, the proxy sample and cache,
-the star photometry / PSF / stretch / auto exposure, compositing, the numpy renderer
-(against the exact kernel integrals, and in the render process), and the editor in both
+the star photometry / PSF / stretch / auto exposure, compositing, the numba kernels, the
+native renderer (against the exact kernel integrals, and in the render process), and the editor in both
 modes (offscreen, with a stub of the render process). `pytest` is the only extra
-dependency. With `PLOUF_TEST_DUMP` and shamrock, the numpy renderer is also compared to
+dependency. With `PLOUF_TEST_DUMP` and shamrock, the native renderer is also compared to
 shamrock on that dump.
 
 ## License

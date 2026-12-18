@@ -3,63 +3,91 @@
 Guidance for AI coding agents (and humans) changing this code. User-facing docs are in
 `README.md`; this file covers architecture, invariants and how to test.
 
-plouf explores Phantom SPH dumps (view mode, the default) and builds camera paths
-through them in a Qt editor (movie editor), rendered into movies. The column density
-backend is shamrock (python module `shamrock`, from `<shamrock build>/pysham`) or, when
-it does not import, a numpy SPH renderer (`render/sph.py`). Pure Python: numpy, scipy,
-matplotlib, Pillow, PyQt6, optionally shamrock; pytest for the tests.
+plouf explores simulation dumps (view mode, the default) and builds camera paths
+through them in a Qt editor (movie editor), rendered into movies. Today the data are
+Phantom SPH dumps, but **SPH is one paradigm of many**: AMR grids or moving meshes must
+be able to slot in (see "Adding a data paradigm"). Column densities come from a *scene*
+(`scenes/`), rendered by an *engine*: shamrock (python module `shamrock`, from
+`<shamrock build>/pysham`) or plouf's own native renderers (numba). Python: numpy,
+scipy, numba, matplotlib, Pillow, PyQt6, optionally shamrock; pytest for the tests.
 
 ## Running
 
 ```bash
 ./plouf dumps...  [--path p.json] [--sycl 0:0] [--sample 400000] [--format phantom]
-                  [--proxy-cache 1024] [--keyboard qwerty|azerty] [--backend auto|shamrock|numpy]
-                  [--compute auto|numpy|numba]
-./plouf render p.json [--scale 0.5] [--frames a:b] [--mp4 out.mp4] [--sycl 0:0] [--backend ...] [--compute ...]
+                  [--proxy-cache 1024] [--keyboard qwerty|azerty] [--engine auto|shamrock|native]
+./plouf render p.json [--scale 0.5] [--frames a:b] [--mp4 out.mp4] [--sycl 0:0] [--engine ...]
 ./plouf test [pytest options]
 ```
 
 The launcher puts `src/` and `$SHAMROCK_BUILD/pysham` (default `../../build`) on
 `PYTHONPATH`, the build on `LD_LIBRARY_PATH`, and runs `$PLOUF_PYTHON` (default:
 `python3` on `PATH`) with `-m plouf.gui.app`, `-m plouf.render_movie` or
-`-m pytest`. Without `pysham/` it warns and runs anyway (numpy renderer). Nothing is
-compiled here; shamrock, if used, must already be built (README, "Installation").
+`-m pytest`. Without `pysham/` it warns and runs anyway (native renderer). Nothing is
+built here (numba compiles the kernels at first use and caches them); shamrock, if
+used, must already be built (README, "Installation").
 Without `--path` the window opens in the view mode, with it in the movie editor.
 
 ## Layout
+
+```
+src/plouf/
+  constants.py, path/      camera, camera paths: no data paradigm
+  data/                    dump readers (DumpReader.kind: the paradigm), sink tracks, proxy cache
+  kernels/                 the heavy loops, numba, one implementation each, by domain
+  scenes/                  a dump loaded and rendered as columns: interface + registry
+    shamrock/<kind>.py     through shamrock, one module per shamrock solver
+    native/<kind>.py       plouf's own renderers
+  render/                  images from columns and sinks: no data paradigm
+  gui/                     the Qt window
+  render_movie.py          batch renderer
+```
 
 | module | role | may import |
 |---|---|---|
 | `constants.py` | units (cgs), `SINK_MODES`, `STAR_MAX_RACC_PC` (default star / core threshold of the cluster mode) | — |
 | `path/camera.py` | `CamState`, camera maths (`basis`, orbit/turntable/look/level, `_keep_hint`), `project`, `unproject_delta`, `frustum_corners`, `stereo_eyes` | numpy |
 | `path/campath.py` | `SerialHermite`, `Smoothstep`, `Keyframe`, `CameraPath` (keys → state at t, following, `retime_segment`), `make_orbit`, `DEFAULT_LOOK` | path |
-| `data/readers.py` | fast partial dump readers: `DumpReader`, `PhantomReader`, `READERS`, `get_reader` | numpy |
+| `data/readers.py` | fast partial dump readers: `DumpReader` (`name`, `kind`), `PhantomReader`, `READERS`, `get_reader` | numpy |
 | `data/sinktracks.py` | `SinkTracks`: every sink in every dump, Hermite positions, `raw_at` / `sinks_at(dump, look)`, `split_sinks` (sink modes), npz cache in `~/.cache/plouf/` | data, constants |
 | `data/proxycache.py` | `proxy_sample` (fixed-rank gas sample with grown smoothing lengths), `ProxyCache` (LRU, prefetch by reader threads, in worker processes for the editor) | data, constants |
-| `render/compose.py` | gas colormap, proxy `splat_sph` (adaptive, with h) / `splat_column`, sink discs (`disc_cover`), label, `compose` (renders, exact), `proxy_frame` (viewfinder only, float32 index), `save_png` | path, numpy/scipy/matplotlib/PIL |
-| `render/stars.py` | `StarLight` (photometry, PSF, stretch, dots, auto exposure), `star_exposure` | path |
-| `render/sph.py` | numpy SPH renderer: `column_render`, `column_to_points`, `NumpyScene` (`SimScene` interface), `classify_sinks` | path, data, constants, numpy/scipy |
-| `render/accel.py` | compute switch `numpy` / `numba` (`set_compute`, `use_numba`, `kernels`), per process, `$PLOUF_COMPUTE` | — |
-| `render/numba_kernels.py` | numba versions of the heavy loops (proxy splat, SPH stamps / whole / upsampling, PSF table, star stamps, stretch, gas index, colour gather / shade), imported only through `accel.kernels()` | numba, numpy, scipy |
-| `render/backend.py` | `SimScene` (shamrock load + column renders), `make_scene` (backend choice, numpy fallback), `FrameRenderer`, `server_main` (render process) | shamrock, everything above |
-| `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `viewmode` (`ViewMode`, `ViewCanvas`, `ViewPanel`), `worldview`, `viewfinder`, `timeline`, `inspectors` (panels, dialogs), `workers` (render process client, tracks thread, `LatestWorker` for the proxy), `keymaps`, `qtutil` | everything |
-| `render_movie.py` | batch renderer | path, data, render |
+| `kernels/sph.py` | M4 column kernel (`kernel_column`, `F_Q2` table, `stamp_q2`), `deposit_stamps` (any widths, bands of rows in parallel), `deposit_whole` | numpy, numba |
+| `kernels/splat.py` | the proxy splat's per point pass (`class_grids`: project, size class, bilinear deposit; serial, nogil) | numpy, numba |
+| `kernels/image.py` | `upsample_add` (cubic, as scipy zoom), `gas_index`, `gather`, `shade` | numpy, scipy, numba |
+| `kernels/stars.py` | `moffat`, `psf`, `psf_table`, `stamp_stars`, `stretch` | numpy, numba |
+| `scenes/__init__.py` | the scene interface (docstring), `ENGINES`, `SCENES` registry (engine, kind) → class, `make_scene`, `Cancelled`, `alive_sinks` | data |
+| `scenes/shamrock/` | `init_shamrock` (the only `import shamrock`, lazy); `sph.py`: `ShamrockSPHScene` (Phantom dump in a shamrock SPH model) | shamrock, path, scenes |
+| `scenes/native/sph.py` | `column_render`, `column_to_points`, `NativeSPHScene` | kernels, path, data, scenes |
+| `render/compose.py` | colormaps, `gas_index`, sink discs (`disc_cover`, `sink_discs`), label, `compose` (exact), `save_png` | kernels, path |
+| `render/proxy.py` | instant views only: `splat_column`, `splat_sph`, float-bits colour tables (`gas_index_fast`, `lut32`), `proxy_frame` | kernels, path, compose |
+| `render/stars.py` | `StarLight` (photometry, PSF look constants, stretch, dots, auto exposure), `star_exposure` | kernels, path |
+| `render/frame.py` | `FrameRenderer`: scene column + sinks + stars + `compose` | render, data |
+| `render/server.py` | `server_main` (the editor's render process) | scenes, render, data |
+| `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `viewmode` (`ViewMode`, `ViewCanvas`, `ViewPanel`), `worldview`, `viewfinder`, `timeline`, `inspectors` (panels, dialogs), `workers` (render process client `Backend`, tracks thread, `LatestWorker` for the proxy), `keymaps`, `qtutil` | everything (of `scenes/`: `ENGINES` only, never a scene) |
+| `render_movie.py` | batch renderer | path, data, scenes, render |
 
-Imports inside the package are relative. Keep `path/`, `data/`, `render/compose.py`,
-`render/stars.py`, `render/sph.py` free of Qt and of shamrock (only `render/backend.py`
-imports shamrock, lazily), so they stay importable and testable without either.
+Imports inside the package are relative. Dependency rules:
+* only `scenes/shamrock/` imports shamrock, lazily; the GUI process never does;
+* nothing outside `gui/` imports Qt;
+* `kernels/` imports only numpy, scipy and numba: no camera, look or scene (callers turn
+  them into numbers), so kernels serve any paradigm;
+* `path/`, `render/` and the GUI know no paradigm: they see columns, samples and sinks;
+  what is specific to SPH lives in `data/readers.py`, `data/proxycache.py`,
+  `kernels/sph.py` and `scenes/*/sph.py`;
+* the real-render path (`render/frame.py`, `render/server.py`, `render_movie.py`,
+  `scenes/`) never imports `render/proxy.py` (tested).
 
 ## Processes and threads (editor)
 
-* **Render process**: shamrock (or the numpy renderer) runs in a separate
-  `multiprocessing` *spawn* process (`render.backend.server_main`) talking over a `Pipe`.
+* **Render process**: the scene (shamrock or native) runs in a separate
+  `multiprocessing` *spawn* process (`render.server.server_main`) talking over a `Pipe`.
   Requests are dicts (`{"cmd": "render"|"tracks"|"quit", ...}`, renders carry the dump
   `format`); the server drains the pipe and only serves the latest render request (stale
-  ones are dropped, except `keep` exports), and first replies `{"type": "backend", "name"}`.
+  ones are dropped, except `keep` exports), and first replies `{"type": "engine", "name"}`.
   A render in progress is cancelled when the view it is for is gone: `Viewfinder`
   (`_drop_stale_render`, at paint) calls `Backend.cancel()`, which bumps a shared
-  generation counter; the server's `check()` (between steps, and between chunks in the
-  numpy renderer) raises `Cancelled` for older non-`keep` requests and replies
+  generation counter; the server's `check()` (between steps, and between chunks of
+  particles in the native renderer) raises `Cancelled` for older non-`keep` requests and replies
   `{"type": "cancelled", "id"}`. The process runs at `RENDER_NICE`. Never import or call
   shamrock in the GUI process.
 * **Modes**: `Editor` holds a `QStackedWidget` with the view mode (`ViewMode`) and the
@@ -116,8 +144,9 @@ imports shamrock, lazily), so they stay importable and testable without either.
    dead sinks keep their slot with mass ≤ 0). Positions between dumps come from
    `SinkTracks` (Hermite with velocities) both in the editor and in renders, so a
    followed sink is exactly where the camera expects it.
-6. **Shamrock side is untouched by the proxy cache.** The fast readers only feed the
-   instant views and sink tracks; real renders always load dumps through shamrock.
+6. **Real renders never use the proxy cache.** The proxy samples only feed the instant
+   views; a real render loads its dump through its scene (shamrock's own loader, or the
+   native scene's full read with the fast reader).
 7. **Proxy sample stability**: the living particles with the lowest `particle_rank(iorig)`;
    accreted particles are replaced by the next ranked ones so the sample keeps *n*
    particles and does not flicker. Weight = living gas mass / n (in M☉/pc² splat units).
@@ -133,16 +162,17 @@ imports shamrock, lazily), so they stay importable and testable without either.
    mono camera along its right vector (eyes `angle` apart seen from the target) and sets
    `CamState.shift` (horizontal lens shift in half image widths, a whole number of pixels,
    never saved) so the target is centred in both eyes. Everything that maps world to
-   pixels goes through `project`, which applies the shift; the gas render
-   (`SimScene.column`) renders a centred camera `2|shift|` px wider and crops. A new
+   pixels goes through `project`, which applies the shift; the shamrock scene's `column`
+   renders a centred camera `2|shift|` px wider and crops. A new
    projection elsewhere must honour `shift` too. Both eyes use the mono star exposure.
-12. **The numpy renderer integrates along the real rays.** Each pixel gets
+12. **The native SPH renderer integrates along the real rays.** Each pixel gets
    `m / h^2 F(d / h)` per particle, `d` the distance from the particle to that pixel's
-   ray (`_stamp_q2`), not to the pixel in the image plane (that was 10-20% off near the
-   frame edges). Particles below `NORM_BELOW` px spread exactly their projected mass
+   ray (`kernels/sph.py`), not to the pixel in the image plane (that was 10-20% off near
+   the frame edges). Particles below `NORM_BELOW` px spread exactly their projected mass
    (normalised stamps); the coarse levels are chosen from the footprint's width so the
    kernel stays resolved across. It must keep matching shamrock
-   (`test_numpy_renderer_matches_shamrock`) and the exact kernel integrals (`test_sph.py`).
+   (`test_native_renderer_matches_shamrock`) and the exact kernel integrals
+   (`test_native_sph.py`).
 13. **The modes are independent**: the view mode has its own `CamState`, look, selection
    and preview; switching mode changes neither camera. In the view mode the movie
    editor's actions and window shortcuts are disabled (and vice versa for `Navigate`),
@@ -153,35 +183,42 @@ imports shamrock, lazily), so they stay importable and testable without either.
    decides stars / discs per frame (`look["sinks"]`, `constants.SINK_MODES`). Old path files
    (no `sinks` key) load as `"cluster"` so they render as before; new ones default to markers.
 15. **Real renders keep full precision.** Speed shortcuts (float32, coarser grids or
-   samples, `splat_sph`'s float32 projection `_project_f32`, `gas_index_fast` and its
-   float-bits tables, `lut32`, `proxy_frame`) are for the instant views only
-   (viewfinder proxy, world view). Everything that makes a real render (`FrameRenderer`,
-   the render process, `render_movie`, image exports, the editor previews) keeps float64
-   column densities and goes through the exact `compose` path: never route it through a
-   proxy helper, and keep the defaults of shared functions (`splat_sph(dtype=float64)`)
-   exact (`test_renders_keep_full_precision`).
-16. **numpy is the reference, numba the same computation.** `--compute` (`render/accel.py`)
-   picks per process (the editor sets it in the GUI process and passes it to the render
-   process and `render_movie`). Every function with a numba twin dispatches at its top
-   (`if accel.use_numba(): return accel.kernels().f(...)`) and keeps the numpy code
-   below. The numba kernels do the same float64 (float32 where the numpy one does)
-   steps; only the summation order may differ (~1e-7), and parallel ones are
-   deterministic: `prange` over bands of image rows (dealt to threads in turn), never
-   races or atomics, so the result does not depend on the thread count. No `fastmath`.
-   `tests/test_accel.py` compares them; the whole suite runs under either
-   (`PLOUF_COMPUTE=numpy|numba ./plouf test`).
+   samples, the splat kernel's float32 projection, `gas_index_fast` and its float-bits
+   tables, `lut32`, `proxy_frame`) live in `render/proxy.py` and are for the instant views
+   only (viewfinder proxy, world view). Everything that makes a real render
+   (`FrameRenderer`, the render process, `render_movie`, image exports, the editor
+   previews) keeps float64 column densities and goes through the exact `compose` path:
+   never route it through `render/proxy.py` (`test_real_renders_never_import_the_proxy_helpers`),
+   and keep the defaults of shared functions (`splat_sph(dtype=float64)`) exact
+   (`test_renders_keep_full_precision`).
+16. **Kernels are deterministic.** One numba implementation per kernel, no numpy twin. The
+   parallel ones (`prange`) split the image into bands of rows (dealt to the threads in
+   turn), never two threads on one pixel, no atomics: results do not depend on the thread
+   count (`test_native_renderer_does_not_depend_on_the_threads`). No `fastmath`. Kernels
+   that run in the GUI process (the proxy splat) are serial and `nogil`.
 
 ## Extending
 
-* **Heavy loop**: write it in numpy first (the reference, it must work without numba);
-  if it is worth it, add the numba twin in `render/numba_kernels.py` (`nogil=True,
-  cache=True`; `parallel=True` only off the GUI thread or for big frames), dispatch to
-  it, and add a comparison to `tests/test_accel.py`. Change both when changing one.
-* **New dump format**: subclass `DumpReader` in `data/readers.py`, implement
-  `read_sinks` and `read_gas` (shapes and units in the docstrings, `h` included: the
-  numpy renderer renders from it), register it in `READERS`. Shamrock loading for renders
-  is in `render/backend.py` `SimScene.load`, which is Phantom-only today. Add a synthetic
-  dump writer next to `tests/phantom.py`.
+* **Heavy loop**: a per particle / pixel / star loop goes in `kernels/<domain>.py` as an
+  `@njit(nogil=True, cache=True)` function (`parallel=True` only for render-sized work
+  off the GUI thread), behind a plain Python wrapper that converts the arguments; it takes
+  arrays and numbers, not a camera or a look. Test it in `tests/test_kernels.py` against
+  an independent reference (the formula in numpy, a brute-force loop, a conservation
+  law). Vectorised numpy that is already fast enough stays numpy where it is.
+* **New dump format** (same paradigm): subclass `DumpReader` in `data/readers.py`, set
+  `kind`, implement `read_sinks` and `read_gas` (shapes and units in the docstrings, `h`
+  included for SPH), register it in `READERS`. Add a synthetic dump writer next to
+  `tests/phantom.py`. If shamrock should render it, teach the shamrock scene of that kind
+  to load it.
+* **Adding a data paradigm** (AMR cells, moving mesh cells, ...): a reader with the new
+  `kind`; a native scene `scenes/native/<kind>.py` (the interface in `scenes/__init__.py`)
+  with its kernels in `kernels/<kind>.py`; register it in `scenes.SCENES`; a brute-force
+  column test like `test_native_sph.py`. The instant views need a sample of points with a
+  size (`data/proxycache.py` today makes it from SPH particles). Nothing in `path/`,
+  `render/` or `gui/` should need to know the paradigm.
+* **New shamrock solver**: `scenes/shamrock/<kind>.py` (load the dump into the solver,
+  `column` / `column_to_points` through its ray integrals), registered as
+  `("shamrock", kind)` in `scenes.SCENES`.
 * **New look option**: add the key with its default to `DEFAULT_LOOK` (old path files
   get it through `CameraPath.__post_init__`), a control in `gui/inspectors.py`
   `MovieInspector`, and use it in `render/compose.py` / `render/stars.py` /
@@ -200,10 +237,9 @@ imports shamrock, lazily), so they stay importable and testable without either.
 ## Testing
 
 ```bash
-./plouf test                                   # ~12 s, no shamrock needed
-PLOUF_TEST_DUMP=/path/to/dump ./plouf test     # + shamrock tests (render process, reader and numpy renderer vs shamrock)
+./plouf test                                   # ~25 s, no shamrock needed (numba compiles the kernels on the first run)
+PLOUF_TEST_DUMP=/path/to/dump ./plouf test     # + shamrock tests (render process, reader and native renderer vs shamrock)
 ./plouf test tests/test_interpolation.py -k append
-PLOUF_COMPUTE=numpy ./plouf test; PLOUF_COMPUTE=numba ./plouf test   # both computes (auto: numba if installed)
 ```
 
 * `tests/conftest.py` writes a small synthetic simulation (`sim` fixture): 5 Phantom
@@ -216,8 +252,10 @@ PLOUF_COMPUTE=numpy ./plouf test; PLOUF_COMPUTE=numba ./plouf test   # both comp
   with Qt events (clicks, keys) and editor methods. Fixtures: `editor` (movie editor),
   `viewer` (the `ViewMode` of an editor in its default view mode). Wait for background
   work with the `wait(app, cond)` helper, never with sleeps.
-* `tests/test_sph.py` checks the numpy renderer against brute-force ray integrals (no
-  shamrock needed) and runs the render process and the batch renderer with it.
+* `tests/test_native_sph.py` checks the native SPH renderer against brute-force ray
+  integrals (no shamrock needed) and runs the render process and the batch renderer with
+  it; `tests/test_kernels.py` checks each kernel against an independent reference;
+  `tests/test_proxy.py` the instant views' helpers.
 * Each invariant above should have a test; add one with any new behaviour, and run the
   whole suite before finishing. A change that alters rendered pixels on purpose should
   say so; otherwise compare before/after images.
@@ -230,8 +268,8 @@ PLOUF_COMPUTE=numpy ./plouf test; PLOUF_COMPUTE=numba ./plouf test   # both comp
 * Comments and docstrings explain *why* and give units; code units vs physical units
   (pc, M☉, M☉/pc²) are always explicit in names or comments. Constants go in
   `constants.py`, not as literals.
-* Vectorise with numpy; avoid per-particle Python loops (per-star loops in `StarLight`
-  are bounded by the visible stars).
+* Vectorise with numpy; loops over particles, pixels or stars go in `kernels/` (numba),
+  never as Python loops.
 * Match the surrounding code: short helpers, no new dependencies without need.
 * When changing behaviour visible to users, update `README.md` in the same change.
 * Every source file starts with the license header (4 comment lines, `SPDX-License-Identifier:
