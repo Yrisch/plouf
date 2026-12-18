@@ -49,8 +49,9 @@ src/plouf/
 | `constants.py` | units (cgs), `SINK_MODES`, `STAR_MAX_RACC_PC` (default star / core threshold of the cluster mode) | — |
 | `path/camera.py` | `CamState`, camera maths (`basis`, orbit/turntable/look/level, `_keep_hint`), `project`, `unproject_delta`, `frustum_corners`, `stereo_eyes` | numpy |
 | `path/campath.py` | `SerialHermite`, `Smoothstep`, `Keyframe`, `CameraPath` (keys → state at t, following, `retime_segment`), `make_orbit`, `DEFAULT_LOOK` (`"layers"`: per layer `show` / `cmap` / `clim` / `opacity`), `normalize_look` (old `show_gas` / `cmap` → the gas layer), `layer_look`, `layer_looks` | path |
-| `data/model.py` | what a dump holds, whatever the code: `Dump` (units, time, layers), `Layer` (name, `kind`: `sph` / `points` / `unknown`, `n`, `fields`, `meta`, lazy `read(*fields)`, standard quantities `get("pos", "size", "alive", "id", "mass", "vel")`), `Field` (dtype, unit dimensions) | — |
+| `data/model.py` | what a dump holds, whatever the code: `Dump` (units, time, layers), `Layer` (name, `kind`: `sph` / `points` / `unknown`, `n`, `fields`, `meta`, lazy `read(*fields)`, standard quantities `get("pos", "size", "alive", "id", "mass", "vel")`; `read` / `get` take `at=` element indices to read only those), `Field` (dtype, unit dimensions) | — |
 | `data/readers/` | dump readers, one module per simulation code: `base.py` (`DumpReader`: `name`, `sniff`, `open` → `Dump`; `read_sinks`, `read_gas` generic, from the standard quantities), `fortran.py` (`FortranFile`), `phantom.py` (`PhantomReader`: layers from the blocks and particle types); `__init__.py`: `READERS`, `detect`, `resolve_format`, `get_reader` | numpy, data |
+| `data/tracks.py` | targets other than sinks: `GroupTrack` (a group of a layer's elements: members' slots read with `Layer.get(at=)`, threads, sequential mean-shift centre, cache), `make_group`, `group_key`, `pick_center` (the point a click picks in a sample), shared `hermite` / `hold_dead` | numpy, data, constants |
 | `data/sinktracks.py` | `SinkTracks`: every sink in every dump, Hermite positions, `raw_at` / `sinks_at(dump, look)`, `split_sinks` (sink modes), npz cache in `~/.cache/plouf/` | data, constants |
 | `data/previews/` | what the instant views draw of a dump, per layer kind (optional): `PREVIEWS` (kind → module), `make_preview(fmt, path, n)` (`None`: the kind has none); `sph.py`: `particle_rank`, `preview` (fixed-rank sample with grown smoothing lengths, type `points`) | data, constants |
 | `data/proxycache.py` | `ProxyCache(fmt, ...)`: previews in an LRU, prefetch by reader threads, in worker processes for the editor; `missing` (path → error, or `None` for a kind without preview); does not look inside a preview | data |
@@ -148,6 +149,14 @@ Imports inside the package are relative. Dependency rules:
    `read_sinks` and `SinkTracks` (dead sinks keep their row with mass ≤ 0). Positions between dumps come from
    `SinkTracks` (Hermite with velocities) both in the editor and in renders, so a
    followed sink is exactly where the camera expects it.
+   A camera follows a *target*: a sink id (int) or a group of particles (`"group:<hash>"`
+   of its definition, `data/tracks.py`). `CameraPath` is the one place that resolves
+   targets (`has` / `track` / `position` / `anchor`: sinks from `tracks`, groups from
+   `group_tracks`); `path/` never imports `data/`, it keeps group definitions as dicts
+   (`groups`, saved: only those the keys follow, `used_groups`). A group's centre is
+   tracked in dump order from its own dump (mean shift from the previous centre carried
+   by the velocity) and the group is *gone* (held) where its part is gone: never let it
+   jump to far members (that gave 10-30 pc hops on real runs).
 6. **Real renders never use the proxy cache.** The previews only feed the instant
    views; a real render loads its dump through its scene (shamrock's own loader, or the
    native scene's full read with the fast reader).

@@ -166,7 +166,7 @@ def test_generic_read_sinks_by_id():
     from plouf.data.model import Dump, Layer
     from plouf.data.readers.base import DumpReader
 
-    def standard(what):
+    def standard(what, at=None):
         q = {"pos": np.array([[1.0, 0, 0], [2.0, 0, 0], [3.0, 0, 0]]), "mass": np.array([1.0, 2.0, 3.0]),
              "id": np.array([4, 0, 2]), "alive": np.array([True, True, False]), "size": np.array([0.1, 0.2, 0.3])}  # fmt: skip
         return {k: q[k] for k in what}

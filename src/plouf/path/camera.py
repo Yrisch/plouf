@@ -81,8 +81,8 @@ class CamState:
     clim: tuple = (0.1, 3.5)  # log10 column density [Msun/pc^2] of the gas layer
     exposure: float = 0.0  # star exposure, dex
     extinction: float = 1.0  # star extinction multiplier
-    follow: int = None  # sink index the camera looks at (None: world)
-    ride: bool = False  # with follow: the camera also moves with the sink
+    follow: object = None  # what the camera looks at (None: world): a sink id (int) or a group key ("group:...", data/tracks.py)
+    ride: bool = False  # with follow: the camera also moves with it
     ease: bool = False  # keyframe: the camera comes to rest at this key
     shift: float = 0.0  # horizontal lens shift, in half image widths (stereo eyes only, see stereo_eyes; not saved)
     # per-key values of the layers drawn, {layer name: {"clim": (lo, hi) log10 Msun/pc^2 (not
@@ -96,7 +96,7 @@ class CamState:
         self.target = np.asarray(self.target, dtype=float)
         self.up = np.asarray(self.up, dtype=float)
         self.clim = (float(self.clim[0]), float(self.clim[1]))
-        self.follow = None if self.follow is None else int(self.follow)
+        self.follow = None if self.follow is None else (self.follow if isinstance(self.follow, str) else int(self.follow))
         self.ride = bool(self.ride) and self.follow is not None
         self.ease = bool(self.ease)
         self.layers = {name: _key_layer(v) for name, v in (self.layers or {}).items()}
@@ -282,6 +282,16 @@ def project(state, pts, nx, ny):
         sx = (x / (zz * th * aspect) - state.shift + 1.0) * 0.5 * nx
         sy = (1.0 - y / (zz * th)) * 0.5 * ny
     return sx, sy, z
+
+
+def ray(state, sx, sy, nx, ny):
+    """Unit direction of the ray from the camera through the screen point (sx, sy) of an nx x ny view (inverse of project)."""
+    d, r, u = state.basis()
+    th = math.tan(math.radians(state.fov) / 2)
+    x = (2.0 * sx / nx - 1.0 + state.shift) * th * nx / ny
+    y = (1.0 - 2.0 * sy / ny) * th
+    v = d + r * x + u * y
+    return v / np.linalg.norm(v)
 
 
 def stereo_eyes(state, angle_deg, nx, ny):

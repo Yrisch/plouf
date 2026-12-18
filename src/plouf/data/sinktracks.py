@@ -23,6 +23,7 @@ import numpy as np
 
 from ..constants import DEFAULT_SINK_MODE, MSUN_G, PC_CM, STAR_MAX_RACC_PC
 from .readers import get_reader, resolve_format
+from .tracks import hermite, hold_dead
 
 
 def split_sinks(id, pos, mass, racc, pc_per_unit, look=None):  # noqa: A002 (the key of the sink dicts)
@@ -102,16 +103,7 @@ class SinkTracks:
         self._pos = pos.copy()
         self._vel = np.where(alive[..., None], vel, 0.0)
         for s in range(self.nsink):
-            idx = np.flatnonzero(alive[:, s])
-            if len(idx) == 0:
-                self._pos[:, s] = 0.0
-                continue
-            near = idx[np.clip(np.searchsorted(idx, np.arange(self.ndump)), 0, len(idx) - 1)]
-            prev = idx[np.clip(np.searchsorted(idx, np.arange(self.ndump), side="right") - 1, 0, len(idx) - 1)]
-            d = np.arange(self.ndump)
-            choose = np.where(np.abs(near - d) <= np.abs(prev - d), near, prev)
-            dead = ~alive[:, s]
-            self._pos[dead, s] = pos[choose[dead], s]
+            self._pos[:, s] = hold_dead(pos[:, s], alive[:, s])
 
     # -- building
 
@@ -176,20 +168,7 @@ class SinkTracks:
 
     def track(self, sink, dumps):
         """Smooth positions (m, 3) of one sink at fractional dump indices (exact at integers)."""
-        f = np.clip(np.atleast_1d(np.asarray(dumps, dtype=float)), 0, self.ndump - 1)
-        if self.ndump == 1:
-            return np.repeat(self._pos[:1, sink], len(f), axis=0)
-        i = np.minimum(np.floor(f).astype(int), self.ndump - 2)
-        s = (f - i)[:, None]
-        p0, p1 = self._pos[i, sink], self._pos[i + 1, sink]
-        dt = (self.time[i + 1] - self.time[i])[:, None]
-        dt = np.where(np.isfinite(dt) & (dt > 0), dt, 0.0)
-        m0, m1 = self._vel[i, sink] * dt, self._vel[i + 1, sink] * dt
-        h00 = 2 * s**3 - 3 * s**2 + 1
-        h10 = s**3 - 2 * s**2 + s
-        h01 = -2 * s**3 + 3 * s**2
-        h11 = s**3 - s**2
-        return h00 * p0 + h10 * m0 + h01 * p1 + h11 * m1
+        return hermite(self.time, self._pos[:, sink], self._vel[:, sink], dumps)
 
     def position(self, sink, dump):
         """Smooth position of one sink (index) at a fractional dump index, None if unknown."""
@@ -204,17 +183,7 @@ class SinkTracks:
         i = min(int(np.floor(f)), max(self.ndump - 2, 0))
         if self.ndump == 1 or f == i:
             return self._pos[i, sinks].copy()
-        s = f - i
-        dt = self.time[i + 1] - self.time[i]
-        dt = dt if np.isfinite(dt) and dt > 0 else 0.0
-        p0, p1 = self._pos[i, sinks], self._pos[i + 1, sinks]
-        m0, m1 = self._vel[i, sinks] * dt, self._vel[i + 1, sinks] * dt
-        return (
-            (2 * s**3 - 3 * s**2 + 1) * p0
-            + (s**3 - 2 * s**2 + s) * m0
-            + (-2 * s**3 + 3 * s**2) * p1
-            + (s**3 - s**2) * m1
-        )
+        return hermite(self.time, self._pos[:, sinks], self._vel[:, sinks], [f])[0]
 
     def raw_at(self, dump):
         """

@@ -24,6 +24,11 @@ quantities (Layer.get), so the rest of plouf never needs the code's names or con
     "mass"   mass of each element [code units]: (n,) array or a scalar (all equal)
     "vel"    (n, 3) velocities [code units]
 
+Both reads take at=: indices of elements (0 .. n-1) to read only those, for following a
+few elements through many dumps without reading whole arrays (data/tracks.py). Element
+indices are the layer's slots: a reader whose code keeps elements in place across dumps
+gives the same element the same index in every dump (check with "id").
+
 Opening a dump (DumpReader.open) reads its structure only: the layers, their sizes, the
 names, types and units of their fields. Field values are read when asked for
 (Layer.read), so a dump with dozens of arrays costs only what is displayed.
@@ -53,8 +58,9 @@ class Layer:
     """
     One kind of matter in a dump. n: number of elements (slots, dead ones included, as the
     code stores them); fields: name -> Field; meta: per layer constants (e.g. "mass": the
-    mass of every particle, code units; "grainsize"). reader(names) -> {name: (n,) array};
-    standard(what) -> {quantity: value} for the STANDARD quantities the layer has.
+    mass of every particle, code units; "grainsize"). reader(names, at) -> {name: array}
+    (at: element indices, None: all); standard(what, at) -> {quantity: value} for the
+    STANDARD quantities the layer has.
     """
 
     name: str
@@ -66,22 +72,22 @@ class Layer:
     standard: object = field(repr=False, default=None)
     provides: tuple = ()  # the STANDARD quantities this layer gives
 
-    def read(self, *names):
-        """{name: (n,) array} of these fields, read now (KeyError for a field the layer does not have)."""
+    def read(self, *names, at=None):
+        """{name: (n,) array} of these fields, read now (KeyError for a field the layer does not have); at: only these elements."""
         missing = [k for k in names if k not in self.fields]
         if missing:
             raise KeyError(f"layer {self.name!r} has no field {', '.join(map(repr, missing))} (has: {', '.join(self.fields)})")
-        return self.reader(names) if names else {}
+        return self.reader(names, at) if names else {}
 
     def has(self, *names):
         return all(k in self.fields for k in names)
 
-    def get(self, *what):
-        """{quantity: value} of these STANDARD quantities (module docstring), read now."""
+    def get(self, *what, at=None):
+        """{quantity: value} of these STANDARD quantities (module docstring), read now; at: only these elements."""
         missing = [k for k in what if k not in self.provides]
         if missing:
             raise KeyError(f"layer {self.name!r} does not give {', '.join(map(repr, missing))} (gives: {', '.join(self.provides)})")
-        return self.standard(what) if what else {}
+        return self.standard(what, at) if what else {}
 
 
 @dataclass

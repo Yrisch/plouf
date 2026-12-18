@@ -262,9 +262,13 @@ class CameraPath:
     look: dict = field(default_factory=lambda: new_look())
     format: str = None  # dump format (data/readers/), or None: detected from the dumps
 
+    # groups of particles the keys may follow: key ("group:...") -> definition (data/tracks.py make_group)
+    groups: dict = field(default_factory=dict)
+
     def __post_init__(self):
         self._interp = None
         self.tracks = None  # sinktracks.SinkTracks for keys following a sink (not saved)
+        self.group_tracks = {}  # group key -> tracks.GroupTrack, built from self.groups (not saved)
         self.look = normalize_look(self.look)
 
     # -- editing
@@ -276,14 +280,39 @@ class CameraPath:
         self.tracks = tracks
         self.invalidate()
 
-    def anchor(self, sink, dump):
-        """Position of a followed sink at a (fractional) dump, None without tracks."""
-        if sink is None or self.tracks is None or not self.tracks.has(sink):
-            return None
-        return self.tracks.position(sink, dump)
+    def set_group_track(self, key, track):
+        """The track of a group (tracks.GroupTrack), once read; None forgets it."""
+        if track is None:
+            self.group_tracks.pop(key, None)
+        else:
+            self.group_tracks[key] = track
+        self.invalidate()
+
+    # -- targets: what a camera follows, a sink (int id) or a group of particles (str key)
+
+    def has(self, target):
+        """True if the trajectory of this target is known."""
+        if target is None:
+            return False
+        if isinstance(target, str):
+            return target in self.group_tracks
+        return self.tracks is not None and self.tracks.has(target)
+
+    def track(self, target, dumps):
+        """Smooth positions (m, 3) of a target at fractional dump indices (has(target) must hold)."""
+        if isinstance(target, str):
+            return self.group_tracks[target].track(dumps)
+        return self.tracks.track(int(target), dumps)
+
+    def position(self, target, dump):
+        return self.track(target, [dump])[0]
+
+    def anchor(self, target, dump):
+        """Position of a followed target at a (fractional) dump, None while its trajectory is unknown."""
+        return self.position(target, dump) if self.has(target) else None
 
     def move_dump(self, state, dump):
-        """Change the dump of a state; a following camera moves with its sink."""
+        """Change the dump of a state; a following camera moves with what it follows."""
         a0, a1 = self.anchor(state.follow, state.dump), self.anchor(state.follow, dump)
         state.dump = dump
         if a0 is not None and a1 is not None:
@@ -411,7 +440,7 @@ class CameraPath:
                 frames.append(f)
         per_frame = []  # (target spline, local positions, position hold mask)
         for f in frames:
-            A = np.zeros((n, 3)) if f is None else self.tracks.track(f, D)
+            A = np.zeros((n, 3)) if f is None else self.track(f, D)
             Tl, Pl = Tw - A, Pw - A
             per_frame.append((SerialHermite(ts, Tl, ease, tol, stretch=st), Pl, still(Pl)))
         if len(frames) > 1:
@@ -462,7 +491,7 @@ class CameraPath:
             wt, wp = W[:, j : j + 1], W[:, nf + j : nf + j + 1]
             if not (wt.any() or wp.any()):
                 continue
-            A = np.zeros((m, 3)) if f is None else self.tracks.track(f, dd)
+            A = np.zeros((m, 3)) if f is None else self.track(f, dd)
             Tf = ft(tt) + A
             Pf = Tf + rel
             # camera standing still in this frame (possibly turning toward a moving target)
@@ -558,7 +587,13 @@ class CameraPath:
             "format": self.format,
             "look": normalize_look(self.look),
             "keyframes": [k.to_dict() for k in self.keyframes],
+            **({"groups": g} if (g := self.used_groups()) else {}),
         }
+
+    def used_groups(self):
+        """The definitions of the groups the keys follow (those saved)."""
+        used = {k.state.follow for k in self.keyframes}
+        return {key: g for key, g in self.groups.items() if key in used}
 
     @staticmethod
     def from_dict(d):
@@ -573,6 +608,7 @@ class CameraPath:
             dumps=list(d.get("dumps", [])),
             look=look,
             format=d.get("format"),
+            groups={k: dict(g) for k, g in d.get("groups", {}).items()},
         )
         # files from before per-key ease: the global "ease in/out" eased the first key
         old_ease = p.look.pop("ease", None)
@@ -620,7 +656,7 @@ def make_orbit(
         if dump_end is not None:
             s.dump = start.dump + (dump_end - start.dump) * f
             if start.follow is not None and tracks is not None and tracks.has(start.follow):
-                # orbit around the followed sink as it moves
+                # orbit around the followed sink / group as it moves (tracks: a CameraPath, or SinkTracks)
                 shift = tracks.position(start.follow, s.dump) - tracks.position(start.follow, start.dump)
                 s.target = s.target + shift
                 s.pos = s.pos + shift  # the orbit is around the sink, in both modes

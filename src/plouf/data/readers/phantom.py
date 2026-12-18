@@ -173,12 +173,16 @@ class PhantomReader(DumpReader):
         """A layer of the n slots of a block (sel: the slots of this layer, None: all); tags: field -> (offset, dtype)."""
         size = n if sel is None else len(sel)
 
-        def read(names):
+        def read(names, at=None):
             out = {}
+            slots = None if at is None else (np.asarray(at, dtype=np.int64) if sel is None else sel[at])
             for k in names:
                 off, dt = tags[k]
-                a = np.fromfile(path, dtype=dt, count=n, offset=off)
-                out[k] = a if sel is None else a[sel]
+                if slots is None:
+                    a = np.fromfile(path, dtype=dt, count=n, offset=off)
+                    out[k] = a if sel is None else a[sel]
+                else:  # a few elements: only the pages that hold them are read
+                    out[k] = np.array(np.memmap(path, dtype=dt, mode="r", offset=off, shape=(n,))[slots])
             return out
 
         meta = dict(meta or {})
@@ -208,13 +212,13 @@ class PhantomReader(DumpReader):
         if has("vx", "vy", "vz"):
             provides.append("vel")
 
-        def standard(what):
+        def standard(what, at=None):
             need = set()
             for w in what:
                 need |= {"pos": {"x", "y", "z"}, "vel": {"vx", "vy", "vz"}, "size": {"h"},
                          "alive": {"h"} if kind == "sph" else {"m"}, "mass": {"m"} if kind == "points" else set(),
                          "id": {"iorig"} if kind == "sph" and has("iorig") else set()}[w]  # fmt: skip
-            a = read(tuple(k for k in tags if k in need))  # in file order
+            a = read(tuple(k for k in tags if k in need), at)  # in file order
             if kind == "points":  # few elements: in double precision
                 a = {k: v.astype(float) for k, v in a.items()}
             out = {}
@@ -228,7 +232,7 @@ class PhantomReader(DumpReader):
                 elif w == "alive":
                     out[w] = a["h"] > 0 if kind == "sph" else a["m"] > 0
                 elif w == "id":
-                    out[w] = a["iorig"].astype(np.int64) if "iorig" in a else np.arange(n, dtype=np.int64)
+                    out[w] = a["iorig"].astype(np.int64) if "iorig" in a else (np.arange(n, dtype=np.int64) if at is None else np.asarray(at, dtype=np.int64))
                 elif w == "mass":
                     out[w] = a["m"] if kind == "points" else meta.get("mass", 1.0)
             return out

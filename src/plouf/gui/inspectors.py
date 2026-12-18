@@ -405,6 +405,20 @@ class LookPanels(QtWidgets.QWidget):
         self._state_edit(toggle)
 
 
+def group_radius_box(ed):
+    """The radius of the groups of particles picked next [pc] (shared by both modes: ed.group_radius_pc)."""
+    b = dspin(1e-4, 1e4, 3, 0.1, " pc")
+    b.setValue(ed.group_radius_pc)
+    b.setToolTip("clicking the gas picks a group of particles: those within this radius of the gas under the click,\n"
+                 "followed by their centre of mass through the dumps (Look at / Ride along)")  # fmt: skip
+
+    def changed(x):
+        ed.group_radius_pc = x
+
+    b.valueChanged.connect(changed)
+    return b
+
+
 def dspin(lo, hi, dec=3, step=0.1, suffix=""):
     s = QtWidgets.QDoubleSpinBox()
     s.setRange(lo, hi)
@@ -467,8 +481,8 @@ class CameraInspector(QtWidgets.QGroupBox):
         frow.addWidget(self.follow_label, 1)
         self.follow_btns = {}
         for mode, text, tip in (
-            ("look", "Look at", "keep the selected star / core at the centre, the camera stays in place"),
-            ("ride", "Ride along", "move with the selected star / core, keeping the current camera offset"),
+            ("look", "Look at", "keep the selected star / core / group at the centre, the camera stays in place"),
+            ("ride", "Ride along", "move with the selected star / core / group, keeping the current camera offset"),
             ("stop", "Stop", "stop following (the camera stays where it is)"),
         ):
             b = QtWidgets.QPushButton(text)
@@ -477,6 +491,8 @@ class CameraInspector(QtWidgets.QGroupBox):
             frow.addWidget(b)
             self.follow_btns[mode] = b
         lay.addRow("follow", frow)
+        self.group_radius = group_radius_box(ed)
+        lay.addRow("group radius", self.group_radius)
 
         btns = QtWidgets.QHBoxLayout()
         for text, fn in (
@@ -532,17 +548,18 @@ class CameraInspector(QtWidgets.QGroupBox):
         lines = []
         if st.follow is not None:
             mode = "ride along" if st.ride else "look at"
-            lines.append(f"<span style='color:#50e6e6'>◎ {ed.sink_label(st.follow)} · {mode}</span>")
+            lines.append(f"<span style='color:#50e6e6'>◎ {ed.target_label(st.follow)} · {mode}</span>")
         if ed.selected is not None and ed.selected != st.follow:
-            lines.append(f"selected: {ed.sink_label(ed.selected)}")
+            lines.append(f"selected: {ed.target_label(ed.selected)}")
         if not lines:
             lines.append(
-                "<span style='color:#888'>click a star / core to select it</span>"
+                "<span style='color:#888'>click a star / core, or the gas for a group of particles</span>"
                 if ed.tracks is not None
                 else f"<span style='color:#888'>{ed.tracks_status}</span>"
             )
         self.follow_label.setText("<br>".join(lines))
-        can = ed.tracks is not None and ed.selected is not None
+        self.group_radius.setValue(ed.group_radius_pc)
+        can = ed.path.has(ed.selected)
         self.follow_btns["look"].setEnabled(can)
         self.follow_btns["ride"].setEnabled(can)
         self.follow_btns["stop"].setEnabled(st.follow is not None)

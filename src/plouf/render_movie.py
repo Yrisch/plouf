@@ -25,6 +25,7 @@ import time
 
 from .data.readers import READERS, resolve_format
 from .data.sinktracks import SinkTracks
+from .data.tracks import GroupTrack
 from .path.camera import stereo_eyes
 from .path.campath import CameraPath, layer_looks
 from .render.compose import save_png
@@ -81,6 +82,11 @@ def main():
     path.set_tracks(tracks)
     renderer.tracks = tracks
     print(f"sink tracks: {tracks.nsink} sinks in {tracks.ndump} dumps ({time.perf_counter() - t0:.1f} s)", flush=True)
+    for key, group in path.used_groups().items():  # groups of particles the keys follow
+        t0 = time.perf_counter()
+        gt = GroupTrack.build(path.dumps, group, fmt=fmt)
+        path.set_group_track(key, gt)
+        print(f"group {key}: {gt.describe(group['dump'])} ({time.perf_counter() - t0:.1f} s)", flush=True)
     stereo = "" if args.stereo is None else f", stereo {args.stereo:g}° (files {2 * a}..{2 * b - 1}, even left, odd right)"
     print(f"rendering frames {a}..{b - 1} of {n} at {nx}x{ny} into {out}{stereo}", flush=True)
 

@@ -223,7 +223,7 @@ class Viewfinder(QtWidgets.QWidget):
         ed = self.ed
         cam = self._shown_cam or ed.live  # the rings on the sinks of the image shown, which may lag the live camera
         for sink, col, rad in ((ed.selected, QColor(255, 255, 255, 200), 8.0), (ed.live.follow, QColor(80, 230, 230), 11.0)):
-            pt = ed.sink_position(sink, cam.dump)
+            pt = ed.target_position(sink, cam.dump)
             if pt is None:
                 continue
             sx, sy, z = project(cam, pt[None], rect.width(), rect.height())
@@ -274,7 +274,7 @@ class Viewfinder(QtWidgets.QWidget):
         p.drawText(QPointF(rect.right() - p.fontMetrics().horizontalAdvance(txt) - 8, rect.top() + 16), txt)
         if ed.live.follow is not None:
             p.setPen(QColor(80, 230, 230))
-            txt = f"◎ {ed.sink_label(ed.live.follow)} · {'ride along' if ed.live.ride else 'look at'}"
+            txt = f"◎ {ed.target_label(ed.live.follow)} · {'ride along' if ed.live.ride else 'look at'}"
             p.drawText(QPointF(rect.right() - p.fontMetrics().horizontalAdvance(txt) - 8, rect.top() + 32), txt)
 
     def _draw_stars(self, img, st, pos, mass, exposure, pc_per_unit):
@@ -353,7 +353,7 @@ class Viewfinder(QtWidgets.QWidget):
         if self._press and not self._press[2]:  # click without drag: select a star / core
             rect = fit_rect(self.width(), self.height(), self.ed.aspect())
             x, y = self._press[0] - rect.left(), self._press[1] - rect.top()
-            self.ed.select_sink(self.ed.pick_sink(self.ed.live, rect.width(), rect.height(), x, y))
+            self.ed.select_target(self.ed.pick_target(self.ed.live, rect.width(), rect.height(), x, y))
         elif self._drag is not None:
             self.ed.commit()
         self._press = None

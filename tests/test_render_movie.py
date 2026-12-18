@@ -97,3 +97,26 @@ def test_stereo_angle_and_skip_existing(run):
 def test_stereo_refuses_mp4(run):
     with pytest.raises(SystemExit, match="--mp4 is not available with --stereo"):
         run("--stereo", "--mp4", "m.mp4")
+
+
+def test_renders_follow_groups(sim, tmp_path, monkeypatch):
+    """A path whose keys follow a group of particles: the batch renderer reads the group's track, cameras on it."""
+    from plouf.data.tracks import GroupTrack, group_key, make_group
+
+    monkeypatch.setattr(render_movie, "make_scene", lambda engine, sycl, fmt: StubScene())
+    monkeypatch.setattr(render_movie, "FrameRenderer", StubRenderer)
+    StubRenderer.calls = []
+    g = make_group("gas", 0, [0.0, 0.0, -0.5], 0.3)
+    key = group_key(g)
+    tr = GroupTrack.build(sim.dumps, g, use_cache=False)
+    a0, a4 = tr.position(0), tr.position(4)
+    p = CameraPath(keyframes=[Keyframe(0, CamState(pos=a0 + [0, -3, 1], target=a0, up=[0, 0, 1], dump=0, follow=key)),
+                              Keyframe(1, CamState(pos=a4 + [0, -3, 1], target=a4, up=[0, 0, 1], dump=4, follow=key))],
+                   duration=1, fps=4, resolution=(320, 180), dumps=sim.dumps, groups={key: g})  # fmt: skip
+    f = tmp_path / "p.json"
+    p.save(f)
+    monkeypatch.setattr(sys, "argv", ["plouf render", str(f), "--out", str(tmp_path / "frames")])
+    render_movie.main()
+    assert len(StubRenderer.calls) == p.n_frames
+    for st, *_ in StubRenderer.calls:
+        np.testing.assert_allclose(st.target, tr.position(st.dump), atol=1e-9)

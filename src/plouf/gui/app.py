@@ -55,11 +55,12 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QColor
 
-from ..constants import AU_PER_PC
+from ..constants import AU_PER_PC, GROUP_RADIUS_PC
 from ..data.proxycache import ProxyCache
 from ..data.readers import READERS, get_reader, resolve_format
 from ..data.sinktracks import cache_path, split_sinks
-from ..path.camera import ZNEAR, CamState, project
+from ..data.tracks import group_key, is_group, make_group, pick_center
+from ..path.camera import ZNEAR, CamState, project, ray
 from ..path.campath import CameraPath, make_orbit
 from ..render.compose import save_png
 from ..render.proxy import splat_column
@@ -71,7 +72,7 @@ from .qtutil import np_to_qimage
 from .timeline import Timeline
 from .viewfinder import Viewfinder
 from .viewmode import ViewMode
-from .workers import RenderClient, ProxyBridge, TracksBuilder
+from .workers import GroupBuilder, RenderClient, ProxyBridge, TracksBuilder
 from .worldview import WorldView
 
 SRC = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # holds the plouf package
@@ -123,7 +124,13 @@ class Editor(QtWidgets.QMainWindow):
         self.playing = False
         self._play_stop = None  # time where play_to_next_key stops
         self.movie_proc = None
-        self.selected = None  # sink index picked in the views
+        self.selected = None  # target picked in the views: a sink id (int) or a group key (str, data/tracks.py)
+        self.groups = {}  # group key -> definition: every group picked in either mode (paths save those their keys follow)
+        self.group_tracks = {}  # group key -> GroupTrack for self.tracks_dumps (given to the path)
+        self.group_status = {}  # group key -> text while its track is read, or why it cannot be
+        self._group_jobs = {}  # group key -> GroupBuilder
+        self._group_jobs_dropped = []  # cancelled builders, kept until their thread ends
+        self.group_radius_pc = GROUP_RADIUS_PC  # radius of the next group picked [pc]
         self.tracks = None  # SinkTracks of self.tracks_dumps
         self.tracks_dumps = None
         self.tracks_status = "no simulation dumps"
@@ -460,7 +467,8 @@ class Editor(QtWidgets.QMainWindow):
     # ------------------------------------------------------------------ sinks: tracks, selection, follow
 
     def ensure_tracks(self):
-        """Give the path the sink trajectories of its dumps (read in the background once)."""
+        """Give the path the sink trajectories of its dumps (read in the background once), and those of its groups."""
+        self._attach_groups()
         dumps = tuple(self.path.dumps)
         if not dumps:
             self.path.set_tracks(None)
@@ -468,12 +476,14 @@ class Editor(QtWidgets.QMainWindow):
             return
         if dumps == self.tracks_dumps:
             self.path.set_tracks(self.tracks)
+            self.ensure_groups()
             return
         if self._tracks_job is not None and self._tracks_job.dumps == dumps:
             return
         self.tracks = None
         self.tracks_dumps = None
         self.path.set_tracks(None)
+        self._drop_group_tracks()
         self.tracks_status = "reading sink trajectories…"
         job = TracksBuilder(dumps, self.dump_format())
         job.progress.connect(self._tracks_progress)
@@ -500,9 +510,91 @@ class Editor(QtWidgets.QMainWindow):
             self.path.set_tracks(tr)
             self.render_client.send_tracks(cache_path(list(dumps), self.dump_format()))
             self.statusBar().showMessage(f"sink trajectories: {tr.nsink} sinks in {tr.ndump} dumps", 5000)
+            self.ensure_groups()
             self.path_edited()
         else:
             self.ensure_tracks()
+
+    # -- groups of particles
+
+    def _attach_groups(self):
+        """A path just made / loaded / restored: it knows every group picked, and their tracks read."""
+        self.groups.update(self.path.groups)
+        self.path.groups = dict(self.groups)
+        self.path.group_tracks = dict(self.group_tracks) if tuple(self.path.dumps) == self.tracks_dumps else {}
+        self.path.invalidate()
+
+    def _drop_group_tracks(self):
+        for job in self._group_jobs.values():
+            job.cancel()
+            self._group_jobs_dropped.append(job)
+        self._group_jobs.clear()
+        self.group_tracks.clear()
+        self.group_status.clear()
+        self.path.group_tracks = {}
+        self.path.invalidate()
+
+    def ensure_groups(self):
+        """
+        Read the tracks of the groups in use (followed by the keys or a camera, or selected),
+        and stop reading the others' (a click on the gas after another).
+        """
+        used = set(self.path.used_groups()) | {self.selected, self.live.follow, self.viewmode.live.follow, self.viewmode.selected}
+        for key, job in list(self._group_jobs.items()):
+            if key not in used:
+                job.cancel()
+                self._group_jobs_dropped.append(job)
+                del self._group_jobs[key]
+                self.group_status.pop(key, None)
+        if self.tracks_dumps != tuple(self.path.dumps):
+            return
+        for key in used:
+            if is_group(key):
+                self.ensure_group(key)
+
+    def ensure_group(self, key):
+        if key in self.group_tracks or key in self._group_jobs or key not in self.groups or not self.path.dumps:
+            return
+        if self.group_status.get(key, "").startswith("cannot"):
+            return
+        self.group_status[key] = "reading its track…"
+        job = GroupBuilder(self.path.dumps, key, self.groups[key], self.dump_format())
+        job.progress.connect(self._group_progress)
+        job.done.connect(self._group_done)
+        self._group_jobs[key] = job
+        job.start()
+
+    def _group_progress(self, key, i, n):
+        if key in self._group_jobs:
+            self.group_status[key] = f"reading its track {i}/{n}…"
+            self.cam_insp.refresh()
+            self.viewmode.panel.refresh()
+
+    def _group_done(self, dumps, key, tr):
+        for job in [j for j in self._group_jobs_dropped if j.dumps == dumps and j.key == key]:
+            job.wait()
+            self._group_jobs_dropped.remove(job)
+        job = self._group_jobs.get(key)
+        if job is not None and job.dumps == dumps:
+            del self._group_jobs[key]
+            job.wait()
+        if tr is None or dumps != tuple(self.path.dumps):
+            return  # cancelled, or other dumps since
+        if isinstance(tr, Exception):
+            self.group_status[key] = f"cannot follow: {tr}"
+            self.statusBar().showMessage(f"group: {tr}", 8000)
+        else:
+            self.group_status.pop(key, None)
+            self.group_tracks[key] = tr
+            self.path.set_group_track(key, tr)
+            self.statusBar().showMessage(f"group track read: {tr.describe(self.live.dump)}", 5000)
+        self.path_edited()
+        self.viewmode.panel.refresh()
+
+    def main_layer(self):
+        """The layer of the instant views' sample (the gas), where groups are picked."""
+        names = [n for n, _ in self.dump_layers()]
+        return "gas" if "gas" in names or not names else names[0]
 
     def dump_layers(self):
         """
@@ -687,6 +779,30 @@ class Editor(QtWidgets.QMainWindow):
         i = int(np.argmin(d))
         return int(ids[i]) if d[i] <= radius else None
 
+    def pick_target(self, state, w, h, x, y, sample=None):
+        """
+        What a click at (x, y) of a view of the camera state picks: the sink drawn there,
+        else a group of particles (group_radius_pc around the gas the ray crosses, from
+        sample = (positions, weights, dump index), default the movie editor's), else None.
+        """
+        sink = self.pick_sink(state, w, h, x, y)
+        if sink is not None:
+            return sink
+        if sample is None:
+            idx = self.path.dumps.index(self.proxy_path) if self.proxy_path in self.path.dumps else None
+            sample = (self.sample, self.weight, idx)
+        pos, weight, dump = sample
+        if pos is None or dump is None:
+            return None
+        c = pick_center(pos, weight, state.pos, ray(state, x, y, w, h), self.group_radius_pc / self.pc_per_unit())
+        if c is None:
+            return None
+        g = make_group(self.main_layer(), dump, c, self.group_radius_pc)
+        key = group_key(g)
+        self.groups[key] = g
+        self.path.groups[key] = g
+        return key
+
     def sink_position(self, sink, dump=None):
         if sink is None:
             return None
@@ -699,20 +815,43 @@ class Editor(QtWidgets.QMainWindow):
                 return self.sinks["pos"][hit[0]]
         return None
 
+    def target_position(self, target, dump=None):
+        """Where a sink or a group is at a (fractional) dump, default the live camera's (None: unknown)."""
+        if not is_group(target):
+            return self.sink_position(target, dump)
+        dump = self.live.dump if dump is None else dump
+        a = self.path.anchor(target, dump)
+        g = self.groups.get(target)
+        if a is None and g is not None and abs(dump - g["dump"]) < 0.5:  # its track not read yet: where it was picked
+            return np.asarray(g["center"], dtype=float)
+        return a
+
     def sink_label(self, sink, dump=None, look=None):
         tr = self.path.tracks
         if tr is not None and tr.has(sink):
             return tr.describe(sink, self.live.dump if dump is None else dump, self.path.look if look is None else look)
         return f"sink #{sink}"
 
-    def select_sink(self, sink):
-        self.selected = sink
-        if sink is not None:
-            self.statusBar().showMessage(f"selected {self.sink_label(sink)}: Look at / Ride along in the camera panel", 5000)
+    def target_label(self, target, dump=None, look=None):
+        if not is_group(target):
+            return self.sink_label(target, dump, look)
+        g = self.groups.get(target, {})
+        tr = self.group_tracks.get(target)
+        if tr is not None:
+            return "group · " + tr.describe(self.live.dump if dump is None else dump)
+        what = f"group · {g.get('layer', '?')} within {g.get('radius_pc', 0):.3g} pc"
+        st = self.group_status.get(target)
+        return f"{what} ({st})" if st else what
+
+    def select_target(self, target):
+        self.selected = target
+        self.ensure_groups()
+        if target is not None:
+            self.statusBar().showMessage(f"selected {self.target_label(target)}: Look at / Ride along in the camera panel", 5000)
         self.refresh_all()
 
     def follow(self, mode):
-        """Make the live camera look at / ride along the selected sink, or stop following."""
+        """Make the live camera look at / ride along the selected sink or group, or stop following."""
         live = self.live
         if mode == "stop":
             live.follow, live.ride = None, False
@@ -721,10 +860,10 @@ class Editor(QtWidgets.QMainWindow):
             if a is None:
                 return
             offset = live.pos - live.target
-            live.follow, live.ride = int(self.selected), mode == "ride"
+            live.follow, live.ride = self.selected, mode == "ride"
             live.target = a.copy()
             if live.ride:
-                live.pos = a + offset  # same view offset, now relative to the sink
+                live.pos = a + offset  # same view offset, now relative to what it follows
         self.live_changed()
         self.commit()
 
@@ -1023,7 +1162,7 @@ class Editor(QtWidgets.QMainWindow):
             axis,
             dlg.radius.value(),
             dlg.dump_end.value() if abs(dlg.dump_end.value() - cur) > 1e-9 else None,
-            tracks=self.path.tracks,
+            tracks=self.path,  # sinks and groups
         )
         self.path.keyframes = [k for k in self.path.keyframes if not (t0 - 1e-9 <= k.t <= t0 + dur + 1e-9)]
         for k in keys:
@@ -1122,6 +1261,9 @@ class Editor(QtWidgets.QMainWindow):
                 ev.ignore()
                 return
         self.render_client.close()
+        for job in [*self._group_jobs.values(), *self._group_jobs_dropped]:
+            job.cancel()
+            job.wait()
         if self.movie_proc is not None:
             self.statusBar().showMessage("movie render keeps running in the background")
             self.movie_proc.finished.disconnect()

@@ -32,7 +32,7 @@ def _tags(names):
 def write_dump(path, time, gas, sinks=None, single=False, massoftype=1e-3, units=(PC_CM, MSUN_G, MYR_S),
                header=None, gas_extra=(), blocks=()):  # fmt: skip
     """
-    gas: {"x", "y", "z", "h", "iorig", optional "itype"} arrays; sinks: {"x", "y", "z",
+    gas: {"x", "y", "z", "h", optional "iorig", "itype", "vx" "vy" "vz"} arrays; sinks: {"x", "y", "z",
     "m", "h", "vx", "vy", "vz"} arrays or None. single: small dump (default reals in
     single precision). Extra arrays are written that the reader must skip. header: more
     header values {data kind: [(tag, value), ...]}; gas_extra: more gas arrays [(data
@@ -49,10 +49,11 @@ def write_dump(path, time, gas, sinks=None, single=False, massoftype=1e-3, units
     for kind, items in (header or {}).items():
         hdr.setdefault(kind, []).extend(items)
     n = len(gas["x"])
+    vel = [(k, gas[k]) for k in ("vx", "vy", "vz")] if "vx" in gas else [("vx", np.zeros(n))]  # vx alone: not a velocity
     gas_arrays = {
-        INT8: [("iorig", gas["iorig"])],
+        INT8: [("iorig", gas["iorig"])] if "iorig" in gas else [],  # small dumps have no ids
         INT1: [("itype", gas["itype"])] if "itype" in gas else [],
-        DEFAULT_REAL: [("x", gas["x"]), ("y", gas["y"]), ("z", gas["z"]), ("vx", np.zeros(n))],
+        DEFAULT_REAL: [("x", gas["x"]), ("y", gas["y"]), ("z", gas["z"]), *vel],
         REAL4: [("h", gas["h"])],
     }
     for kind, tag, data in gas_extra:

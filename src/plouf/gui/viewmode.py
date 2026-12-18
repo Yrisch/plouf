@@ -26,11 +26,12 @@ from PyQt6.QtCore import QPointF, Qt, QTimer
 from PyQt6.QtGui import QColor
 
 from ..constants import MYR_S
+from ..data.tracks import is_group
 from ..path.camera import CamState, normalize
 from ..path.campath import new_look
 from ..render.compose import save_png
 from ..render.proxy import splat_column
-from .inspectors import LookPanels, dspin
+from .inspectors import LookPanels, dspin, group_radius_box
 from .keymaps import keymap_hint, view_shortcuts
 from .qtutil import np_to_qimage
 from .viewfinder import Viewfinder
@@ -113,7 +114,7 @@ class ViewCanvas(Viewfinder):
         p.drawText(QPointF(rect.right() - p.fontMetrics().horizontalAdvance(hint) - 8, rect.top() + 16), hint)
         if vm.live.follow is not None:
             p.setPen(QColor(80, 230, 230))
-            txt = f"◎ {vm.sink_label(vm.live.follow)} · {'ride along' if vm.live.ride else 'look at'}"
+            txt = f"◎ {vm.target_label(vm.live.follow)} · {'ride along' if vm.live.ride else 'look at'}"
             p.drawText(QPointF(rect.right() - p.fontMetrics().horizontalAdvance(txt) - 8, rect.top() + 32), txt)
         if vm.show_help:
             self._paint_help(p, rect)
@@ -200,7 +201,7 @@ class ViewMode(QtWidgets.QWidget):
             None,
             ("look_at", "Look at the selected sink / stop", lambda: self.follow("stop" if self.live.follow is not None else "look")),
             ("ride", "Ride along the selected sink", lambda: self.follow("ride")),
-            ("deselect", "Deselect", lambda: self.select_sink(None)),
+            ("deselect", "Deselect", lambda: self.select_target(None)),
             None,
             ("grid", "Thirds grid", self.toggle_grid),
             ("help", "Key help", self.toggle_help),
@@ -265,14 +266,16 @@ class ViewMode(QtWidgets.QWidget):
     def display_sinks(self):
         return self.ed.display_sinks(self.live.dump, self.look)
 
-    def pick_sink(self, state, w, h, x, y):
-        return self.ed.pick_sink(state, w, h, x, y)
+    def pick_target(self, state, w, h, x, y):
+        """A sink, else a group of particles around the gas under the click (this mode's sample), else None."""
+        idx = self.dumps.index(self.proxy_path) if self.proxy_path in self.dumps else None
+        return self.ed.pick_target(state, w, h, x, y, (self.sample, self.weight, idx))
 
-    def sink_position(self, sink, dump=None):
-        return self.ed.sink_position(sink, self.live.dump if dump is None else dump)
+    def target_position(self, target, dump=None):
+        return self.ed.target_position(target, self.live.dump if dump is None else dump)
 
-    def sink_label(self, sink):
-        return self.ed.sink_label(sink, self.live.dump, self.look)
+    def target_label(self, target):
+        return self.ed.target_label(target, self.live.dump, self.look)
 
     def pc_per_unit(self):
         return self.ed.pc_per_unit()
@@ -298,10 +301,11 @@ class ViewMode(QtWidgets.QWidget):
             return ""
         return f"gas of {os.path.basename(self.proxy_path) if self.proxy_path else '—'}, reading {os.path.basename(cur)}…"
 
-    def select_sink(self, sink):
-        self.selected = sink
-        if sink is not None:
-            self.ed.statusBar().showMessage(f"selected {self.sink_label(sink)}: T look at · Shift+T ride along", 5000)
+    def select_target(self, target):
+        self.selected = target
+        self.ed.ensure_groups()
+        if target is not None:
+            self.ed.statusBar().showMessage(f"selected {self.target_label(target)}: T look at · Shift+T ride along", 5000)
         self.canvas.update()
         self.panel.refresh()
 
@@ -348,9 +352,8 @@ class ViewMode(QtWidgets.QWidget):
         st = self.live
         if i == st.dump:
             return
-        tr = self.ed.path.tracks
-        if st.follow is not None and tr is not None and tr.has(st.follow):
-            a0, a1 = tr.position(st.follow, st.dump), tr.position(st.follow, i)
+        a0, a1 = self.ed.path.anchor(st.follow, st.dump), self.ed.path.anchor(st.follow, i)
+        if a0 is not None and a1 is not None:
             if st.ride:
                 st.pos = st.pos + (a1 - a0)
             st.target = a1.copy()
@@ -475,14 +478,15 @@ class ViewMode(QtWidgets.QWidget):
             st.follow, st.ride = None, False
         else:
             if self.selected is None:
-                self.ed.statusBar().showMessage("click a star or a core first", 3000)
+                self.ed.statusBar().showMessage("click a star, a core or the gas first", 3000)
                 return
             a = self.ed.path.anchor(self.selected, st.dump)
             if a is None:
-                self.ed.statusBar().showMessage("sink trajectories not read yet", 3000)
+                what = "the group's track" if is_group(self.selected) else "the sink trajectories"
+                self.ed.statusBar().showMessage(f"{what}: not read yet", 3000)
                 return
             offset = st.pos - st.target
-            st.follow, st.ride = int(self.selected), mode == "ride"
+            st.follow, st.ride = self.selected, mode == "ride"
             st.target = a.copy()
             if st.ride:
                 st.pos = a + offset
@@ -644,11 +648,14 @@ class ViewPanel(QtWidgets.QWidget):
         form.addRow(row)
         self.follow_label = QtWidgets.QLabel()
         self.follow_label.setWordWrap(True)
-        form.addRow("sink", self.follow_label)
+        form.addRow("follow", self.follow_label)
+        self.group_radius = group_radius_box(vm.ed)
+        form.addRow("group radius", self.group_radius)
         row = QtWidgets.QHBoxLayout()
+        self.follow_btns = {}
         for mode, text, tip in (
-            ("look", "Look at", "keep the selected star / core at the centre through the dumps (T)"),
-            ("ride", "Ride along", "move with the selected star / core through the dumps (Shift+T)"),
+            ("look", "Look at", "keep the selected star / core / group at the centre through the dumps (T)"),
+            ("ride", "Ride along", "move with the selected star / core / group through the dumps (Shift+T)"),
             ("stop", "Stop", "stop following (T)"),
         ):
             b = QtWidgets.QPushButton(text)
@@ -656,6 +663,7 @@ class ViewPanel(QtWidgets.QWidget):
             b.setToolTip(tip)
             b.clicked.connect(lambda _=False, m=mode: vm.follow(m))
             row.addWidget(b)
+            self.follow_btns[mode] = b
         form.addRow(row)
         lay.addWidget(g)
 
@@ -734,11 +742,16 @@ class ViewPanel(QtWidgets.QWidget):
         self.grid.setChecked(vm.canvas.show_grid)
         self.scale.setCurrentText(next(k for k, v in RENDER_SCALES.items() if v == vm.render_scale))
         if st.follow is not None:
-            self.follow_label.setText(f"◎ {vm.sink_label(st.follow)} · {'ride along' if st.ride else 'look at'}")
+            self.follow_label.setText(f"◎ {vm.target_label(st.follow)} · {'ride along' if st.ride else 'look at'}")
         elif vm.selected is not None:
-            self.follow_label.setText(f"selected {vm.sink_label(vm.selected)}")
+            self.follow_label.setText(f"selected {vm.target_label(vm.selected)}")
         else:
-            self.follow_label.setText("click a star / core in the view")
+            self.follow_label.setText("click a star / core, or the gas for a group of particles")
+        self.group_radius.setValue(vm.ed.group_radius_pc)
+        can = vm.ed.path.has(vm.selected)
+        self.follow_btns["look"].setEnabled(can)
+        self.follow_btns["ride"].setEnabled(can)
+        self.follow_btns["stop"].setEnabled(st.follow is not None)
         name = getattr(vm.render_client, "name", None)
         text = {"shamrock": "renderer: shamrock", "native": "renderer: native (plouf's own, no shamrock)"}.get(
             name, "renderer: starting…"

@@ -67,7 +67,7 @@ to the Qt settings of the user.
 ## View mode
 
 The default mode: the view fills the window, with a side panel. No keyframes, no
-timeline: fly around a dump, step through the dumps, follow a star, save images.
+timeline: fly around a dump, step through the dumps, follow a star or a group of gas, save images.
 
 | keys (as in splash where it has one) | |
 |---|---|
@@ -195,10 +195,12 @@ own (the colormap then fades from the previous key's over the segment), and unti
 returns the key to the movie's. Unticking a layer hides its panel and keeps its settings. The instant views show
 the gas only.
 
-## Following a star or a core
+## Following a star, a core or a group of particles
 
-Click a star / core in the viewfinder or the world view to select it (white ring), then
-in the camera panel:
+Click a star / core in the viewfinder or the world view to select it (white ring), or
+click the gas elsewhere to select a **group of particles**: the gas particles within the
+*group radius* (camera panel, default 1 pc) of the gas the click points at. Then in the
+camera panel:
 
 * **Look at**: the camera stays where it is and keeps the sink at the centre (tripod).
 * **Ride along**: the camera moves with the sink, keeping its offset (chase camera); you can
@@ -218,6 +220,19 @@ reader gives, stable across dumps (for Phantom its slot in the sink block). Betw
 Hermite curve built from their positions and velocities; stars and cores are also drawn
 there in the renders, so a followed sink stays exactly where the camera expects it.
 
+A group's track is read in the background when it is selected (only the members'
+slots, four dumps at a time: about 100 s for 1000 dumps of 2.5M particles, then cached in
+`~/.cache/plouf/`); Look at / Ride along wait for it, and the panel shows the progress. A
+group is followed from the dump it was picked in, forwards and backwards: in each dump
+its centre is the centre of mass of its members within the group radius of where it
+should be (the previous dump's centre moved by the group's velocity), so it stays on the
+gas picked while that lasts, even as the rest of the members spread out. Where the gas
+picked is gone (accreted by sinks, dispersed: no member left within the radius, or fewer
+than 1% of them alive), the group is gone and held in place, like an accreted sink; it
+never jumps to other members far away. The path file saves the groups its keys follow
+(`"groups"`: layer, dump, centre in code units, radius in pc), and `plouf render` reads
+their tracks (from the cache when the editor read them).
+
 ## Path file (JSON)
 
 ```json
@@ -229,7 +244,8 @@ there in the renders, so a followed sink stays exactly where the camera expects 
   "keyframes": [{"t": 0, "pos": [..], "target": [..], "up": [..], "fov": 45, "dump": 0,
                  "clim": [0.1, 3.5], "exposure": 0, "extinction": 1,
                  "follow": null, "ride": false, "ease": false, "stretch": 1,
-                 "layers": {"gas": {"cmap": "magma", "opacity": 0.8}, "dust/0": {"clim": [-1, 1]}}}, ...] }
+                 "layers": {"gas": {"cmap": "magma", "opacity": 0.8}, "dust/0": {"clim": [-1, 1]}}}, ...],
+  "groups": {"group:3f2a…": {"layer": "gas", "dump": 500, "center": [..], "radius_pc": 1.0}} }
 ```
 
 A key's `layers` (optional) sets, per layer, the values of this key: `clim` (the Σ range of

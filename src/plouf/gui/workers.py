@@ -4,7 +4,8 @@
 # plouf is licensed under the CeCILL 2.1 License, see LICENSE for more information
 
 """
-Background work of the editor: the render process (shamrock, or the numpy renderer), the sink tracks reader.
+Background work of the editor: the render process (shamrock, or the numpy renderer), the sink tracks
+and group tracks readers.
 Workers never touch widgets; they report through Qt signals to the GUI thread.
 """
 
@@ -16,6 +17,7 @@ from PyQt6 import QtCore
 from PyQt6.QtCore import QTimer, pyqtSignal
 
 from ..data.sinktracks import SinkTracks
+from ..data.tracks import Cancelled, GroupTrack
 from ..render import server
 
 
@@ -38,6 +40,31 @@ class TracksBuilder(QtCore.QThread):
             self.done.emit(self.dumps, tr)
         except Exception as e:  # unreadable dump: following is disabled
             self.done.emit(self.dumps, e)
+
+
+class GroupBuilder(QtCore.QThread):
+    """Reads the track of a group of particles through the dumps in the background (data/tracks.py, cached)."""
+
+    progress = pyqtSignal(str, int, int)  # group key, dumps read, dumps
+    done = pyqtSignal(object, str, object)  # dumps tuple, group key, GroupTrack or exception (None: cancelled)
+
+    def __init__(self, dumps, key, group, fmt):
+        super().__init__()
+        self.dumps, self.key, self.group, self.fmt = tuple(dumps), key, group, fmt
+        self._cancel = False
+
+    def cancel(self):
+        self._cancel = True
+
+    def run(self):
+        try:
+            tr = GroupTrack.build(list(self.dumps), self.group, fmt=self.fmt, cancelled=lambda: self._cancel,
+                                  progress=lambda i, n: self.progress.emit(self.key, i, n) if i % 10 == 0 or i == n else None)  # fmt: skip
+            self.done.emit(self.dumps, self.key, tr)
+        except Cancelled:
+            self.done.emit(self.dumps, self.key, None)
+        except Exception as e:  # unreadable dump, no particle there: the group cannot be followed
+            self.done.emit(self.dumps, self.key, e)
 
 
 class ProxyBridge(QtCore.QObject):

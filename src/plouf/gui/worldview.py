@@ -251,7 +251,7 @@ class WorldView(QtWidgets.QWidget):
     def _sink_rings(self, p):
         ed = self.ed
         for sink, col, rad in ((ed.selected, QColor(255, 255, 255), 7.0), (ed.live.follow, QColor(80, 230, 230), 10.0)):
-            pt = ed.sink_position(sink)
+            pt = ed.target_position(sink)
             if pt is None:
                 continue
             sx, sy, z = self.screen(pt)
@@ -393,7 +393,7 @@ class WorldView(QtWidgets.QWidget):
         if self._drag and self._drag[0] == "handle":
             self.ed.commit()
         if self._press and not self._press[2]:  # click without drag: select a star / core
-            self.ed.select_sink(self.ed.pick_sink(self.view, self.width(), self.height(), *self._press[:2]))
+            self.ed.select_target(self.ed.pick_target(self.view, self.width(), self.height(), *self._press[:2]))
         self._press = None
         self._drag = None
 
