@@ -67,7 +67,7 @@ to the Qt settings of the user.
 ## View mode
 
 The default mode: the view fills the window, with a side panel. No keyframes, no
-timeline: fly around a dump, step through the dumps, follow a star or a group of gas, save images.
+timeline: fly around a dump, step through the dumps, follow a star or the gas, save images.
 
 | keys (as in splash where it has one) | |
 |---|---|
@@ -86,7 +86,7 @@ timeline: fly around a dump, step through the dumps, follow a star or a group of
 | Ctrl+E | save the view as a PNG (width in the panel, the view's aspect) |
 
 All of them are also in the **Navigate** menu. The panel has the dump slider and
-play controls, the camera (fov, distance, axis views, follow), the display (time label, grid,
+play controls, the camera (fov, distance, axis views), tracking (what clicks pick, follow), the display (time label, grid,
 *render size*: the real render's size relative to the view, lower is faster), the
 layers (with their Σ ranges), the sinks (with the star exposure) and the image export. Like in the movie editor, the view shows
 the instant particle proxy while you move, then the real render when you stop.
@@ -102,7 +102,7 @@ trajectories.
 | left, **world view** | simulation overview (particle splat, stars, cores), the path (coloured by time), every keyframe as a frustum with its number, the live camera in white. Drag the dots to move camera positions, the crosses to move targets (Ctrl: both). |
 | right, **viewfinder** | what the camera sees. Instant particle proxy while you move, then the real render (shamrock or native; layers + stars + cores, same compositor as the movie) ~0.2 s after you stop. Moving again drops a render in progress, so it never slows the view down. |
 | **timeline** | keyframes (drag to retime, Shift+drag to stretch the segment before a key, right-click to delete), simulation dump track, playhead (click / drag to scrub). Stretched segments are drawn in orange with their factor. |
-| **camera inspector** | exact numbers for the camera at the playhead (position, target, up, fov, dump, ease, follow). |
+| **camera inspector** | exact numbers for the camera at the playhead (position, target, up, fov, dump, ease); under it the **Tracking** panel (what clicks pick, Look at / Ride along / Stop). |
 | **movie & look** | duration, fps, output resolution, preview resolution, time label; the Layers box (a checkbox per layer and the sinks) and a panel per ticked layer (column layers: Σ range of the key, colormap, opacity, each with a *key* box; sinks: mode, star exposure and extinction of the key, star PSF on/off (off: the proxy dots), spikes, bright star glow, auto exposure, markers / cores). Both bottom panels scroll when they do not fit. |
 
 Started without dumps (`./plouf`), plouf asks for them: select the dumps, or a
@@ -195,42 +195,57 @@ own (the colormap then fades from the previous key's over the segment), and unti
 returns the key to the movie's. Unticking a layer hides its panel and keeps its settings. The instant views show
 the gas only.
 
-## Following a star, a core or a group of particles
+## Tracking: following a star, a core, a particle or a group
 
-Click a star / core in the viewfinder or the world view to select it (white ring), or
-click the gas elsewhere to select a **group of particles**: the gas particles within the
-*group radius* (camera panel, default 1 pc) of the gas the click points at. Then in the
-camera panel:
+The **Tracking** panel (both modes, one choice for both) sets what a click picks to follow,
+among the methods the loaded layers offer (sinks for the sink layer; for SPH layers a
+particle or a group: following one cell of an AMR grid would make no sense):
 
-* **Look at**: the camera stays where it is and keeps the sink at the centre (tripod).
-* **Ride along**: the camera moves with the sink, keeping its offset (chase camera); you can
-  still orbit / dolly around it.
+* **Particle** (default): clicking the gas picks the gas particle nearest the gas under the
+  click; it is followed like a sink, with its own positions and velocities, and held in
+  place once it is accreted. Cheap: about 9 s for 1000 dumps of 2.5M particles.
+* **Group**: clicking the gas picks the particles within the *group radius* (default 1 pc)
+  of the gas under the click, followed by the centre of the part of them picked (below).
+* **Sink**: clicks pick sinks only.
+
+Whatever the method, clicking a star / core picks that sink (white ring). Then:
+
+* **Look at**: the camera stays where it is and keeps the target at the centre (tripod).
+* **Ride along**: the camera moves with the target, keeping its offset (chase camera); you
+  can still orbit / dolly around it.
 * **Stop**: back to a world camera.
 
-Press K to key it. Keys that follow a sink have a cyan ring on the timeline, the followed
-sink a cyan ring in the views (editor only, never rendered). Each frame (the world and
-every followed sink) has its own smooth curves through the keys, and the camera blends
-from one key's frame to the next one's, so following, switching from one sink to another
-(the target glides to the new sink while the camera moves to its new offset) and
-releasing are all smooth. Changing the dump of a following key moves it with its sink.
+Press K to key it. Keys that follow a target have a cyan ring on the timeline, the
+followed target a cyan ring in the views (editor only, never rendered). Each frame (the
+world and every followed target) has its own smooth curves through the keys, and the
+camera blends from one key's frame to the next one's, so following, switching from one
+target to another (the target glides to the new one while the camera moves to its new
+offset) and releasing are all smooth. Changing the dump of a following key moves it with
+its target.
 
 Sink trajectories are read from the sink block of every dump in the background (a few
 seconds for 1000 dumps, cached in `~/.cache/plouf/`). A sink is identified by an id its
-reader gives, stable across dumps (for Phantom its slot in the sink block). Between two dumps the sinks follow a cubic
-Hermite curve built from their positions and velocities; stars and cores are also drawn
-there in the renders, so a followed sink stays exactly where the camera expects it.
+reader gives, stable across dumps (for Phantom its slot in the sink block). Between two
+dumps every target follows a cubic Hermite curve built from its positions and velocities
+(finite differences in dumps without velocities); stars and cores are also drawn there in
+the renders, so a followed sink stays exactly where the camera expects it.
 
-A group's track is read in the background when it is selected (only the members'
-slots, four dumps at a time: about 100 s for 1000 dumps of 2.5M particles, then cached in
-`~/.cache/plouf/`); Look at / Ride along wait for it, and the panel shows the progress. A
-group is followed from the dump it was picked in, forwards and backwards: in each dump
+A particle's or a group's track is read in the background when it is selected (only the
+slots of its particles, checked with their ids, four dumps at a time, then cached in
+`~/.cache/plouf/`); Look at / Ride along wait for it, and the panel shows the progress.
+Picking another one stops reading the previous one, unless something follows it.
+
+A group is followed from the dump it was picked in, forwards and backwards: in each dump
 its centre is the centre of mass of its members within the group radius of where it
 should be (the previous dump's centre moved by the group's velocity), so it stays on the
-gas picked while that lasts, even as the rest of the members spread out. Where the gas
-picked is gone (accreted by sinks, dispersed: no member left within the radius, or fewer
-than 1% of them alive), the group is gone and held in place, like an accreted sink; it
-never jumps to other members far away. The path file saves the groups its keys follow
-(`"groups"`: layer, dump, centre in code units, radius in pc), and `plouf render` reads
+gas picked while that lasts, even as the rest of the members spread out (their centre of
+mass would drift, then jump by tens of pc as the last ones scatter). Where the gas picked
+is gone (accreted, dispersed: no member left within the radius, or fewer than 1% of them
+alive), the group is held in place, like an accreted sink. A 1 pc group of 40 000
+particles takes about 100 s for 1000 dumps.
+
+The path file saves the particles and groups its keys follow (`"targets"`: method, layer,
+dump, the point picked in code units, a group's radius in pc), and `plouf render` reads
 their tracks (from the cache when the editor read them).
 
 ## Path file (JSON)
@@ -245,7 +260,8 @@ their tracks (from the cache when the editor read them).
                  "clim": [0.1, 3.5], "exposure": 0, "extinction": 1,
                  "follow": null, "ride": false, "ease": false, "stretch": 1,
                  "layers": {"gas": {"cmap": "magma", "opacity": 0.8}, "dust/0": {"clim": [-1, 1]}}}, ...],
-  "groups": {"group:3f2a…": {"layer": "gas", "dump": 500, "center": [..], "radius_pc": 1.0}} }
+  "targets": {"group:3f2a…": {"method": "group", "layer": "gas", "dump": 500, "center": [..], "radius_pc": 1.0},
+              "particle:9c01…": {"method": "particle", "layer": "gas", "dump": 120, "center": [..]}} }
 ```
 
 A key's `layers` (optional) sets, per layer, the values of this key: `clim` (the Σ range of
@@ -416,9 +432,10 @@ plouf                   launcher (view mode / movie editor, `render`, `test`)
 examples/orbit.json     a 360° orbit path (open it with your dumps: ./plouf dumps... --path examples/orbit.json)
 src/plouf/
   constants.py          units, star / core threshold
-  path/                 camera.py (camera maths, projection), campath.py (keys, interpolation, following, files)
+  path/                 camera.py (camera maths, projection), campath.py (keys, interpolation, following, files),
+                        track/ (what a camera follows: sinks.py, particle.py, group.py)
   data/                 model.py (dumps as layers), readers/ (one module per simulation code), previews/ (what the
-                        instant views draw, per layer kind), sinktracks.py (sink trajectories), proxycache.py
+                        instant views draw, per layer kind), proxycache.py
   kernels/              numba kernels: sph.py (SPH stamps), splat.py (proxy), image.py (colours), stars.py (PSF)
   scenes/               a dump rendered as columns: shamrock/ (through shamrock), native/ (plouf's own renderers)
   render/               compose.py (gas, cores, labels), stars.py (star layer), proxy.py (instant views),

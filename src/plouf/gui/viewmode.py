@@ -26,12 +26,12 @@ from PyQt6.QtCore import QPointF, Qt, QTimer
 from PyQt6.QtGui import QColor
 
 from ..constants import MYR_S
-from ..data.tracks import is_group
+from ..path.track import is_sink, target_method
 from ..path.camera import CamState, normalize
 from ..path.campath import new_look
 from ..render.compose import save_png
 from ..render.proxy import splat_column
-from .inspectors import LookPanels, dspin, group_radius_box
+from .inspectors import LookPanels, TrackingPanel, dspin
 from .keymaps import keymap_hint, view_shortcuts
 from .qtutil import np_to_qimage
 from .viewfinder import Viewfinder
@@ -303,7 +303,7 @@ class ViewMode(QtWidgets.QWidget):
 
     def select_target(self, target):
         self.selected = target
-        self.ed.ensure_groups()
+        self.ed.ensure_targets()
         if target is not None:
             self.ed.statusBar().showMessage(f"selected {self.target_label(target)}: T look at · Shift+T ride along", 5000)
         self.canvas.update()
@@ -482,7 +482,7 @@ class ViewMode(QtWidgets.QWidget):
                 return
             a = self.ed.path.anchor(self.selected, st.dump)
             if a is None:
-                what = "the group's track" if is_group(self.selected) else "the sink trajectories"
+                what = "the sink trajectories" if is_sink(self.selected) else f"the {target_method(self.selected)}'s track"
                 self.ed.statusBar().showMessage(f"{what}: not read yet", 3000)
                 return
             offset = st.pos - st.target
@@ -646,26 +646,11 @@ class ViewPanel(QtWidgets.QWidget):
             b.clicked.connect(fn)
             row.addWidget(b)
         form.addRow(row)
-        self.follow_label = QtWidgets.QLabel()
-        self.follow_label.setWordWrap(True)
-        form.addRow("follow", self.follow_label)
-        self.group_radius = group_radius_box(vm.ed)
-        form.addRow("group radius", self.group_radius)
-        row = QtWidgets.QHBoxLayout()
-        self.follow_btns = {}
-        for mode, text, tip in (
-            ("look", "Look at", "keep the selected star / core / group at the centre through the dumps (T)"),
-            ("ride", "Ride along", "move with the selected star / core / group through the dumps (Shift+T)"),
-            ("stop", "Stop", "stop following (T)"),
-        ):
-            b = QtWidgets.QPushButton(text)
-            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            b.setToolTip(tip)
-            b.clicked.connect(lambda _=False, m=mode: vm.follow(m))
-            row.addWidget(b)
-            self.follow_btns[mode] = b
-        form.addRow(row)
         lay.addWidget(g)
+
+        # -- tracking: what clicks pick and what the camera follows (as in the movie editor)
+        self.tracking = TrackingPanel(vm.ed, vm, keys_hint={"look": " (T)", "ride": " (Shift+T)", "stop": " (T)"})
+        lay.addWidget(self.tracking)
 
         # -- display
         g = QtWidgets.QGroupBox("Display")
@@ -741,17 +726,7 @@ class ViewPanel(QtWidgets.QWidget):
         self.sink_look.radius.setSpecialValueText(vm.ed.disc_radius_hint(vm.look))
         self.grid.setChecked(vm.canvas.show_grid)
         self.scale.setCurrentText(next(k for k, v in RENDER_SCALES.items() if v == vm.render_scale))
-        if st.follow is not None:
-            self.follow_label.setText(f"◎ {vm.target_label(st.follow)} · {'ride along' if st.ride else 'look at'}")
-        elif vm.selected is not None:
-            self.follow_label.setText(f"selected {vm.target_label(vm.selected)}")
-        else:
-            self.follow_label.setText("click a star / core, or the gas for a group of particles")
-        self.group_radius.setValue(vm.ed.group_radius_pc)
-        can = vm.ed.path.has(vm.selected)
-        self.follow_btns["look"].setEnabled(can)
-        self.follow_btns["ride"].setEnabled(can)
-        self.follow_btns["stop"].setEnabled(st.follow is not None)
+        self.tracking.refresh()
         name = getattr(vm.render_client, "name", None)
         text = {"shamrock": "renderer: shamrock", "native": "renderer: native (plouf's own, no shamrock)"}.get(
             name, "renderer: starting…"

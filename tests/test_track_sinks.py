@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from conftest import NDUMP, SINK_M, sink_pos
 
-from plouf.data.sinktracks import SinkTracks, cache_path
+from plouf.path.track.sinks import SinkTracks, cache_path
 
 
 def test_build_shapes_and_alive(tracks):

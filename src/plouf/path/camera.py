@@ -81,7 +81,7 @@ class CamState:
     clim: tuple = (0.1, 3.5)  # log10 column density [Msun/pc^2] of the gas layer
     exposure: float = 0.0  # star exposure, dex
     extinction: float = 1.0  # star extinction multiplier
-    follow: object = None  # what the camera looks at (None: world): a sink id (int) or a group key ("group:...", data/tracks.py)
+    follow: object = None  # what the camera looks at (None: world): a sink id (int) or a particle / group key ("particle:...", "group:...", path/track/)
     ride: bool = False  # with follow: the camera also moves with it
     ease: bool = False  # keyframe: the camera comes to rest at this key
     shift: float = 0.0  # horizontal lens shift, in half image widths (stereo eyes only, see stereo_eyes; not saved)

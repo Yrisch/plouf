@@ -13,6 +13,7 @@ from PyQt6.QtCore import Qt
 
 from ..constants import SINK_MODES
 from ..path.camera import cmap_weights
+from ..path.track import METHODS
 from ..path.campath import DEFAULT_LAYER_LOOK, layer_at, layer_look
 
 RESOLUTIONS = {
@@ -405,18 +406,92 @@ class LookPanels(QtWidgets.QWidget):
         self._state_edit(toggle)
 
 
-def group_radius_box(ed):
-    """The radius of the groups of particles picked next [pc] (shared by both modes: ed.group_radius_pc)."""
-    b = dspin(1e-4, 1e4, 3, 0.1, " pc")
-    b.setValue(ed.group_radius_pc)
-    b.setToolTip("clicking the gas picks a group of particles: those within this radius of the gas under the click,\n"
-                 "followed by their centre of mass through the dumps (Look at / Ride along)")  # fmt: skip
+class TrackingPanel(QtWidgets.QGroupBox):
+    """
+    Tracking (both modes): the method a click on the data picks a target with (those the
+    loaded layers offer, path/track/), the radius of a group, what is selected / followed,
+    and Look at / Ride along / Stop. ed: the Editor (methods, radius, labels: shared by the
+    modes); owner: the Editor or the ViewMode, whose selection and camera are shown, and
+    whose follow(mode) the buttons call.
+    """
 
-    def changed(x):
-        ed.group_radius_pc = x
+    def __init__(self, ed, owner, keys_hint=None):
+        super().__init__("Tracking")
+        self.ed, self.owner = ed, owner
+        self._updating = False
+        form = self.form = QtWidgets.QFormLayout(self)
+        self.method = QtWidgets.QComboBox()
+        self.method.setToolTip(
+            "what a click on the gas picks to follow:\n"
+            "Particle: the particle nearest the gas under the click, followed like a sink (held once accreted);\n"
+            "Group: the particles within the radius, followed by the centre of the part picked (held once it is gone);\n"
+            "Sink: sinks only (stars and cores are always picked when clicked)"
+        )
+        self.method.currentIndexChanged.connect(self._method_changed)
+        form.addRow("pick", self.method)
+        self.radius = dspin(1e-4, 1e4, 3, 0.1, " pc")
+        self.radius.setToolTip("radius of the next group picked: the particles within it of the gas under the click")
+        self.radius.valueChanged.connect(self._radius_changed)
+        form.addRow("group radius", self.radius)
+        self.label = QtWidgets.QLabel()
+        self.label.setTextFormat(Qt.TextFormat.RichText)
+        self.label.setWordWrap(True)
+        form.addRow(self.label)
+        row = QtWidgets.QHBoxLayout()
+        self.buttons = {}
+        for mode, text, tip in (
+            ("look", "Look at", "keep the selected target at the centre, the camera stays in place"),
+            ("ride", "Ride along", "move with the selected target, keeping the current camera offset"),
+            ("stop", "Stop", "stop following (the camera stays where it is)"),
+        ):
+            b = QtWidgets.QPushButton(text)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.setToolTip(tip + (keys_hint or {}).get(mode, ""))
+            b.clicked.connect(lambda _=False, m=mode: owner.follow(m))
+            row.addWidget(b)
+            self.buttons[mode] = b
+        form.addRow(row)
 
-    b.valueChanged.connect(changed)
-    return b
+    def refresh(self):
+        ed, owner = self.ed, self.owner
+        self._updating = True
+        methods = ed.track_methods()
+        if [self.method.itemData(i) for i in range(self.method.count())] != methods:
+            self.method.clear()
+            for m in methods:
+                self.method.addItem(METHODS[m], m)
+        k = self.method.findData(ed.track_method)
+        self.method.setCurrentIndex(max(k, 0))
+        self.radius.setValue(ed.group_radius_pc)
+        self.form.setRowVisible(self.radius, ed.track_method == "group")
+        self._updating = False
+        st, sel = owner.live, owner.selected
+        lines = []
+        if st.follow is not None:
+            mode = "ride along" if st.ride else "look at"
+            lines.append(f"<span style='color:#50e6e6'>◎ {owner.target_label(st.follow)} · {mode}</span>")
+        if sel is not None and sel != st.follow:
+            lines.append(f"selected: {owner.target_label(sel)}")
+        if not lines:
+            what = {"particle": "a particle", "group": "a group of particles"}.get(ed.track_method)
+            hint = "click a star / core" + (f", or the gas for {what}" if what else "")
+            lines.append(f"<span style='color:#888'>{hint if ed.tracks is not None or what else ed.tracks_status}</span>")
+        self.label.setText("<br>".join(lines))
+        can = ed.path.has(sel)
+        self.buttons["look"].setEnabled(can)
+        self.buttons["ride"].setEnabled(can)
+        self.buttons["stop"].setEnabled(st.follow is not None)
+
+    def _method_changed(self):
+        if self._updating or self.method.currentData() is None:
+            return
+        self.ed.track_method = self.method.currentData()
+        self.ed.tracking_changed()
+
+    def _radius_changed(self, x):
+        if not self._updating:
+            self.ed.group_radius_pc = x
+            self.ed.tracking_changed()
 
 
 def dspin(lo, hi, dec=3, step=0.1, suffix=""):
@@ -474,25 +549,6 @@ class CameraInspector(QtWidgets.QGroupBox):
         self.ease.toggled.connect(self._edited)
         lay.addRow("motion", self.ease)
 
-        frow = QtWidgets.QHBoxLayout()
-        self.follow_label = QtWidgets.QLabel()
-        self.follow_label.setMinimumWidth(150)
-        self.follow_label.setTextFormat(Qt.TextFormat.RichText)
-        frow.addWidget(self.follow_label, 1)
-        self.follow_btns = {}
-        for mode, text, tip in (
-            ("look", "Look at", "keep the selected star / core / group at the centre, the camera stays in place"),
-            ("ride", "Ride along", "move with the selected star / core / group, keeping the current camera offset"),
-            ("stop", "Stop", "stop following (the camera stays where it is)"),
-        ):
-            b = QtWidgets.QPushButton(text)
-            b.setToolTip(tip)
-            b.clicked.connect(lambda _=False, m=mode: ed.follow(m))
-            frow.addWidget(b)
-            self.follow_btns[mode] = b
-        lay.addRow("follow", frow)
-        self.group_radius = group_radius_box(ed)
-        lay.addRow("group radius", self.group_radius)
 
         btns = QtWidgets.QHBoxLayout()
         for text, fn in (
@@ -544,25 +600,6 @@ class CameraInspector(QtWidgets.QGroupBox):
             self.dump_label.setText(os.path.basename(ed.path.dumps[ed.path.dump_index(st)]))
         self.ease.setChecked(st.ease)
         self._updating = False
-        # follow row
-        lines = []
-        if st.follow is not None:
-            mode = "ride along" if st.ride else "look at"
-            lines.append(f"<span style='color:#50e6e6'>◎ {ed.target_label(st.follow)} · {mode}</span>")
-        if ed.selected is not None and ed.selected != st.follow:
-            lines.append(f"selected: {ed.target_label(ed.selected)}")
-        if not lines:
-            lines.append(
-                "<span style='color:#888'>click a star / core, or the gas for a group of particles</span>"
-                if ed.tracks is not None
-                else f"<span style='color:#888'>{ed.tracks_status}</span>"
-            )
-        self.follow_label.setText("<br>".join(lines))
-        self.group_radius.setValue(ed.group_radius_pc)
-        can = ed.path.has(ed.selected)
-        self.follow_btns["look"].setEnabled(can)
-        self.follow_btns["ride"].setEnabled(can)
-        self.follow_btns["stop"].setEnabled(st.follow is not None)
 
     def _edited(self):
         if self._updating:

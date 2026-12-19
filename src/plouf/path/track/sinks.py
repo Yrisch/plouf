@@ -4,7 +4,8 @@
 # plouf is licensed under the CeCILL 2.1 License, see LICENSE for more information
 
 """
-Sink trajectories through a series of dumps, for cameras that follow a sink.
+Following a sink: the trajectories of every sink through a series of dumps (all read at
+once: the sink layers are small), and which sinks are drawn as what (split_sinks).
 
 The sinks are read with the fast reader of the dump format (data/readers/: only the
 header and the sink block, a few ms per dump instead of seconds for a full load).
@@ -16,14 +17,13 @@ sink layer's "id", data/model.py) and stable across dumps; sinks that are gone (
 merged) keep their row with a mass <= 0. For Phantom the id is the slot in the sink block.
 """
 
-import hashlib
 import os
 
 import numpy as np
 
-from ..constants import DEFAULT_SINK_MODE, MSUN_G, PC_CM, STAR_MAX_RACC_PC
-from .readers import get_reader, resolve_format
-from .tracks import hermite, hold_dead
+from ...constants import DEFAULT_SINK_MODE, MSUN_G, PC_CM, STAR_MAX_RACC_PC
+from ...data.readers import get_reader, resolve_format
+from . import cache_file, dumps_key, hermite, hold_dead
 
 
 def split_sinks(id, pos, mass, racc, pc_per_unit, look=None):  # noqa: A002 (the key of the sink dicts)
@@ -68,22 +68,9 @@ def sink_kind(racc, pc_per_unit, look=None):
     return "star" if mode == "stars" else "sink"
 
 
-def _cache_key(dumps, fmt):
-    h = hashlib.sha1(f"{fmt}\n".encode())
-    for d in dumps:
-        try:
-            st = os.stat(d)
-            h.update(f"{d}|{st.st_size}|{int(st.st_mtime)}\n".encode())
-        except OSError:
-            h.update(f"{d}|missing\n".encode())
-    return h.hexdigest()[:20]
-
-
 def cache_path(dumps, fmt=None):
     """The npz cache of the sink tracks of these dumps (fmt: their format, None: detected)."""
-    fmt = resolve_format(fmt, dumps)
-    base = os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache"))
-    return os.path.join(base, "plouf", f"sinks_{_cache_key(dumps, fmt)}.npz")
+    return cache_file(f"sinks_{dumps_key(dumps, resolve_format(fmt, dumps))}.npz")
 
 
 class SinkTracks:

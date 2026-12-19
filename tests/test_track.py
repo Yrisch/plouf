@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: CECILL-2.1
 # plouf is licensed under the CeCILL 2.1 License, see LICENSE for more information
 
-"""Groups of particles followed through the dumps (data/tracks.py) and cameras following them."""
+"""Particles and groups followed through the dumps (path/track/) and cameras following them."""
 
 import json
 import types
@@ -12,7 +12,9 @@ import numpy as np
 import pytest
 from phantom import write_dump
 
-from plouf.data.tracks import Cancelled, GroupTrack, group_key, is_group, make_group, pick_center
+from plouf.path.track import (Cancelled, build_target, is_sink, make_target, methods_for, pick_center, target_key,
+                               target_method)
+from plouf.path.track.group import GroupTrack
 
 DT = 0.1
 V = np.array([2.0, -1.0, 0.5])  # clump velocity [code units]
@@ -53,6 +55,10 @@ def clump(tmp_path_factory):
     return types.SimpleNamespace(dumps=dumps, truth=truth, n=nc)
 
 
+def make_group(layer, dump, center, radius_pc):
+    return make_target("group", layer, dump, center, radius_pc)
+
+
 def group():
     return make_group("gas", 0, C0, 1.5)  # catches the whole clump (sigma 0.2 pc), none of the background near it
 
@@ -74,7 +80,7 @@ def test_group_track_follows_the_members(clump):
 
 def test_group_track_is_cached(clump, monkeypatch):
     a = GroupTrack.build(clump.dumps, group())
-    import plouf.data.tracks as T
+    import plouf.path.track.group as T
 
     monkeypatch.setattr(T, "get_reader", lambda fmt: pytest.fail("read again"))
     b = GroupTrack.build(clump.dumps, group())
@@ -91,10 +97,40 @@ def test_group_errors_and_cancel(clump):
         GroupTrack.build(clump.dumps, group(), cancelled=lambda: True, use_cache=False)
 
 
-def test_group_keys():
-    k = group_key(group())
-    assert is_group(k) and not is_group(3) and k == group_key(make_group("gas", 0, C0 * (1 + 1e-14), 1.5))  # rounding noise
-    assert k != group_key(make_group("gas", 0, C0, 2.0)) and k != group_key(make_group("gas", 1, C0, 1.5))
+def test_target_keys_and_methods():
+    k = target_key(group())
+    assert target_method(k) == "group" and target_method(3) == "sink" and is_sink(3) and not is_sink(k)
+    assert k == target_key(make_group("gas", 0, C0 * (1 + 1e-14), 1.5))  # rounding noise
+    assert k != target_key(make_group("gas", 0, C0, 2.0)) and k != target_key(make_group("gas", 1, C0, 1.5))
+    p = target_key(make_target("particle", "gas", 0, C0))
+    assert target_method(p) == "particle" and p.split(":")[1] != k.split(":")[1]
+    assert methods_for(["sph"]) == ["particle", "group"] and methods_for(["points", "sph"]) == ["sink", "particle", "group"]
+    assert methods_for(["amr"]) == []  # a kind without methods: nothing to follow
+
+
+def test_particle_track(clump):
+    """One particle: its own position and velocity, through moved slots and the small dump; held once accreted."""
+    tr = build_target(clump.dumps, make_target("particle", "gas", 0, C0 + [0.05, 0, 0]))
+    first = build_target(clump.dumps, make_target("particle", "gas", 0, C0 + [0.05, 0, 0]))  # the cache
+    np.testing.assert_array_equal(tr.pos_raw, first.pos_raw)
+    p0 = tr.position(0)
+    assert np.linalg.norm(p0 - C0) < 0.2
+    for i in range(5):
+        np.testing.assert_allclose(tr.position(i), p0 + V * DT * i, atol=1e-5 if i == 4 else 1e-10)  # a clump particle
+    np.testing.assert_allclose(tr.position(1.5), p0 + V * DT * 1.5, atol=1e-10)  # Hermite with its velocity
+    assert tr.alive.all() and tr.describe(1) == "gas particle"
+
+
+def test_particle_held_once_accreted(clump):
+    # the clump's first 40 particles are accreted at dump 2: pick one of them at dump 0
+    from plouf.data.readers import get_reader
+
+    lay = get_reader("phantom").open(clump.dumps[0])["gas"]
+    p = lay.get("pos")["pos"][0]
+    tr = build_target(clump.dumps, make_target("particle", "gas", 0, p))
+    assert list(tr.alive) == [True, True, False, False, False]
+    np.testing.assert_allclose(tr.position(4), tr.position(1), atol=1e-12)
+    assert "gone" in tr.describe(3)
 
 
 def test_pick_center():
@@ -118,8 +154,8 @@ def test_camera_follows_a_group(clump):
 
     tr = GroupTrack.build(clump.dumps, group())
     key = tr.key
-    p = CameraPath(dumps=clump.dumps, groups={key: group(), "group:unused": make_group("gas", 1, C0, 1)})
-    p.set_group_track(key, tr)
+    p = CameraPath(dumps=clump.dumps, targets={key: group(), "group:unused": make_group("gas", 1, C0, 1)})
+    p.set_target_track(key, tr)
     a0, a4 = tr.position(0), tr.position(4)
     off = np.array([0.0, -4.0, 1.0])
     p.keyframes = [Keyframe(0, CamState(pos=a0 + off, target=a0, up=[0, 0, 1], dump=0, follow=key, ride=True)),
@@ -131,9 +167,12 @@ def test_camera_follows_a_group(clump):
         np.testing.assert_allclose(st.pos - st.target, off, atol=1e-9)
         assert st.follow == key and st.ride
     d = json.loads(json.dumps(p.to_dict()))
-    assert list(d["groups"]) == [key] and d["keyframes"][0]["follow"] == key
+    assert list(d["targets"]) == [key] and d["keyframes"][0]["follow"] == key
     q = CameraPath.from_dict(d)
-    assert q.groups == {key: group()} and q.keyframes[0].state.follow == key
+    assert q.targets == {key: group()} and q.keyframes[0].state.follow == key
+    d["groups"] = {key: {k: v for k, v in group().items() if k != "method"}}  # a file of 1d5061b
+    del d["targets"]
+    assert CameraPath.from_dict(d).targets == {key: group()}
     assert not q.has(key) and q.anchor(key, 0) is None  # its track not read yet
 
 

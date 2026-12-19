@@ -13,7 +13,7 @@ import os
 import time
 import traceback
 
-from ..data.sinktracks import SinkTracks
+from ..path.track.sinks import SinkTracks
 from ..path.camera import CamState
 from ..path.campath import layer_looks
 from ..scenes import Cancelled, make_scene
@@ -28,7 +28,7 @@ def server_main(conn, sycl_cfg="0:0", sample_n=400_000, engine="auto", generatio
 
     requests:  {"cmd": "render", "id", "dump", "state", "nx", "ny", "look", "exposure" (optional),
                 "format" (optional, the dump format), "gen" (optional)}
-               {"cmd": "tracks", "path"}  (sink tracks cache, see data/sinktracks.py)
+               {"cmd": "tracks", "path"}  (sink tracks cache, see path/track/sinks.py)
                {"cmd": "quit"}
     replies:   {"type": "engine", "name"} once ready (the scene's engine: "shamrock" or "native")
                {"type": "loaded", "meta", "sample", "weight", "sinks" (alive sinks: "id", "pos", "mass" [Msun], "racc")}

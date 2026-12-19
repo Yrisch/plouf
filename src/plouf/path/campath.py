@@ -262,13 +262,13 @@ class CameraPath:
     look: dict = field(default_factory=lambda: new_look())
     format: str = None  # dump format (data/readers/), or None: detected from the dumps
 
-    # groups of particles the keys may follow: key ("group:...") -> definition (data/tracks.py make_group)
-    groups: dict = field(default_factory=dict)
+    # particles and groups the keys may follow: key ("particle:...", "group:...") -> definition (track.make_target)
+    targets: dict = field(default_factory=dict)
 
     def __post_init__(self):
         self._interp = None
-        self.tracks = None  # sinktracks.SinkTracks for keys following a sink (not saved)
-        self.group_tracks = {}  # group key -> tracks.GroupTrack, built from self.groups (not saved)
+        self.tracks = None  # track.sinks.SinkTracks for keys following a sink (not saved)
+        self.target_tracks = {}  # particle / group key -> its track.Track, read from self.targets (not saved)
         self.look = normalize_look(self.look)
 
     # -- editing
@@ -280,28 +280,28 @@ class CameraPath:
         self.tracks = tracks
         self.invalidate()
 
-    def set_group_track(self, key, track):
-        """The track of a group (tracks.GroupTrack), once read; None forgets it."""
+    def set_target_track(self, key, track):
+        """The track of a particle or a group (track.Track), once read; None forgets it."""
         if track is None:
-            self.group_tracks.pop(key, None)
+            self.target_tracks.pop(key, None)
         else:
-            self.group_tracks[key] = track
+            self.target_tracks[key] = track
         self.invalidate()
 
-    # -- targets: what a camera follows, a sink (int id) or a group of particles (str key)
+    # -- targets (path/track/): what a camera follows, a sink (int id) or a particle / group (str key)
 
     def has(self, target):
         """True if the trajectory of this target is known."""
         if target is None:
             return False
         if isinstance(target, str):
-            return target in self.group_tracks
+            return target in self.target_tracks
         return self.tracks is not None and self.tracks.has(target)
 
     def track(self, target, dumps):
         """Smooth positions (m, 3) of a target at fractional dump indices (has(target) must hold)."""
         if isinstance(target, str):
-            return self.group_tracks[target].track(dumps)
+            return self.target_tracks[target].track(dumps)
         return self.tracks.track(int(target), dumps)
 
     def position(self, target, dump):
@@ -587,13 +587,13 @@ class CameraPath:
             "format": self.format,
             "look": normalize_look(self.look),
             "keyframes": [k.to_dict() for k in self.keyframes],
-            **({"groups": g} if (g := self.used_groups()) else {}),
+            **({"targets": g} if (g := self.used_targets()) else {}),
         }
 
-    def used_groups(self):
-        """The definitions of the groups the keys follow (those saved)."""
+    def used_targets(self):
+        """The definitions of the particles and groups the keys follow (those saved)."""
         used = {k.state.follow for k in self.keyframes}
-        return {key: g for key, g in self.groups.items() if key in used}
+        return {key: g for key, g in self.targets.items() if key in used}
 
     @staticmethod
     def from_dict(d):
@@ -608,7 +608,8 @@ class CameraPath:
             dumps=list(d.get("dumps", [])),
             look=look,
             format=d.get("format"),
-            groups={k: dict(g) for k, g in d.get("groups", {}).items()},
+            targets={**{k: {"method": "group", **g} for k, g in d.get("groups", {}).items()},  # files of 1d5061b
+                     **{k: dict(g) for k, g in d.get("targets", {}).items()}},  # fmt: skip
         )
         # files from before per-key ease: the global "ease in/out" eased the first key
         old_ease = p.look.pop("ease", None)

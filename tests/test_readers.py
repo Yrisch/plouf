@@ -36,7 +36,7 @@ def test_the_format_is_detected_from_the_dumps(sim, tmp_path):
 
 def test_sink_tracks_detect_the_format(sim):
     """No format given (path files need no "format"): the sink tracks and their cache detect it from the dumps."""
-    from plouf.data.sinktracks import SinkTracks, cache_path
+    from plouf.path.track.sinks import SinkTracks, cache_path
 
     assert cache_path(sim.dumps) == cache_path(sim.dumps, "phantom")
     assert SinkTracks.build(sim.dumps).nsink == 4

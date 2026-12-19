@@ -33,8 +33,9 @@ Without `--path` the window opens in the view mode, with it in the movie editor.
 ```
 src/plouf/
   constants.py, path/      camera, camera paths: no data paradigm
+    path/track/            what a camera follows: sinks, particles, groups (methods per layer kind)
   data/                    model.py (dump → layers → fields), readers/ (one module per simulation code,
-                           format detection), previews/ (per layer kind), sink tracks, proxy cache
+                           format detection), previews/ (per layer kind), proxy cache
   kernels/                 the heavy loops, numba, one implementation each, by domain
   scenes/                  a dump loaded and rendered as columns: interface + registry
     shamrock/<kind>.py     through shamrock, one module per shamrock solver
@@ -51,8 +52,7 @@ src/plouf/
 | `path/campath.py` | `SerialHermite`, `Smoothstep`, `Keyframe`, `CameraPath` (keys → state at t, following, `retime_segment`), `make_orbit`, `DEFAULT_LOOK` (`"layers"`: per layer `show` / `cmap` / `clim` / `opacity`), `normalize_look` (old `show_gas` / `cmap` → the gas layer), `layer_look`, `layer_looks` | path |
 | `data/model.py` | what a dump holds, whatever the code: `Dump` (units, time, layers), `Layer` (name, `kind`: `sph` / `points` / `unknown`, `n`, `fields`, `meta`, lazy `read(*fields)`, standard quantities `get("pos", "size", "alive", "id", "mass", "vel")`; `read` / `get` take `at=` element indices to read only those), `Field` (dtype, unit dimensions) | — |
 | `data/readers/` | dump readers, one module per simulation code: `base.py` (`DumpReader`: `name`, `sniff`, `open` → `Dump`; `read_sinks`, `read_gas` generic, from the standard quantities), `fortran.py` (`FortranFile`), `phantom.py` (`PhantomReader`: layers from the blocks and particle types); `__init__.py`: `READERS`, `detect`, `resolve_format`, `get_reader` | numpy, data |
-| `data/tracks.py` | targets other than sinks: `GroupTrack` (a group of a layer's elements: members' slots read with `Layer.get(at=)`, threads, sequential mean-shift centre, cache), `make_group`, `group_key`, `pick_center` (the point a click picks in a sample), shared `hermite` / `hold_dead` | numpy, data, constants |
-| `data/sinktracks.py` | `SinkTracks`: every sink in every dump, Hermite positions, `raw_at` / `sinks_at(dump, look)`, `split_sinks` (sink modes), npz cache in `~/.cache/plouf/` | data, constants |
+| `path/track/` | what a camera follows (the only part of `path/` that reads dumps, through `data/`): `__init__.py` (targets: `make_target`, `target_key`, `target_method`, `is_sink`; `METHODS`, `KIND_METHODS` / `methods_for` (layer kind → methods), `pick_center` (the point a click picks in a sample), `Track` base, shared `hermite` / `hold_dead`, `read_members` / `pick_elements` (slot reads checked with ids), `build_target`); `sinks.py` (`SinkTracks`: every sink in every dump, `raw_at` / `sinks_at(dump, look)`, `split_sinks` (sink modes), npz cache); `particle.py` (`ParticleTrack`); `group.py` (`GroupTrack`: sequential mean-shift centre, threads) | numpy, data, constants |
 | `data/previews/` | what the instant views draw of a dump, per layer kind (optional): `PREVIEWS` (kind → module), `make_preview(fmt, path, n)` (`None`: the kind has none); `sph.py`: `particle_rank`, `preview` (fixed-rank sample with grown smoothing lengths, type `points`) | data, constants |
 | `data/proxycache.py` | `ProxyCache(fmt, ...)`: previews in an LRU, prefetch by reader threads, in worker processes for the editor; `missing` (path → error, or `None` for a kind without preview); does not look inside a preview | data |
 | `kernels/sph.py` | M4 column kernel (`kernel_column`, `F_Q2` table, `stamp_q2`), `deposit_stamps` (any widths, bands of rows in parallel), `deposit_whole` | numpy, numba |
@@ -67,7 +67,7 @@ src/plouf/
 | `render/stars.py` | `StarLight` (photometry, PSF look constants, stretch, dots, auto exposure), `star_exposure` | kernels, path |
 | `render/frame.py` | `FrameRenderer`: scene column + sinks + stars + `compose` | render, data |
 | `render/server.py` | `server_main` (the editor's render process) | scenes, render, data |
-| `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `viewmode` (`ViewMode`, `ViewCanvas`, `ViewPanel`), `worldview`, `viewfinder`, `timeline`, `inspectors` (panels, dialogs; `LookPanels`: the Layers box and a panel per ticked layer, the sinks' being `SinkLook`, shared by both modes; `Editor.dump_layers` gives the layer rows), `workers` (render process client `RenderClient`, tracks thread, `LatestWorker` for the proxy), `keymaps`, `qtutil` | everything (of `scenes/`: `ENGINES` and `drawable_kinds` only, never a scene) |
+| `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `viewmode` (`ViewMode`, `ViewCanvas`, `ViewPanel`), `worldview`, `viewfinder`, `timeline`, `inspectors` (panels, dialogs; `TrackingPanel`: the method clicks pick targets with, a group's radius, Look at / Ride along / Stop, both modes; `LookPanels`: the Layers box and a panel per ticked layer, the sinks' being `SinkLook`, shared by both modes; `Editor.dump_layers` gives the layer rows), `workers` (render process client `RenderClient`, tracks thread, `LatestWorker` for the proxy), `keymaps`, `qtutil` | everything (of `scenes/`: `ENGINES` and `drawable_kinds` only, never a scene) |
 | `render_movie.py` | batch renderer | path, data, scenes, render |
 
 Imports inside the package are relative. Dependency rules:
@@ -75,6 +75,8 @@ Imports inside the package are relative. Dependency rules:
 * nothing outside `gui/` imports Qt;
 * `kernels/` imports only numpy, scipy and numba: no camera, look or scene (callers turn
   them into numbers), so kernels serve any paradigm;
+* `path/track/` is the only part of `path/` that reads dumps, through `data/` (standard
+  quantities, `Layer.get(at=)`); `camera.py` and `campath.py` never import `data/`;
 * `path/`, `render/` and the GUI know no paradigm: they see columns, samples and sinks;
   what is specific to SPH lives in `data/readers/` (behind the layers' standard
   quantities), `data/previews/sph.py`, `kernels/sph.py` and `scenes/*/sph.py`;
@@ -149,14 +151,16 @@ Imports inside the package are relative. Dependency rules:
    `read_sinks` and `SinkTracks` (dead sinks keep their row with mass ≤ 0). Positions between dumps come from
    `SinkTracks` (Hermite with velocities) both in the editor and in renders, so a
    followed sink is exactly where the camera expects it.
-   A camera follows a *target*: a sink id (int) or a group of particles (`"group:<hash>"`
-   of its definition, `data/tracks.py`). `CameraPath` is the one place that resolves
-   targets (`has` / `track` / `position` / `anchor`: sinks from `tracks`, groups from
-   `group_tracks`); `path/` never imports `data/`, it keeps group definitions as dicts
-   (`groups`, saved: only those the keys follow, `used_groups`). A group's centre is
-   tracked in dump order from its own dump (mean shift from the previous centre carried
-   by the velocity) and the group is *gone* (held) where its part is gone: never let it
-   jump to far members (that gave 10-30 pc hops on real runs).
+   A camera follows a *target* (`path/track/`): a sink id (int), or a particle / group
+   (`"particle:<hash>"`, `"group:<hash>"` of its definition, `make_target`). `CameraPath`
+   is the one place that resolves targets (`has` / `track` / `position` / `anchor`: sinks
+   from `tracks`, the others from `target_tracks`); it keeps their definitions as dicts
+   (`targets`, saved: only those the keys follow, `used_targets`; old `"groups"` load).
+   The methods a layer offers come from its kind (`KIND_METHODS`). Every track is held
+   where its target is gone (accreted). A group's centre is tracked in dump order from
+   its own dump (mean shift from the previous centre carried by the velocity) and the
+   group is gone where its part is gone: never let it jump to far members (following all
+   the members' centre of mass gave 10-30 pc hops on real runs).
 6. **Real renders never use the proxy cache.** The previews only feed the instant
    views; a real render loads its dump through its scene (shamrock's own loader, or the
    native scene's full read with the fast reader).

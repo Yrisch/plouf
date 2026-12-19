@@ -68,6 +68,6 @@ def sim(tmp_path_factory):
 
 @pytest.fixture
 def tracks(sim):
-    from plouf.data.sinktracks import SinkTracks
+    from plouf.path.track.sinks import SinkTracks
 
     return SinkTracks.build(sim.dumps)

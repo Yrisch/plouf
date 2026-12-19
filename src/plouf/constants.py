@@ -11,10 +11,10 @@ MYR_S = 3.15576e13  # megayear [s]
 AU_PER_PC = 206264.8
 
 STAR_MAX_RACC_PC = 0.01  # sink mode "cluster": sinks with a smaller accretion radius [pc] are stars, the others cores
-GROUP_RADIUS_PC = 1.0  # default radius [pc] of the groups of particles a camera follows (data/tracks.py)
+GROUP_RADIUS_PC = 1.0  # default radius [pc] of the groups of particles a camera follows (path/track/group.py)
 GROUP_MIN_ALIVE = (0.01, 10)  # a group is gone (held in place) with fewer members alive than this fraction, and this number
 
-# how sinks are drawn (look["sinks"]; data/sinktracks.split_sinks): mode -> UI name.
+# how sinks are drawn (look["sinks"]; path/track/sinks.split_sinks): mode -> UI name.
 # Whether they are drawn at all is look["show_sinks"] (the old mode "hidden" loads as show_sinks False).
 SINK_MODES = {
     "markers": "plain markers",  # every sink a disc of its accretion radius (at least a few px), one colour

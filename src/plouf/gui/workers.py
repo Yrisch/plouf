@@ -16,8 +16,8 @@ import traceback
 from PyQt6 import QtCore
 from PyQt6.QtCore import QTimer, pyqtSignal
 
-from ..data.sinktracks import SinkTracks
-from ..data.tracks import Cancelled, GroupTrack
+from ..path.track import Cancelled, build_target
+from ..path.track.sinks import SinkTracks
 from ..render import server
 
 
@@ -42,15 +42,15 @@ class TracksBuilder(QtCore.QThread):
             self.done.emit(self.dumps, e)
 
 
-class GroupBuilder(QtCore.QThread):
-    """Reads the track of a group of particles through the dumps in the background (data/tracks.py, cached)."""
+class TargetBuilder(QtCore.QThread):
+    """Reads the track of a particle or a group through the dumps in the background (path/track/, cached)."""
 
-    progress = pyqtSignal(str, int, int)  # group key, dumps read, dumps
-    done = pyqtSignal(object, str, object)  # dumps tuple, group key, GroupTrack or exception (None: cancelled)
+    progress = pyqtSignal(str, int, int)  # target key, dumps read, dumps
+    done = pyqtSignal(object, str, object)  # dumps tuple, target key, track.Track or exception (None: cancelled)
 
-    def __init__(self, dumps, key, group, fmt):
+    def __init__(self, dumps, key, target, fmt):
         super().__init__()
-        self.dumps, self.key, self.group, self.fmt = tuple(dumps), key, group, fmt
+        self.dumps, self.key, self.target, self.fmt = tuple(dumps), key, target, fmt
         self._cancel = False
 
     def cancel(self):
@@ -58,12 +58,12 @@ class GroupBuilder(QtCore.QThread):
 
     def run(self):
         try:
-            tr = GroupTrack.build(list(self.dumps), self.group, fmt=self.fmt, cancelled=lambda: self._cancel,
+            tr = build_target(list(self.dumps), self.target, fmt=self.fmt, cancelled=lambda: self._cancel,
                                   progress=lambda i, n: self.progress.emit(self.key, i, n) if i % 10 == 0 or i == n else None)  # fmt: skip
             self.done.emit(self.dumps, self.key, tr)
         except Cancelled:
             self.done.emit(self.dumps, self.key, None)
-        except Exception as e:  # unreadable dump, no particle there: the group cannot be followed
+        except Exception as e:  # unreadable dump, nothing there: it cannot be followed
             self.done.emit(self.dumps, self.key, e)
 
 

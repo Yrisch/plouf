@@ -25,7 +25,7 @@ quantities (Layer.get), so the rest of plouf never needs the code's names or con
     "vel"    (n, 3) velocities [code units]
 
 Both reads take at=: indices of elements (0 .. n-1) to read only those, for following a
-few elements through many dumps without reading whole arrays (data/tracks.py). Element
+few elements through many dumps without reading whole arrays (path/track/). Element
 indices are the layer's slots: a reader whose code keeps elements in place across dumps
 gives the same element the same index in every dump (check with "id").
 

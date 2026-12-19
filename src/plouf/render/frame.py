@@ -14,7 +14,7 @@ import time
 
 import numpy as np
 
-from ..data.sinktracks import split_sinks
+from ..path.track.sinks import split_sinks
 from ..path.camera import ZNEAR
 from ..path.campath import layer_looks
 from .compose import compose
@@ -31,11 +31,11 @@ class FrameRenderer:
         self.scene = scene
         self.starlight = StarLight()
         self._lum_cache = (None, None)
-        self.tracks = tracks  # sinktracks.SinkTracks: sinks drawn at their position between dumps
+        self.tracks = tracks  # track.sinks.SinkTracks: sinks drawn at their position between dumps
 
     def sinks_at(self, dump, look=None):
         """
-        Sinks of the loaded dump to draw with this look (sinktracks.split_sinks), moved to
+        Sinks of the loaded dump to draw with this look (track.sinks.split_sinks), moved to
         their smooth position at a fractional dump.
         """
         raw = self.scene.sinks

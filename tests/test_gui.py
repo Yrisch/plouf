@@ -756,8 +756,12 @@ def test_old_hidden_sink_mode_loads_as_sinks_unticked():
 
 
 def test_movie_panels_scroll(editor):
-    assert isinstance(editor.movie_insp.parentWidget().parentWidget(), QtWidgets.QScrollArea)
-    assert isinstance(editor.cam_insp.parentWidget().parentWidget(), QtWidgets.QScrollArea)
+    def scrolls(w):
+        while w is not None and not isinstance(w, QtWidgets.QScrollArea):
+            w = w.parentWidget()
+        return w is not None
+
+    assert scrolls(editor.movie_insp) and scrolls(editor.cam_insp) and scrolls(editor.tracking)
 
 
 def test_layer_values_per_key_in_the_panels(editor):
@@ -812,28 +816,39 @@ def click(vf, x, y):
         QtWidgets.QApplication.sendEvent(vf, ev)
 
 
-def test_click_the_gas_follows_a_group(qapp, editor, sim):
-    """A click on the gas away from the sinks picks a group (radius from the panel); its track is read; keys follow it and save it."""
-    from plouf.data.tracks import GroupTrack, is_group
+def gas_click(qapp, ed, point):
+    """Click the viewfinder where the point is (the camera's target)."""
     from plouf.gui.qtutil import fit_rect
     from plouf.path.camera import project
 
-    ed, vf = editor, editor.viewfinder
-    ed.cam_insp.group_radius.setValue(0.3)
-    point = np.array([0.0, 0.0, -0.6])  # in the gas ball, away from the sinks
-    ed.live.target = point.copy()
+    vf = ed.viewfinder
+    ed.live.target = np.asarray(point, float).copy()
     ed.live_changed()
     qapp.processEvents()
     r = fit_rect(vf.width(), vf.height(), ed.aspect())
-    sx, sy, _ = project(ed.live, point[None], r.width(), r.height())
+    sx, sy, _ = project(ed.live, np.asarray(point, float)[None], r.width(), r.height())
     click(vf, r.left() + sx[0], r.top() + sy[0])
-    key = ed.selected
-    assert is_group(key) and ed.groups[key]["radius_pc"] == 0.3 and ed.groups[key]["layer"] == "gas"
-    assert np.linalg.norm(np.array(ed.groups[key]["center"]) - point) < 0.4  # the gas around the ray, near the point
-    assert "group" in ed.cam_insp.follow_label.text()
+    return ed.selected
+
+
+def test_click_the_gas_follows_a_group(qapp, editor, sim):
+    """Group method: a click on the gas away from the sinks picks a group (radius from the panel); its track is read; keys follow it and save it."""
+    from plouf.path.track import build_target, target_method
+
+    ed, tp = editor, editor.tracking
+    assert [tp.method.itemData(i) for i in range(tp.method.count())] == ["sink", "particle", "group"]
+    tp.method.setCurrentIndex(tp.method.findData("group"))
+    assert ed.track_method == "group" and not tp.radius.isHidden()
+    tp.radius.setValue(0.3)
+    point = np.array([0.0, 0.0, -0.6])  # in the gas ball, away from the sinks
+    key = gas_click(qapp, ed, point)
+    t = ed.targets[key]
+    assert target_method(key) == "group" and t["radius_pc"] == 0.3 and t["layer"] == "gas"
+    assert np.linalg.norm(np.array(t["center"]) - point) < 0.4  # the gas around the ray, near the point
+    assert "group" in tp.label.text()
     assert wait(qapp, lambda: ed.path.has(key))
-    assert ed.cam_insp.follow_btns["look"].isEnabled()
-    ref = GroupTrack.build(sim.dumps, ed.groups[key])  # the same track (the cache)
+    assert tp.buttons["look"].isEnabled()
+    ref = build_target(sim.dumps, t)  # the same track (the cache)
     ed.set_time(0.0)
     ed.follow("look")
     assert ed.live.follow == key
@@ -845,18 +860,40 @@ def test_click_the_gas_follows_a_group(qapp, editor, sim):
     np.testing.assert_allclose(ed.live.target, ref.position(3.0), atol=1e-9)
     ed.key_current()
     np.testing.assert_allclose(ed.path.evaluate(1.0).target, ref.position(1.5), atol=1e-9)
-    d = ed.path.to_dict()
-    assert list(d["groups"]) == [key]
+    assert list(ed.path.to_dict()["targets"]) == [key]
     ed.select_target(None)
-    ed.undo()  # a path restored from the history keeps the group and its track
+    ed.undo()  # a path restored from the history keeps the target and its track
     assert ed.path.has(key) and ed.path.keyframes[0].state.follow == key
 
 
+def test_click_the_gas_follows_a_particle(qapp, editor, sim):
+    """Particle method (the default): the particle nearest the gas under the click, followed by its id; held once accreted."""
+    from plouf.path.track import target_method
+
+    ed = editor
+    assert ed.track_method == "particle" and ed.tracking.radius.isHidden()  # no radius for a particle
+    key = gas_click(qapp, ed, [0.0, 0.0, -0.6])
+    assert target_method(key) == "particle" and "radius_pc" not in ed.targets[key]
+    assert wait(qapp, lambda: ed.path.has(key))
+    tr = ed.target_tracks[key]
+    c = np.array(ed.targets[key]["center"])
+    slot = int(np.argmin(np.linalg.norm(sim.pos - c, axis=1)))  # alive at the pick dump (dump 0: none accreted yet)
+    gone = next((i for i, d in enumerate(sim.dead) if slot in d), None)
+    for i in range(len(sim.dumps)):
+        np.testing.assert_allclose(tr.position(i), sim.pos[slot], atol=1e-6)  # the synthetic gas does not move
+        assert tr.alive[i] == (gone is None or i < gone)
+    assert "particle" in ed.tracking.label.text()
+    ed.tracking.method.setCurrentIndex(ed.tracking.method.findData("sink"))
+    assert gas_click(qapp, ed, [0.0, 0.0, -0.6]) is None  # Sink: a click on the gas picks nothing
+
+
 def test_view_mode_follows_a_group(qapp, viewer):
-    from plouf.data.tracks import is_group
     from plouf.path.camera import project
+    from plouf.path.track import target_method
 
     vm = viewer
+    vm.panel.tracking.method.setCurrentIndex(vm.panel.tracking.method.findData("group"))
+    assert vm.ed.track_method == "group" and vm.ed.tracking.method.currentData() == "group"  # one choice for both modes
     point = np.array([0.0, 0.0, -0.6])
     vm.live.target = point.copy()
     vm.live_changed()
@@ -864,32 +901,32 @@ def test_view_mode_follows_a_group(qapp, viewer):
     sx, sy, _ = project(vm.live, point[None], w, h)
     key = vm.pick_target(vm.live, w, h, sx[0], sy[0])
     vm.select_target(key)
-    assert is_group(key) and vm.selected == key and vm.ed.selected is None  # the modes select independently
+    assert target_method(key) == "group" and vm.selected == key and vm.ed.selected is None  # the modes select independently
     assert wait(qapp, lambda: vm.ed.path.has(key))
     vm.follow("ride")
     assert vm.live.follow == key and vm.live.ride
     vm.step_dump(3)
     np.testing.assert_allclose(vm.live.target, vm.ed.path.position(key, 3), atol=1e-9)
-    assert "group" in vm.panel.follow_label.text()
+    assert "group" in vm.panel.tracking.label.text()
 
 
-def test_a_new_pick_stops_reading_the_previous_group(qapp, editor, monkeypatch):
+def test_a_new_pick_stops_reading_the_previous_target(qapp, editor, monkeypatch):
     import plouf.gui.workers as W
 
     started = []
-    monkeypatch.setattr(W.GroupTrack, "build", staticmethod(lambda *a, cancelled=None, **k: started.append(1) or _spin(cancelled)))
+    monkeypatch.setattr(W, "build_target", lambda *a, cancelled=None, **k: started.append(1) or _spin(cancelled))
     ed = editor
     a = ed.pick_target(ed.live, 320, 180, 160, 100)
     ed.select_target(a)
     assert wait(qapp, lambda: started)
-    ed.groups["group:other"] = dict(ed.groups[a], radius_pc=0.2)
+    ed.targets["group:other"] = dict(ed.targets[a], method="group", radius_pc=0.2)
     ed.select_target("group:other")
-    assert a not in ed._group_jobs and "group:other" in ed._group_jobs
-    assert wait(qapp, lambda: not ed._group_jobs_dropped)  # the cancelled thread ended
+    assert a not in ed._target_jobs and "group:other" in ed._target_jobs
+    assert wait(qapp, lambda: not ed._target_jobs_dropped)  # the cancelled thread ended
 
 
 def _spin(cancelled):
-    from plouf.data.tracks import Cancelled
+    from plouf.path.track import Cancelled
 
     while not cancelled():
         time.sleep(0.001)
