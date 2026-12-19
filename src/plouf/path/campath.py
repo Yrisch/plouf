@@ -134,6 +134,35 @@ class Smoothstep:
         return out[0] if np.ndim(t) == 0 else out
 
 
+class ByMode:
+    """
+    Monotone serial splines of values that only mean something between keys of the same
+    mode (colour ranges: of columns, or of slices, CamState.slice): one SerialHermite per
+    run of consecutive keys of a mode (keys of the other mode never shape it), the value
+    held at the first key's across a segment that changes mode (the switch is at the next key).
+    """
+
+    def __init__(self, ts, Y, modes, ease, stretch):
+        self.ts, self.Y = np.asarray(ts, dtype=float), np.asarray(Y, dtype=float)
+        self.modes = list(modes)
+        self.runs = []  # (first key, last key, spline or None for a lone key)
+        a = 0
+        for k in range(1, len(ts) + 1):
+            if k == len(ts) or self.modes[k] != self.modes[a]:
+                spline = SerialHermite(ts[a:k], self.Y[a:k], ease[a:k], 1e-9, monotone=True, stretch=stretch[a:k]) if k - a > 1 else None
+                self.runs.append((a, k - 1, spline))
+                a = k
+        self.run_of = np.concatenate([np.full(b - a + 1, j) for j, (a, b, _) in enumerate(self.runs)])
+
+    def __call__(self, t):
+        tc = float(np.clip(t, self.ts[0], self.ts[-1]))
+        i = int(np.clip(np.searchsorted(self.ts, tc, side="right") - 1, 0, len(self.ts) - 1))
+        a, b, spline = self.runs[self.run_of[i]]
+        if i == b or spline is None:  # the run's last key: held until the next mode's key
+            return self.Y[i].copy()
+        return spline(tc)
+
+
 # options of a layer of the dump drawn as a column density map (look["layers"])
 DEFAULT_LAYER_LOOK = {
     "show": True,
@@ -151,6 +180,8 @@ DEFAULT_LOOK = {
     # the first shown one is opaque, the next ones are blended over it (render/compose.py)
     "layers": {"gas": dict(DEFAULT_LAYER_LOOK)},
     "show_stars": True,
+    # a slice (CamState.slice) shows the sinks within this fraction of the frame height of its plane
+    "slice_sinks": 0.05,
     "show_cores": True,
     "core_radius": None,  # code length units, None: physical size (sink accretion radius)
     "core_color": [1.0, 0.27, 0.0],
@@ -416,12 +447,8 @@ class CameraPath:
         R = Pw - Tw
         logd = np.log(np.maximum(np.linalg.norm(R, axis=1), 1e-300))
         U = np.array([k.state.basis()[2] for k in ks])
-        S = np.array(
-            [
-                [k.state.fov, k.state.clim[0], k.state.clim[1], k.state.exposure, k.state.extinction]
-                for k in ks
-            ]
-        )
+        S = np.array([[k.state.fov, k.state.exposure, k.state.extinction] for k in ks])
+        modes = [k.state.slice for k in ks]
         # piecewise curves, one segment per pair of keys (see SerialHermite): adding a key
         # does not change the segments already shot. Segments that do not move are held
         # exactly (e.g. two keys at the same place on different dumps).
@@ -436,6 +463,7 @@ class CameraPath:
         fd = SerialHermite(ts, logd, ease, 1e-6, monotone=True, stretch=st)
         fu = SerialHermite(ts, U, ease, 1e-3, stretch=st)
         fs = SerialHermite(ts, S, ease, 1e-9, monotone=True, stretch=st)
+        fs = (fs, ByMode(ts, np.array([k.state.clim for k in ks]), modes, ease, st), modes)  # ranges: per mode (column / slice)
 
         frames = [None]
         for k in ks:
@@ -474,11 +502,12 @@ class CameraPath:
         for name in names:
             opts = look.get(name, DEFAULT_LAYER_LOOK)
             vals = [layer_at(opts, name, k.state) for k in ks]
-            num = [[v["opacity"]] + ([] if name == "gas" else list(v["clim"])) for v in vals]
+            fop = SerialHermite(ts, np.array([[v["opacity"]] for v in vals]), ease, 1e-9, monotone=True, stretch=st)
+            fcl = None if name == "gas" else ByMode(ts, np.array([v["clim"] for v in vals]), [k.state.slice for k in ks], ease, st)
             wts = [cmap_weights(v["cmap"]) for v in vals]
             cmaps = sorted({c for w in wts for c in w})
             C = np.array([[w.get(c, 0.0) for c in cmaps] for w in wts])
-            out.append((name, SerialHermite(ts, np.array(num), ease, 1e-9, monotone=True, stretch=st), cmaps, Smoothstep(ts, C)))
+            out.append((name, (fop, fcl), cmaps, Smoothstep(ts, C)))
         return out
 
     def _world(self, tt):
@@ -519,24 +548,26 @@ class CameraPath:
         if abs(ts[i] - tc) < 1e-9:
             return self.keyframes[i].state.copy()  # exactly the key, up vector as typed
         dd, T, P, W = self._world(np.array([tc]))
-        s = fs(tc)
+        fs, fclim, modes = fs
+        s, c = fs(tc), fclim(tc)
         st = CamState(
             P[0],
             T[0],
             fu(tc),
             fov=float(s[0]),
             dump=float(dd[0]),
-            clim=(float(s[1]), float(s[2])),
-            exposure=float(s[3]),
-            extinction=float(s[4]),
+            clim=(float(c[0]), float(c[1])),
+            exposure=float(s[1]),
+            extinction=float(s[2]),
             layers={},
+            slice=modes[int(np.clip(np.searchsorted(ts, tc, side="right") - 1, 0, len(ts) - 1))],  # switched at keys
         )
         look = normalize_look(self.look)["layers"]
-        for name, fnum, cmaps, fc in lay:
-            v = fnum(tc)
-            kv = {"opacity": float(v[0]), "cmap": cmap_spec(dict(zip(cmaps, np.atleast_1d(fc(tc)).tolist())))}
-            if name != "gas":
-                kv["clim"] = (float(v[1]), float(v[2]))
+        for name, (fop, fcl), cmaps, fc in lay:
+            kv = {"opacity": float(fop(tc)[0]), "cmap": cmap_spec(dict(zip(cmaps, np.atleast_1d(fc(tc)).tolist())))}
+            if fcl is not None:
+                v = fcl(tc)
+                kv["clim"] = (float(v[0]), float(v[1]))
             # only what differs from the look here: a key set at this time keeps following the look's defaults
             base = layer_at(look.get(name, DEFAULT_LAYER_LOOK), name, st)
             kv = {k: x for k, x in kv.items() if not _same_value(x, base[k])}

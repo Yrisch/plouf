@@ -56,6 +56,8 @@ def preview(dump, layer, n, quantity=None):
         "size": (q["size"][sel] * (len(alive) / max(len(sel), 1)) ** (1 / 3)).astype(np.float32),
         # splat weight such that render/proxy.py splat_column gives Msun/pc^2 with code-unit areas
         "weight": total / max(len(sel), 1) * sigma_unit,
+        # weight x this: g/cm^3 per code unit (the SPH interpolation of slices, render/proxy.py splat_layer)
+        "density_unit": dump.units["umass"] / dump.units["udist"] ** 3 / sigma_unit,
         "time": dump.time,
         "nalive": len(alive),
     }

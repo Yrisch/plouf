@@ -214,3 +214,69 @@ def deposit_whole(img, pad, x, y, a, b, kpix, hp, amp):
     """Particles wider than a stamp (the coarsest level only): amp F(q) at every pixel of img (pad px around the frame)."""
     if len(x):
         _whole_rows(img, pad, x, y, a, b, _F32(kpix), hp, np.asarray(amp, np.float64), F_Q2, _F32(Q2_SCALE))
+
+
+# ---------------------------------------------------------------------- slices
+
+
+@njit(nogil=True, cache=True)
+def _slice_rows(img, r0, r1, sx, sy, dz, h, w, ps):
+    """
+    Rows r0 .. r1 - 1 of slice_deposit: each particle's 3D M4 kernel at the plane point of
+    each pixel centre, w W(r / h) / h^3, r^2 = (offset in the plane)^2 + dz^2.
+    """
+    k, ny, nx = img.shape
+    for i in range(sx.shape[0]):
+        hi = h[i]
+        R2 = (SUPPORT * hi) ** 2 - dz[i] ** 2
+        if R2 <= 0.0:
+            continue
+        Rp = math.sqrt(R2) / ps  # radius of the kernel's section in the plane, px
+        y0 = max(r0, int(math.floor(sy[i] - Rp - 0.5)))
+        y1 = min(r1, int(math.ceil(sy[i] + Rp + 0.5)))
+        if y0 >= y1:
+            continue
+        x0 = max(0, int(math.floor(sx[i] - Rp - 0.5)))
+        x1 = min(nx, int(math.ceil(sx[i] + Rp + 0.5)))
+        inv = 1.0 / hi
+        norm = inv * inv * inv / math.pi
+        dz2 = dz[i] * dz[i]
+        for y in range(y0, y1):
+            dy = (y + 0.5 - sy[i]) * ps
+            for x in range(x0, x1):
+                dx = (x + 0.5 - sx[i]) * ps
+                q = math.sqrt(dx * dx + dy * dy + dz2) * inv
+                if q >= 2.0:
+                    continue
+                if q < 1.0:
+                    W = norm * (1.0 - 1.5 * q * q + 0.75 * q * q * q)
+                else:
+                    W = norm * 0.25 * (2.0 - q) ** 3
+                for c in range(k):
+                    img[c, y, x] += w[c, i] * W
+
+
+@njit(parallel=True, nogil=True, cache=True)
+def _slice_bands(img, sx, sy, dz, h, w, ps, band):
+    ny = img.shape[1]
+    nb = (ny + band - 1) // band
+    for b in prange(nb):  # one band of rows per thread at a time: no pixel shared
+        _slice_rows(img, b * band, min(ny, (b + 1) * band), sx, sy, dz, h, w, ps)
+
+
+def slice_deposit(sx, sy, dz, h, weights, ps, nx, ny, parallel=True, band=8):
+    """
+    (k, ny, nx) sums over particles of weights[c] W(r / h) / h^3 at the pixel centres of a
+    plane (an SPH interpolation on a plane facing the camera): sx, sy the particles' feet
+    on the plane in pixels, dz their distances to it, h their smoothing lengths, ps the
+    pixel size on the plane (same length unit), weights (k, n). parallel=False: serial
+    (the GUI process's instant views); both give the same sums.
+    """
+    w = np.ascontiguousarray(np.atleast_2d(weights), dtype=np.float64)
+    img = np.zeros((w.shape[0], ny, nx))
+    args = [np.ascontiguousarray(a, dtype=np.float64) for a in (sx, sy, dz, h)]
+    if parallel:
+        _slice_bands(img, *args, w, float(ps), band)
+    else:
+        _slice_rows(img, 0, ny, *args, w, float(ps))
+    return img

@@ -1074,3 +1074,37 @@ def test_layers_drawn_as_a_quantity(qapp, tmp_path, monkeypatch):
         assert ed.path.look["layers"]["gas"]["scale"] == "log"
     finally:
         close_editor(qapp, ed)
+
+
+def test_slices_in_both_modes(qapp, editor):
+    """The slice box: the view mode's camera, the movie's key (switched there); ranges refitted to densities; renders and proxies of the plane."""
+    ed = editor
+    vm = ed.viewmode
+    ed.set_mode("view")
+    assert wait(qapp, lambda: vm.sample is not None)
+    vm.live.pos, vm.live.target = np.array([0.0, -6, 0]), np.zeros(3)
+    column = vm.live.clim
+    vm.panel.slice.setChecked(True)
+    assert vm.live.slice and vm.live.clim[1] < column[0] - 5  # log g/cm^3 of a pc-sized ball of ~Msun: far below log Σ
+    assert vm.panel.look_panels.rows["gas"]["clim_label"].text() == "log ρ [g/cm³]"
+    cv = vm.canvas
+    assert wait(qapp, lambda: cv.proxy_image() is not None and cv.proxy_ready())
+    img = cv.proxy_image()
+    a = np.frombuffer(img.constBits().asstring(img.sizeInBytes()), np.uint8).reshape(img.height(), img.bytesPerLine())
+    rgb = a[:, : 4 * img.width()].reshape(img.height(), img.width(), 4)[..., :3].astype(int).sum(axis=2)
+    assert rgb[img.height() // 2, img.width() // 2] > 100 and rgb[2, 2] < 30  # the ball cut through its centre, nothing around
+    vm.request_refine()
+    assert wait(qapp, lambda: ed.render_client.requests)
+    assert ed.render_client.requests[-1]["state"].get("slice") is True
+    vm.panel.slice.setChecked(False)
+    assert not vm.live.slice and vm.live.clim[0] > -10
+    # the movie: a key made a slice
+    ed.set_mode("movie")
+    ed.goto_key(0) if hasattr(ed, "goto_key") else None
+    n = len(ed.path.keyframes)
+    ed.key_current()
+    i = ed.key_index()
+    ed.cam_insp.slice.setChecked(True)
+    k = ed.path.keyframes[i]
+    assert k.state.slice and len(ed.path.keyframes) >= n
+    assert ed.path.evaluate(k.t).slice

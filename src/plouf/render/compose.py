@@ -12,7 +12,7 @@ views use render/proxy.py, which builds on the colormaps and discs here.
 import numpy as np
 
 from ..kernels import image as kimage
-from ..path.camera import ZNEAR, pixel_size, project
+from ..path.camera import ZNEAR, near_slice, pixel_size, project
 from ..path.campath import DEFAULT_LAYER_LOOK, DEFAULT_LOOK, layer_at, normalize_look
 
 LABEL_REF_HEIGHT = 1080  # label_size is in pixels of a 1080 px tall frame (same look at any resolution)
@@ -172,6 +172,23 @@ def sink_discs(state, look, sinks, nx, ny):
 
 
 # ---------------------------------------------------------------------- full frame
+
+
+def sinks_in_slice(sinks, state, look, ny):
+    """
+    The sinks a camera shows: all of them, or with a slice (state.slice) those near its
+    plane (camera.near_slice, look["slice_sinks"] of the frame height). A new dict.
+    """
+    if sinks is None or not getattr(state, "slice", False):
+        return sinks
+    depth = look.get("slice_sinks", 0.05)
+    out = dict(sinks)
+    for kind in ("star", "core"):
+        keep = near_slice(state, sinks[f"{kind}_pos"], ny, depth)
+        for k, v in sinks.items():
+            if k.startswith(kind + "_"):
+                out[k] = v[keep]
+    return out
 
 
 def planes_of(sigma, look, state):

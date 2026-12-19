@@ -211,6 +211,18 @@ frame's bright ones) are drawn empty, showing the layers under it. Quantities ar
 plouf's own renderer, even with `--engine shamrock` (shamrock draws columns only): the
 first frame of a quantity loads the dump in it.
 
+**Slices.** The **slice** box (the camera panel in the movie editor, per key; the view
+panel in the view mode) draws the layers on the plane through the target, facing the
+camera, instead of through the whole line of sight: a column layer shows its density
+there (log ρ [g/cm³], the SPH interpolation Σ m W(r, h) at each pixel's point of the
+plane, as the cross sections of splash and sarracen), a quantity its density weighted
+value there. Only the sinks within 5% of the frame height of the plane are drawn
+(`slice_sinks` in the look), and the stars are not dimmed by extinction. Ticking or
+unticking it refits the colour ranges. In a movie a key switches at itself: the segment
+before a switch keeps the previous key's ranges, and the ranges of slice keys are
+interpolated among slice keys only (those of column keys among column keys). Slices are
+drawn by plouf's own renderer, even with `--engine shamrock`.
+
 ## Tracking: following a star, a core, a particle or a group
 
 The **Tracking** panel (both modes, one choice for both) sets what a click picks to follow,

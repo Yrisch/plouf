@@ -18,8 +18,10 @@ from scipy.ndimage import gaussian_filter
 
 from ..constants import QUANTITY_EMPTY_BELOW
 from ..kernels import image as kimage
+from ..kernels import sph as ksph
 from ..kernels import splat as ksplat
-from ..path.camera import ZNEAR, pixel_size, project
+from ..kernels.sph import SUPPORT
+from ..path.camera import ZNEAR, pixel_size, project, slice_feet
 from ..path.campath import DEFAULT_LAYER_LOOK, layer_at, layer_looks, normalize_look
 from .compose import _quantize, disc_cover, display_plane, empty_pixels, gas_index, lut, lut8, sink_discs
 
@@ -93,19 +95,43 @@ def splat_layer(s, state, nx, ny, k=1, quantity=None, dtype=np.float32):
     sample does not carry that quantity (read again: nothing to show of it yet).
     """
     pos, size, w = s["pos"][::k], s.get("size"), s["weight"] * k
+    if quantity is not None and s.get("quantity") != quantity:
+        return None
+    if getattr(state, "slice", False):
+        return _slice_layer(s, state, nx, ny, k, quantity, dtype)
 
     def splat(weights):
         if size is not None:  # kernels k^(1/3) wider for k times fewer points
             return splat_sph(pos, size[::k] * k ** (1 / 3), weights, state, nx, ny, dtype=dtype)
         return splat_column(pos, weights, state, nx, ny, smooth=max(0.7, nx / 640))  # points without sizes
 
-    if quantity is not None and s.get("quantity") != quantity:
-        return None
     den = splat(w)
     if quantity is None:
         return den
     num = splat(w * s["values"][::k].astype(np.float64))
     return kimage.weighted_mean(num, den, QUANTITY_EMPTY_BELOW).astype(dtype)
+
+
+def _slice_layer(s, state, nx, ny, k, quantity, dtype):
+    """
+    splat_layer on a slice plane: the SPH interpolation of the sample (its grown smoothing
+    lengths) at the pixel centres, serial (the GUI process), like the real render's
+    slice_render: density [g/cm³] or the quantity density weighted. None without sizes.
+    """
+    size = s.get("size")
+    if size is None or "density_unit" not in s:
+        return None  # points without sizes: no slice of them (the real render shows it)
+    pos, h = s["pos"][::k], size[::k] * k ** (1 / 3)
+    cut = slice_feet(state, pos, h, nx, ny, SUPPORT)
+    if cut is None:
+        return np.zeros((ny, nx), dtype)
+    idx, sx, sy, dz, ps = cut
+    w = np.full(len(idx), s["weight"] * k)
+    ws = [w] if quantity is None else [w, w * s["values"][::k][idx]]
+    out = ksph.slice_deposit(sx, sy, dz, h[idx], np.array(ws), ps, nx, ny, parallel=False)
+    if quantity is None:
+        return (out[0] * s["density_unit"]).astype(dtype)
+    return kimage.weighted_mean(out[1], out[0], QUANTITY_EMPTY_BELOW).astype(dtype)
 
 
 def _upsample2(a):

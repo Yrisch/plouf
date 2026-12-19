@@ -358,7 +358,7 @@ class LookPanels(QtWidgets.QWidget):
                 i = r["quantity"].count() - 1
             r["quantity"].setCurrentIndex(i)
             unit = dict(self.quantities.get(name, [])).get(q, "")
-            r["clim_label"].setText(range_label(q, unit, opts["scale"]))
+            r["clim_label"].setText(range_label(q, unit, opts["scale"], state.slice))
             r["lo"].setValue(at["clim"][0])
             r["hi"].setValue(at["clim"][1])
             for k in ("cmap", "opacity"):
@@ -602,6 +602,13 @@ class CameraInspector(QtWidgets.QGroupBox):
         )
         self.ease.toggled.connect(self._edited)
         lay.addRow("motion", self.ease)
+        self.slice = QtWidgets.QCheckBox("slice: the plane through the target")
+        self.slice.setToolTip(
+            "draw the layers on the plane through the target facing the camera (their density, or quantity,\n"
+            "there), with the sinks near it; switched at this key; the colour ranges are refitted"
+        )
+        self.slice.toggled.connect(lambda on: None if self._updating else ed.set_slice(on))
+        lay.addRow("view", self.slice)
 
 
         btns = QtWidgets.QHBoxLayout()
@@ -653,6 +660,7 @@ class CameraInspector(QtWidgets.QGroupBox):
         if ed.path.dumps:
             self.dump_label.setText(os.path.basename(ed.path.dumps[ed.path.dump_index(st)]))
         self.ease.setChecked(st.ease)
+        self.slice.setChecked(st.slice)
         self._updating = False
 
     def _edited(self):

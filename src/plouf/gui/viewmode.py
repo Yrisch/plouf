@@ -28,7 +28,7 @@ from PyQt6.QtGui import QColor
 from ..constants import MYR_S
 from ..path.track import is_sink, target_method
 from ..path.camera import CamState, normalize
-from ..path.campath import layer_look, new_look
+from ..path.campath import layer_look, layer_looks, new_look
 from ..render.compose import save_png
 from ..data.quantities import default_scale
 from ..render.proxy import splat_layer
@@ -68,7 +68,7 @@ def sample_entries(e):
     it carries a quantity's), and the samples of the other layers drawn ({name: {"pos",
     "weight", "size", ["values", "quantity"]}}, render/proxy.py splat_layer).
     """
-    pick = lambda p: {k: p[k] for k in ("values", "quantity") if k in p}  # noqa: E731
+    pick = lambda p: {k: p[k] for k in ("values", "quantity", "density_unit") if k in p}  # noqa: E731
     return pick(e), {k: {"pos": v["pos"], "weight": v["weight"], "size": v["size"], **pick(v)} for k, v in e.get("layers", {}).items()}
 
 
@@ -82,12 +82,13 @@ def fit_clim(owner, name, state, nx, ny, quantity=None):
     that does not carry the quantity yet).
     """
     if name == "gas":
-        s = {"pos": owner.sample, "weight": owner.weight, **getattr(owner, "sample_values", {})}
+        s = {"pos": owner.sample, "weight": owner.weight, "size": getattr(owner, "sample_size", None), **getattr(owner, "sample_values", {})}
     else:
         s = dict(owner.layer_samples.get(name, {"pos": None}))
     if s["pos"] is None:
         return None
-    s["size"] = None  # plain splat: cheap, enough for percentiles
+    if not state.slice:
+        s["size"] = None  # plain splat: cheap, enough for percentiles
     plane = splat_layer(s, state, nx, ny, quantity=quantity, dtype=np.float64)
     if plane is None:
         return None
@@ -108,6 +109,18 @@ def fit_clim(owner, name, state, nx, ny, quantity=None):
         lo, hi = lo - 0.5, hi + 0.5  # uniform: around it
     digits = 2 if scale == "log" else max(0, 2 - int(np.floor(np.log10(max(abs(hi - lo), 1e-12)))))
     return scale, (round(float(lo), digits), round(float(hi), digits))
+
+
+def refit_ranges(owner, look, state, nx, ny):
+    """Fit the range of every layer drawn on a camera state (its own value: a slice's ranges are of densities). The layers not fitted yet (no sample)."""
+    missing = []
+    for name, opts in layer_looks(look):
+        f = fit_clim(owner, name, state, nx, ny, opts["quantity"])
+        if f is None:
+            missing.append(name)
+        else:
+            set_layer_clim(state, name, f[1])
+    return missing
 
 
 def set_layer_clim(state, name, clim):
@@ -576,6 +589,14 @@ class ViewMode(QtWidgets.QWidget):
         self.panel.refresh()
         self.live_changed(from_panel=True)
 
+    def set_slice(self, on):
+        """The view as a slice (or not): its ranges refitted (densities on a plane, not columns)."""
+        self.live.slice = bool(on)
+        nx, ny = self.preview_size(cap=320)
+        refit_ranges(self, self.look, self.live, nx, ny)
+        self.panel.refresh()
+        self.live_changed()
+
     def first_shown(self, name):
         """A layer ticked for the first time: its default Σ range fitted when its sample is there."""
         self._fit_default.add(name)
@@ -764,6 +785,11 @@ class ViewPanel(QtWidgets.QWidget):
         self.scale.addItems(list(RENDER_SCALES))
         self.scale.setToolTip("size of the real render relative to the view (lower: faster)")
         form.addRow("render size", self.scale)
+        self.slice = QtWidgets.QCheckBox("slice: the plane through the target")
+        self.slice.setToolTip("draw the layers on the plane through the target facing the camera (their density, or\n"
+                              "quantity, there), with the sinks near it; the colour ranges are refitted")  # fmt: skip
+        self.slice.toggled.connect(lambda on: None if self._updating else vm.set_slice(on))
+        form.addRow(self.slice)
         lay.addWidget(g)
 
         # -- what is drawn: the layers box and a panel per ticked layer (inspectors.LookPanels, as in
@@ -815,6 +841,7 @@ class ViewPanel(QtWidgets.QWidget):
             self.dump_label.setText("no simulation dumps")
         self.buttons["play"].setText("⏸" if vm.playing else "▶")
         self.fov.setValue(st.fov)
+        self.slice.setChecked(st.slice)
         self.dist.setValue(st.distance)
         self.look_panels.set_layers(vm.ed.dump_layers(), vm.ed.dump_quantities())
         self.look_panels.set_look(vm.look, st)

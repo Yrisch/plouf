@@ -34,7 +34,7 @@ from ...data.readers import get_reader
 from ...kernels import image as kimage
 from ...kernels import sph as ksph
 from ...kernels.sph import SUPPORT, kernel_column, stamp_q2
-from ...path.camera import ZNEAR, project
+from ...path.camera import ZNEAR, project, slice_feet
 from .. import alive_sinks, scene_meta
 
 STAMP_MAX = 8  # largest footprint radius drawn on a level, px of that level (8: kernels within ~0.2% of exact; 6: 3%)
@@ -143,6 +143,29 @@ def _deposit_levels(sx, sy, z, a, b, hp, R, hh, m, lev, small, nlev, kmax, kpix,
     return out if m.size and m.min() < 0 else np.maximum(out, 0.0)  # cubic upsampling may undershoot slightly next to steep edges
 
 
+def slice_render(pos, h, mass, state, nx, ny, check=None, values=None, parallel=True):
+    """
+    Density (ny, nx), top row first, in code units (mass / length^3), on the slice plane of
+    the camera (camera.slice_plane: through the target, facing the camera): the SPH
+    interpolation sum m W(r / h) / h^3 at each pixel centre's point of the plane, as
+    sarracen's and splash's cross sections. The plane faces the camera, so it maps to the
+    pixels affinely (pixel size at its depth; the lens shift through project()).
+    values: (n,) a quantity A: returns (density, sum of m A W / h^3), their ratio its
+    density weighted value on the plane. Particles whose kernel misses the plane are skipped.
+    """
+    cut = slice_feet(state, pos, h, nx, ny, SUPPORT)
+    if cut is None:  # the plane behind the camera
+        out = np.zeros((2, ny, nx))
+        return out[0] if values is None else (out[0], out[1])
+    idx, sx, sy, dz, ps = cut
+    m = mass[idx] if np.ndim(mass) else np.full(len(idx), float(mass))
+    w = [m] if values is None else [m, m * np.asarray(values, dtype=float)[idx]]
+    if check:
+        check()
+    out = ksph.slice_deposit(sx, sy, dz, np.asarray(h, dtype=float)[idx], np.array(w), ps, nx, ny, parallel=parallel)
+    return out[0] if values is None else (out[0], out[1])
+
+
 def density_weighted(num, den):
     """num / den where the column is seen (NaN elsewhere: nothing to average there, QUANTITY_EMPTY_BELOW)."""
     return kimage.weighted_mean(num, den, QUANTITY_EMPTY_BELOW)
@@ -200,6 +223,7 @@ class NativeSPHScene:
     kind = "sph"
     main_only = False  # renders any SPH layer (gas, dust, ...)
     quantities = True  # draws a layer's quantities averaged along the rays (data/quantities.py), not only its column
+    slices = True  # draws slices (CamState.slice)
 
     def __init__(self, fmt=None):
         self.reader = get_reader(fmt) if fmt else None  # else from the first dump loaded
@@ -239,6 +263,7 @@ class NativeSPHScene:
         self.pc_per_unit = u["udist"] / PC_CM
         self.msun_per_unit = u["umass"] / MSUN_G
         self.sigma_unit = self.msun_per_unit / self.pc_per_unit**2  # code column -> Msun/pc^2
+        self.rho_unit = u["umass"] / u["udist"] ** 3  # code density -> g/cm^3
         self.time = dump.time
         self.time_myr = dump.time * u["utime"] / MYR_S
         self.npart = int(alive.sum())
@@ -268,9 +293,15 @@ class NativeSPHScene:
         """
         Column density [Msun/pc^2] seen by the camera, (ny, nx), top row first; with a
         quantity, that quantity averaged along each ray, density weighted [its physical
-        unit], NaN where no particle is seen.
+        unit], NaN where no particle is seen. A slice camera (state.slice): the density
+        [g/cm^3] on its plane, or the quantity there, density weighted (slice_render).
         """
         g = self.gas
+        if getattr(state, "slice", False):  # on the slice plane: density [g/cm^3], or the quantity density weighted
+            if quantity is None:
+                return slice_render(g["pos"], g["h"], g["mass"], state, nx, ny, check) * self.rho_unit
+            den, num = slice_render(g["pos"], g["h"], g["mass"], state, nx, ny, check, values=self.values(quantity))
+            return density_weighted(num, den)
         if quantity is None:
             return column_render(g["pos"], g["h"], g["mass"], state, nx, ny, check) * self.sigma_unit
         den, num = column_render(g["pos"], g["h"], g["mass"], state, nx, ny, check, values=self.values(quantity))

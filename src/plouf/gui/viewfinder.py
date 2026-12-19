@@ -24,6 +24,7 @@ from PyQt6.QtGui import QColor, QPainter, QPen
 
 from ..path.camera import ZNEAR, normalize, project
 from ..path.campath import normalize_look
+from ..render.compose import sinks_in_slice
 from ..render.proxy import proxy_frame, splat_layer
 from .keymaps import KEYMAPS, key_char, keymap_hint
 from .qtutil import draw_dots, fit_rect, rgb32_to_qimage
@@ -133,7 +134,7 @@ class Viewfinder(QtWidgets.QWidget):
         ed = self.ed
         st = ed.live.copy()
         look = copy.deepcopy(self.look())
-        sinks = ed.display_sinks()  # a new dict per dump / look (cached, never modified)
+        sinks = sinks_in_slice(ed.display_sinks(), st, look, ny)  # a new dict per dump / look (cached, never modified); a slice: those near it
         layers = normalize_look(look)["layers"]
         gas = {"pos": ed.sample, "weight": ed.weight, "size": getattr(ed, "sample_size", None), **getattr(ed, "sample_values", {})}
         others = {k: v for k, v in getattr(ed, "layer_samples", {}).items() if k in layers and layers[k]["show"]}  # the other layers drawn

@@ -56,7 +56,7 @@ src/plouf/
 | `path/track/` | what a camera follows (the only part of `path/` that reads dumps, through `data/`): `__init__.py` (targets: `make_target`, `target_key`, `target_method`, `is_sink`; `METHODS`, `KIND_METHODS` / `methods_for` (layer kind → methods), `pick_center` (the point a click picks in a sample), `Track` base, shared `hermite` / `hold_dead`, `read_members` / `pick_elements` (slot reads checked with ids), `build_target`); `sinks.py` (`SinkTracks`: every sink in every dump, `raw_at` / `sinks_at(dump, look)`, `split_sinks` (sink modes), npz cache); `particle.py` (`ParticleTrack`); `group.py` (`GroupTrack`: sequential mean-shift centre, threads) | numpy, data, constants |
 | `data/previews/` | what the instant views draw of a dump, per layer kind (optional): `PREVIEWS` (kind → module), `make_preview(fmt, path, n, layers)` (`None`: the kind has none; the main layer's preview, with those of the other `layers` asked for in its `"layers"`); `sph.py`: `particle_rank`, `preview` (fixed-rank sample with grown smoothing lengths, type `points`) | data, constants |
 | `data/proxycache.py` | `ProxyCache(fmt, ...)`: previews in an LRU (`set_layers`: the other layers they carry, the drawn ones; another set empties the cache), prefetch by reader threads, in worker processes for the editor; `missing` (path → error, or `None` for a kind without preview); does not look inside a preview | data |
-| `kernels/sph.py` | M4 column kernel (`kernel_column`, `F_Q2` table, `stamp_q2`), `deposit_stamps` (any widths, bands of rows in parallel), `deposit_whole` | numpy, numba |
+| `kernels/sph.py` | M4 column kernel (`kernel_column`, `F_Q2` table, `stamp_q2`), `deposit_stamps` (any widths, bands of rows in parallel), `deposit_whole`, `slice_deposit` (3D kernel on a plane; parallel bands or serial) | numpy, numba |
 | `kernels/splat.py` | the proxy splat's per point pass (`class_grids`: project, size class, bilinear deposit; serial, nogil) | numpy, numba |
 | `kernels/image.py` | `upsample_add` (cubic, as scipy zoom; `interpolate=False`: positive B-spline weights), `weighted_mean` (a quantity's num / den, NaN where nothing is seen), `gas_index`, `gather`, `shade` | numpy, scipy, numba |
 | `kernels/stars.py` | `moffat`, `psf`, `psf_table`, `stamp_stars`, `stretch` | numpy, numba |
@@ -249,6 +249,19 @@ Imports inside the package are relative. Dependency rules:
    scene of the layer (`LayerScenes._quantity_scene`). The instant views average the
    previews the same way (`splat_layer`, previews carry `values`). Column looks are
    unchanged pixel for pixel.
+20. **Slices are a camera mode** (`CamState.slice`, per key, saved only when set): the
+   plane through the target perpendicular to the view (`camera.slice_plane`), drawn as
+   the SPH interpolation at each pixel's point of it (`kernels/sph.slice_deposit`, through
+   `camera.slice_feet`: the plane faces the camera, so it maps to pixels affinely and
+   honours the lens shift; `test_slice_matches_the_sph_interpolation_on_the_plane`):
+   density [g/cm³] for a column layer, the density weighted quantity otherwise. The
+   mode switches at keys (`evaluate`: the segment's first key's); colour ranges are
+   splined per run of keys of one mode and held across a switch (`campath.ByMode`), so
+   the ranges of one mode never shape the other's. Sinks drawn: those within
+   `look["slice_sinks"]` of the frame height of the plane (`compose.sinks_in_slice`,
+   renders and proxy); no extinction. Scenes without `slices` leave them to native; the
+   instant views use the same kernel, serial (`proxy._slice_layer`, previews carry
+   `density_unit`).
 
 ## Extending
 

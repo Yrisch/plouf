@@ -17,7 +17,7 @@ import numpy as np
 from ..path.track.sinks import split_sinks
 from ..path.camera import ZNEAR
 from ..path.campath import layer_looks
-from .compose import compose
+from .compose import compose, sinks_in_slice
 from .stars import StarLight
 
 
@@ -82,13 +82,13 @@ class FrameRenderer:
         if check:
             check()
 
-        sinks = self.sinks_at(state.dump, look)
+        sinks = sinks_in_slice(self.sinks_at(state.dump, look), state, look, ny)  # a slice: those near its plane
         star_layer = None
         if look.get("show_stars", True) and len(sinks["star_pos"]):
             t0 = time.perf_counter()
             pos = sinks["star_pos"]
             sig = None
-            if state.extinction > 0:
+            if state.extinction > 0 and not state.slice:  # a slice shows no gas in front of the stars
                 # only stars in front of the camera matter
                 d = state.basis()[0]
                 front = (pos - state.pos) @ d > ZNEAR

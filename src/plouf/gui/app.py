@@ -73,7 +73,7 @@ from .timeline import Timeline
 from .viewfinder import Viewfinder
 from ..data.quantities import quantities as layer_quantities
 from ..data.quantities import unit_of
-from .viewmode import ViewMode, fit_clim, sample_entries, set_layer_clim
+from .viewmode import ViewMode, fit_clim, refit_ranges, sample_entries, set_layer_clim
 from .workers import TargetBuilder, RenderClient, ProxyBridge, TracksBuilder
 from .worldview import WorldView
 
@@ -1002,6 +1002,14 @@ class Editor(QtWidgets.QMainWindow):
         self.path_edited()
         self.update_proxy()
         self._fit_defaults()
+        self.commit()
+
+    def set_slice(self, on):
+        """The live camera (the key under the playhead) as a slice or not, switched at it; its ranges refitted."""
+        self.live.slice = bool(on)
+        nx, ny = self.preview_size(cap=320)
+        refit_ranges(self, self.path.look, self.live, nx, ny)
+        self.live_changed()
         self.commit()
 
     def first_shown(self, name):

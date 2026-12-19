@@ -85,6 +85,9 @@ class CamState:
     ride: bool = False  # with follow: the camera also moves with it
     ease: bool = False  # keyframe: the camera comes to rest at this key
     shift: float = 0.0  # horizontal lens shift, in half image widths (stereo eyes only, see stereo_eyes; not saved)
+    # a slice: the layers are drawn on the plane through the target facing the camera
+    # (slice_plane), not integrated along the rays; switched at keys (CameraPath.evaluate)
+    slice: bool = False
     # per-key values of the layers drawn, {layer name: {"clim": (lo, hi) log10 Msun/pc^2 (not
     # for the gas: clim above), "opacity", "cmap": a colormap name or [[name, weight], ...]
     # (a fade between colormaps)}}; what a key does not set comes from the look
@@ -99,6 +102,7 @@ class CamState:
         self.follow = None if self.follow is None else (self.follow if isinstance(self.follow, str) else int(self.follow))
         self.ride = bool(self.ride) and self.follow is not None
         self.ease = bool(self.ease)
+        self.slice = bool(self.slice)
         self.layers = {name: _key_layer(v) for name, v in (self.layers or {}).items()}
 
     def copy(self):
@@ -147,6 +151,7 @@ class CamState:
             "follow": self.follow,
             "ride": self.ride,
             "ease": self.ease,
+            **({"slice": True} if self.slice else {}),
             **({"layers": _layers_json(self.layers)} if self.layers else {}),
         }
 
@@ -169,6 +174,7 @@ class CamState:
             and self.follow == other.follow
             and self.ride == other.ride
             and self.ease == other.ease
+            and self.slice == other.slice
             and _layers_json(self.layers) == _layers_json(other.layers)
         )
 
@@ -321,6 +327,43 @@ def stereo_eyes(state, angle_deg, nx, ny):
         e.shift = -side * 2.0 * px / nx
         eyes.append(e)
     return tuple(eyes)
+
+
+def slice_plane(state):
+    """(d, D) of a slice: the plane through the target perpendicular to the view direction d, at depth D from the camera."""
+    d = state.basis()[0]
+    return d, float((state.target - state.pos) @ d)
+
+
+def near_slice(state, pts, ny, depth):
+    """
+    Points within depth x the frame's height (at the plane) of the slice plane (bool, any
+    length): what of the sinks a slice shows. depth: a fraction of the frame height.
+    """
+    d, D = slice_plane(state)
+    pts = np.asarray(pts, dtype=float).reshape(-1, 3)
+    return np.abs((pts - state.target) @ d) <= depth * pixel_size(state, max(D, 0.0), ny) * ny
+
+
+def slice_feet(state, pos, h, nx, ny, support):
+    """
+    The particles a slice cuts (kernel support support x h reaching its plane, and its
+    section in the frame): (index into pos, sx, sy [px, their feet on the plane, as
+    project() places them], dz [distance to the plane], ps [pixel size on the plane]),
+    None when the plane is behind the camera.
+    """
+    d, D = slice_plane(state)
+    if D <= ZNEAR:
+        return None
+    pos, h = np.asarray(pos, dtype=float), np.asarray(h, dtype=float)
+    dz = (pos - state.target) @ d
+    idx = np.flatnonzero(np.abs(dz) < support * h)
+    dz = dz[idx]
+    sx, sy, _ = project(state, pos[idx] - dz[:, None] * d, nx, ny)
+    ps = pixel_size(state, D, ny)
+    R = np.sqrt(np.maximum((support * h[idx]) ** 2 - dz**2, 0.0)) / ps  # section radius, px
+    vis = (sx + R > -1) & (sx - R < nx + 1) & (sy + R > -1) & (sy - R < ny + 1)
+    return idx[vis], sx[vis], sy[vis], dz[vis], ps
 
 
 def pixel_size(state, z, ny):

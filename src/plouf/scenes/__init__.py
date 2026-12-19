@@ -160,17 +160,18 @@ class LayerScenes:
     def column(self, state, nx, ny, check=None, layer=None, quantity=None):
         """
         The column density of a layer (None: the main one) [M☉/pc²], or one of its
-        quantities averaged along the rays (data/quantities.py). An engine that only draws
-        columns leaves the quantities to a native scene of the layer.
+        quantities averaged along the rays (data/quantities.py); with a slice camera, the
+        density [g/cm³] or the quantity on its plane. An engine that only draws columns
+        leaves quantities and slices to a native scene of the layer.
         """
         name = self.main if layer is None else layer
         sc = self.scenes[name]
-        if quantity is not None and not getattr(sc, "quantities", False):
+        if (quantity is not None and not getattr(sc, "quantities", False)) or (state.slice and not getattr(sc, "slices", False)):
             sc = self._quantity_scene(name)
         return sc.column(state, nx, ny, check) if quantity is None else sc.column(state, nx, ny, check, quantity=quantity)
 
     def _quantity_scene(self, name):
-        """A native scene of the layer, for its quantities (the layer's own engine draws columns only), loaded with the same dump."""
+        """A native scene of the layer, for its quantities and slices (the layer's own engine draws columns only), loaded with the same dump."""
         key = ("quantities", name)
         sc = self.scenes.get(key)
         if sc is None:

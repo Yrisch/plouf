@@ -464,3 +464,61 @@ def test_frames_draw_a_layer_quantity(tmp_path, monkeypatch):
         assert img[2, 2] == 0  # nothing seen: the bottom of the colormap
         assert ("quantities", "gas") in sc.scenes if engine == "columns" else True
         np.testing.assert_allclose(sc.column(st, 96, 64, quantity="vx")[32, 48], 0.0, atol=0.05)  # km/s, signed: averages to 0 at x = 0
+
+
+@pytest.mark.parametrize("shift", [0.0, 0.1])
+def test_slice_matches_the_sph_interpolation_on_the_plane(shift):
+    """Each pixel: sum m W(|P - x| / h) / h^3 at the point P where its ray meets the plane through the target facing the camera."""
+    rng = np.random.default_rng(8)
+    pos = rng.normal(scale=1.0, size=(600, 3))
+    h = 0.3 * np.exp(rng.normal(scale=0.3, size=600))
+    m = rng.uniform(0.5, 2.0, 600)
+    st = CamState(pos=[0.3, -20, 1.0], target=[0.1, 0.2, -0.1], up=[0, 0, 1], fov=20, slice=True, shift=shift)
+    img = sph.slice_render(pos, h, m, st, 80, 60)
+    rays = pixel_rays(st, 80, 60)
+    d = st.basis()[0]
+    D = (st.target - st.pos) @ d
+    P = st.pos + rays * (D / (rays @ d))[..., None]
+    q = np.linalg.norm(P[None] - pos[:, None, None], axis=-1) / h[:, None, None]
+    W = np.where(q < 1, 1 - 1.5 * q**2 + 0.75 * q**3, np.where(q < 2, 0.25 * (2 - q) ** 3, 0)) / np.pi / h[:, None, None] ** 3
+    np.testing.assert_allclose(img, np.tensordot(m, W, 1), rtol=1e-9, atol=1e-12)
+    den, num = sph.slice_render(pos, h, m, st, 80, 60, values=pos[:, 2])
+    np.testing.assert_array_equal(den, img)
+    np.testing.assert_allclose(num, np.tensordot(m * pos[:, 2], W, 1), rtol=1e-9, atol=1e-12)
+    np.testing.assert_array_equal(img, sph.slice_render(pos, h, m, st, 80, 60, parallel=False))  # the instant views' serial pass
+
+
+def test_scene_slices_and_their_sinks(scene, sim, monkeypatch):
+    """A slice camera: the density [g/cm^3] on the plane; the frame shows only the sinks near it; an engine of columns only leaves it to native."""
+    import plouf.scenes as scenes
+    from plouf.constants import MSUN_G, PC_CM
+    from plouf.path.campath import DEFAULT_LOOK
+    from plouf.render.compose import sinks_in_slice
+    from plouf.render.frame import FrameRenderer
+
+    st = CamState(pos=[0, -30, 0], target=[0, 0, 0], up=[0, 0, 1], fov=20, slice=True)
+    rho = scene.column(st, 64, 64)
+    g = scene.gas
+    ref = sph.slice_render(g["pos"], g["h"], g["mass"], st, 64, 64) * MSUN_G / PC_CM**3
+    np.testing.assert_allclose(rho, ref, rtol=1e-12)
+    assert rho[32, 32] > 0 and rho[0, 0] == 0
+    look = dict(DEFAULT_LOOK, sinks="markers", slice_sinks=0.02)
+    fr = FrameRenderer(scene)
+    every = fr.sinks_at(1, look)
+    near = sinks_in_slice(every, st, look, 64)
+    y = every["core_pos"][:, 1]
+    assert 0 < len(near["core_pos"]) == int((np.abs(y) <= 0.02 * 2 * 30 * math.tan(math.radians(10))).sum()) < len(y)
+    st.slice = False
+    assert sinks_in_slice(every, st, look, 64) is every
+
+    class ColumnsOnly(sph.NativeSPHScene):
+        name = "columns"
+        slices = False
+
+    monkeypatch.setattr(sph, "ColumnsOnly", ColumnsOnly, raising=False)
+    monkeypatch.setitem(scenes.SCENES, ("columns", "sph"), ("native.sph", "ColumnsOnly"))
+    ls = scenes.LayerScenes("columns")
+    ls.load(sim.dumps[1])
+    st.slice = True
+    np.testing.assert_allclose(ls.column(st, 64, 64), rho, rtol=1e-12)
+    assert ("quantities", "gas") in ls.scenes

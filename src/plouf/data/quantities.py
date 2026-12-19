@@ -76,9 +76,9 @@ def default_scale(values):
     return "log" if v.size and v.min() > 0 else "linear"
 
 
-def label(name, unit, scale):
-    """Axis label of a layer's range: column density, or the quantity (log10 when its scale is log)."""
+def label(name, unit, scale, slice=False):
+    """Axis label of a layer's range: column density (on a slice: density), or the quantity (log10 when its scale is log)."""
     if name is COLUMN:
-        return "log Σ [M☉/pc²]"
+        return "log ρ [g/cm³]" if slice else "log Σ [M☉/pc²]"
     u = f" [{unit}]" if unit else ""
     return f"log {name}{u}" if scale == "log" else f"{name}{u}"

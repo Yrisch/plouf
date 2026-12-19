@@ -209,3 +209,21 @@ def test_weighted_mean_leaves_out_what_is_not_seen():
     np.testing.assert_allclose(r[np.isfinite(r)], 5.0)
     assert np.isnan(r).tolist() == [[False, False, True, True], [True, False, False, False]]
     assert np.isnan(weighted_mean(np.zeros((2, 2)), np.zeros((2, 2)), 1e-6)).all()
+
+
+def test_slice_deposit_is_the_sph_interpolation_on_the_plane():
+    """Every pixel centre: sum w W(r/h)/h^3 (M4, 3D), r the distance to the particle; parallel = serial."""
+    from plouf.kernels.sph import slice_deposit
+
+    rng = np.random.default_rng(3)
+    n, nx, ny, ps = 300, 40, 30, 0.1
+    sx, sy = rng.uniform(-5, 45, n), rng.uniform(-5, 35, n)
+    dz, h = rng.uniform(-0.6, 0.6, n), rng.uniform(0.05, 0.5, n)
+    w = rng.uniform(0.5, 2, (2, n))
+    got = slice_deposit(sx, sy, dz, h, w, ps, nx, ny)
+    np.testing.assert_array_equal(got, slice_deposit(sx, sy, dz, h, w, ps, nx, ny, parallel=False))
+    ys, xs = np.mgrid[0:ny, 0:nx] + 0.5
+    r = np.sqrt(((xs[None] - sx[:, None, None]) * ps) ** 2 + ((ys[None] - sy[:, None, None]) * ps) ** 2 + dz[:, None, None] ** 2)
+    q = r / h[:, None, None]
+    W = np.where(q < 1, 1 - 1.5 * q**2 + 0.75 * q**3, np.where(q < 2, 0.25 * (2 - q) ** 3, 0)) / np.pi / h[:, None, None] ** 3
+    np.testing.assert_allclose(got, np.tensordot(w, W, 1), rtol=1e-12, atol=1e-12)

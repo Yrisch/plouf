@@ -348,3 +348,31 @@ def test_layer_values_are_saved():
     assert q.keyframes[1].state.layers == {"gas": {"cmap": "magma", "opacity": 0.5}, "dust/0": {"clim": (-2.0, 0.0)}}
     s = p.evaluate(1)
     assert CamState.from_dict(json.loads(json.dumps(s.to_dict()))).same_view(s)  # a fade too
+
+
+def test_slices_switch_at_keys_with_ranges_of_their_own():
+    """CamState.slice switches at the key; ranges are splined within runs of keys of one mode and held across a switch."""
+    def key(t, x, slc, clim, dust):
+        return Keyframe(t, CamState(pos=[x, -10, 0], target=[x, 0, 0], up=[0, 0, 1], clim=clim, slice=slc, layers={"dust/0": {"clim": dust}}))
+
+    look = dict(DEFAULT_LOOK, layers={"gas": dict(DEFAULT_LAYER_LOOK), "dust/0": dict(DEFAULT_LAYER_LOOK)})
+    keys = [key(0, 0, False, (0.0, 3.0), (-1.0, 1.0)), key(1, 1, False, (0.5, 3.5), (-0.5, 1.5)),
+            key(2, 2, True, (-23.0, -19.0), (-25.0, -21.0)), key(3, 3, True, (-22.0, -18.0), (-24.0, -20.0)),
+            key(4, 4, False, (1.0, 4.0), (0.0, 2.0))]  # fmt: skip
+    p = CameraPath(keyframes=keys, look=look)
+    assert [p.evaluate(t).slice for t in (0.5, 1.5, 2.0, 2.5, 3.5, 4.0)] == [False, False, True, True, True, False]
+    assert p.evaluate(1.5).clim == (0.5, 3.5) and p.evaluate(1.5).layers["dust/0"]["clim"] == (-0.5, 1.5)  # held into the switch
+    assert p.evaluate(3.5).clim == (-22.0, -18.0)
+    c = p.evaluate(2.5).clim
+    assert -23.0 < c[0] < -22.0 and -19.0 < c[1] < -18.0  # within the slice keys' ranges
+    c = p.evaluate(0.5).clim
+    assert 0.0 < c[0] < 0.5 and 3.0 < c[1] < 3.5  # the column keys never see the slices'
+    # appending a slice key leaves the segments already shot as they were
+    before = [p.evaluate(t) for t in np.linspace(0, 4, 41)]
+    p2 = CameraPath(keyframes=[*keys, key(5, 5, True, (-21.0, -17.0), (-23.0, -19.0))], look=look)
+    for t, s in zip(np.linspace(0, 4, 41), before):
+        assert p2.evaluate(t).same_view(s)
+    # saved and loaded
+    q = CameraPath.from_dict(json.loads(json.dumps(p.to_dict())))
+    assert [k.state.slice for k in q.keyframes] == [False, False, True, True, False]
+    assert "slice" not in keys[0].state.to_dict()  # columns: as before
