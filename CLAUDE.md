@@ -50,14 +50,15 @@ src/plouf/
 | `constants.py` | units (cgs), `SINK_MODES`, `STAR_MAX_RACC_PC` (default star / core threshold of the cluster mode) | — |
 | `path/camera.py` | `CamState`, camera maths (`basis`, orbit/turntable/look/level, `_keep_hint`), `project`, `unproject_delta`, `frustum_corners`, `stereo_eyes` | numpy |
 | `path/campath.py` | `SerialHermite`, `Smoothstep`, `Keyframe`, `CameraPath` (keys → state at t, following, `retime_segment`), `make_orbit`, `DEFAULT_LOOK` (`"layers"`: per layer `show` / `cmap` / `clim` / `opacity`), `normalize_look` (old `show_gas` / `cmap` → the gas layer), `layer_look`, `layer_looks` | path |
-| `data/model.py` | what a dump holds, whatever the code: `Dump` (units, time, layers), `Layer` (name, `kind`: `sph` / `points` / `unknown`, `n`, `fields`, `meta`, lazy `read(*fields)`, standard quantities `get("pos", "size", "alive", "id", "mass", "vel")`; `read` / `get` take `at=` element indices to read only those), `Field` (dtype, unit dimensions) | — |
+| `data/model.py` | what a dump holds, whatever the code: `Dump` (units, time, layers), `Layer` (name, `kind`: `sph` / `points` / `unknown`, `n`, `fields`, `meta`, lazy `read(*fields)`, standard quantities `get("pos", "size", "alive", "id", "mass", "vel", "density")`; `read` / `get` take `at=` element indices to read only those), `Field` (dtype, unit dimensions, or the physical `unit` of a field not in code units) | — |
+| `data/quantities.py` | what a layer can be drawn as besides its column (`quantities(layer)`: its float fields and `density`), `unit_of` (physical units by dimensions, `PHYS_UNITS`), `read_quantity`, `default_scale`, `label` | numpy, constants |
 | `data/readers/` | dump readers, one module per simulation code: `base.py` (`DumpReader`: `name`, `sniff`, `open` → `Dump`; `read_sinks`, `read_gas` generic, from the standard quantities), `fortran.py` (`FortranFile`), `phantom.py` (`PhantomReader`: layers from the blocks and particle types); `__init__.py`: `READERS`, `detect`, `resolve_format`, `get_reader` | numpy, data |
 | `path/track/` | what a camera follows (the only part of `path/` that reads dumps, through `data/`): `__init__.py` (targets: `make_target`, `target_key`, `target_method`, `is_sink`; `METHODS`, `KIND_METHODS` / `methods_for` (layer kind → methods), `pick_center` (the point a click picks in a sample), `Track` base, shared `hermite` / `hold_dead`, `read_members` / `pick_elements` (slot reads checked with ids), `build_target`); `sinks.py` (`SinkTracks`: every sink in every dump, `raw_at` / `sinks_at(dump, look)`, `split_sinks` (sink modes), npz cache); `particle.py` (`ParticleTrack`); `group.py` (`GroupTrack`: sequential mean-shift centre, threads) | numpy, data, constants |
 | `data/previews/` | what the instant views draw of a dump, per layer kind (optional): `PREVIEWS` (kind → module), `make_preview(fmt, path, n, layers)` (`None`: the kind has none; the main layer's preview, with those of the other `layers` asked for in its `"layers"`); `sph.py`: `particle_rank`, `preview` (fixed-rank sample with grown smoothing lengths, type `points`) | data, constants |
 | `data/proxycache.py` | `ProxyCache(fmt, ...)`: previews in an LRU (`set_layers`: the other layers they carry, the drawn ones; another set empties the cache), prefetch by reader threads, in worker processes for the editor; `missing` (path → error, or `None` for a kind without preview); does not look inside a preview | data |
 | `kernels/sph.py` | M4 column kernel (`kernel_column`, `F_Q2` table, `stamp_q2`), `deposit_stamps` (any widths, bands of rows in parallel), `deposit_whole` | numpy, numba |
 | `kernels/splat.py` | the proxy splat's per point pass (`class_grids`: project, size class, bilinear deposit; serial, nogil) | numpy, numba |
-| `kernels/image.py` | `upsample_add` (cubic, as scipy zoom), `gas_index`, `gather`, `shade` | numpy, scipy, numba |
+| `kernels/image.py` | `upsample_add` (cubic, as scipy zoom; `interpolate=False`: positive B-spline weights), `weighted_mean` (a quantity's num / den, NaN where nothing is seen), `gas_index`, `gather`, `shade` | numpy, scipy, numba |
 | `kernels/stars.py` | `moffat`, `psf`, `psf_table`, `stamp_stars`, `stretch` | numpy, numba |
 | `scenes/__init__.py` | the scene interface (docstring), `ENGINES`, `SCENES` registry (engine, kind) → class, `resolve_engine`, `make_scene` → `LayerScenes` (a scene per layer drawn, by its kind; the gas one is the main scene: time, units, sinks, extinction; `main_only` engines leave other layers to native), `Cancelled`, `alive_sinks` | data |
 | `scenes/shamrock/` | `init_shamrock` (the only `import shamrock`, lazy); `sph.py`: `ShamrockSPHScene` (Phantom dump in a shamrock SPH model) | shamrock, path, scenes |
@@ -234,6 +235,20 @@ Imports inside the package are relative. Dependency rules:
    the colours). `evaluate` between keys only puts in `state.layers` what differs from
    the look, so a key set there keeps following the look's defaults. Everything that draws
    a layer resolves it with the state (`layer_looks(look, state)`, `layer_at`).
+19. **Quantities are density weighted averages along the rays**, as splash and sarracen
+   (`dens_weight`): a layer's look option `quantity` (None: its column) is drawn as
+   Σ m A W / Σ m W, numerator and denominator deposited with the same kernels in one
+   `column_render(..., values=)` (`test_density_weighted_quantity_matches_brute_force`);
+   both upsampled with positive weights (`upsample_add(interpolate=False)`) so the ratio
+   never leaves the particles' range; pixels whose column is below
+   `QUANTITY_EMPTY_BELOW` × the frame's 99th percentile are NaN, drawn empty (black, or
+   the layers under it: such looks always take `blend_layers`). The look's `scale`
+   ("log" / "linear", `compose.display_plane`) says what the Σ range (clim) holds; a
+   change of quantity refits scale and range (every key's in the movie). A scene that
+   draws columns only (shamrock: no `quantities` attribute) leaves quantities to a native
+   scene of the layer (`LayerScenes._quantity_scene`). The instant views average the
+   previews the same way (`splat_layer`, previews carry `values`). Column looks are
+   unchanged pixel for pixel.
 
 ## Extending
 

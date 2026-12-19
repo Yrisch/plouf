@@ -23,6 +23,8 @@ quantities (Layer.get), so the rest of plouf never needs the code's names or con
              when the code keeps elements in place); sink ids are small non-negative ints
     "mass"   mass of each element [code units]: (n,) array or a scalar (all equal)
     "vel"    (n, 3) velocities [code units]
+    "density" (n,) volume density of each element [code units: mass / length^3], e.g. SPH
+             particles' from their smoothing lengths (meaningless for dead elements)
 
 Both reads take at=: indices of elements (0 .. n-1) to read only those, for following a
 few elements through many dumps without reading whole arrays (path/track/). Element
@@ -37,7 +39,7 @@ names, types and units of their fields. Field values are read when asked for
 from dataclasses import dataclass, field
 
 KINDS = ("sph", "points", "unknown")
-STANDARD = ("pos", "size", "alive", "id", "mass", "vel")
+STANDARD = ("pos", "size", "alive", "id", "mass", "vel", "density")
 
 
 @dataclass(frozen=True)
@@ -45,12 +47,14 @@ class Field:
     """
     A field of a layer: name (the code's own, e.g. Phantom's tags), numpy dtype, and the
     dimensions of its code unit as exponents of (length, mass, time), e.g. (1, 0, -1) for
-    a velocity; None when unknown or not in code units (a temperature in K, an id).
+    a velocity; None when unknown or not in code units (a temperature in K, an id). unit:
+    the physical unit of a field not in code units, when the reader knows it ("K").
     """
 
     name: str
     dtype: str
     dims: tuple = None
+    unit: str = None
 
 
 @dataclass

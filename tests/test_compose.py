@@ -181,3 +181,24 @@ def test_colormap_fade_mixes_the_colours():
     px = proxy_frame(sigma.astype(np.float32), st, look)  # the proxy: weights rounded to 1/32, about the same colours
     rgb = np.stack([(px >> 16) & 255, (px >> 8) & 255, px & 255], axis=-1).astype(int)
     assert np.abs(rgb - want.astype(int)).mean() < 3
+
+
+def test_quantity_layers_draw_nothing_where_nothing_is_seen():
+    """A layer drawn as a quantity: NaN pixels black alone, the layers under it over them; a linear scale across its range."""
+    from plouf.path.camera import CamState
+    from plouf.render.compose import compose
+    from plouf.render.proxy import proxy_frame
+
+    st = CamState(pos=[0, -5, 0], target=[0, 0, 0], up=[0, 0, 1], clim=(-10.0, 10.0))
+    v = np.array([[-10.0, 0.0, 10.0, np.nan]])
+    look = {"layers": {"gas": {"quantity": "vx", "scale": "linear", "cmap": "gray"}}, "show_cores": False}
+    img = compose(v, st, look)
+    assert img[0, :, 0].tolist()[:1] == [0] and 120 <= img[0, 1, 0] <= 135 and img[0, 2, 0] == 255 and img[0, 3].tolist() == [0, 0, 0]
+    px = proxy_frame(v.astype(np.float32), st, look)
+    assert (px[0] & 255).tolist()[3] == 0 and abs(int(px[0, 1] & 255) - int(img[0, 1, 0])) <= 2  # the instant view alike
+    col = np.full((1, 4), 1e3)  # a column under it, white in its range
+    look2 = {"layers": {"dust/0": {"cmap": "gray", "clim": (0.0, 3.0)}, "gas": {"quantity": "vx", "scale": "linear", "cmap": "gray"}},
+             "show_cores": False}  # fmt: skip
+    img2 = compose([(col, dict(look2["layers"]["dust/0"], opacity=1.0, quantity=None, scale="log")),
+                    (v, dict(look2["layers"]["gas"], clim=(-10.0, 10.0), opacity=1.0))], st, look2)  # fmt: skip
+    assert img2[0, 3].tolist() == [255, 255, 255]  # nothing seen of the gas: the layer under it

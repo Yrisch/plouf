@@ -140,6 +140,10 @@ DEFAULT_LAYER_LOOK = {
     "cmap": "inferno",
     "clim": None,  # log10 column density range [Msun/pc^2], None: the key's (CamState.clim, interpolated)
     "opacity": 1.0,  # layers after the first shown one: drawn over it, opacity x their colormap position
+    # what the layer is drawn as: None its column density, else one of its quantities
+    # averaged along the rays, density weighted (data/quantities.py), in its physical unit
+    "quantity": None,
+    "scale": "log",  # the colour range (clim) is log10 of the values ("log") or the values ("linear")
 }
 
 DEFAULT_LOOK = {

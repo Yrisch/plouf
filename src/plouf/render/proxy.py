@@ -16,10 +16,12 @@ import math
 import numpy as np
 from scipy.ndimage import gaussian_filter
 
+from ..constants import QUANTITY_EMPTY_BELOW
+from ..kernels import image as kimage
 from ..kernels import splat as ksplat
 from ..path.camera import ZNEAR, pixel_size, project
 from ..path.campath import DEFAULT_LAYER_LOOK, layer_at, layer_looks, normalize_look
-from .compose import _quantize, disc_cover, gas_index, lut, lut8, sink_discs
+from .compose import _quantize, disc_cover, display_plane, empty_pixels, gas_index, lut, lut8, sink_discs
 
 
 
@@ -80,6 +82,30 @@ def splat_sph(pts, h, weights, state, nx, ny, dtype=np.float64):
             else:
                 acc += img
     return acc.astype(dtype, copy=False) if acc is not None else np.zeros((ny, nx), dtype)
+
+
+def splat_layer(s, state, nx, ny, k=1, quantity=None, dtype=np.float32):
+    """
+    A layer's map in the instant views from its sample s ({"pos", "weight", "size" or None,
+    and "values", "quantity" when it carries a quantity's values; previews/), every k-th
+    point (k times heavier): its column [M☉/pc²], or a quantity averaged along the rays,
+    density weighted like the real render (sum w A / sum w, NaN where empty). None when the
+    sample does not carry that quantity (read again: nothing to show of it yet).
+    """
+    pos, size, w = s["pos"][::k], s.get("size"), s["weight"] * k
+
+    def splat(weights):
+        if size is not None:  # kernels k^(1/3) wider for k times fewer points
+            return splat_sph(pos, size[::k] * k ** (1 / 3), weights, state, nx, ny, dtype=dtype)
+        return splat_column(pos, weights, state, nx, ny, smooth=max(0.7, nx / 640))  # points without sizes
+
+    if quantity is not None and s.get("quantity") != quantity:
+        return None
+    den = splat(w)
+    if quantity is None:
+        return den
+    num = splat(w * s["values"][::k].astype(np.float64))
+    return kimage.weighted_mean(num, den, QUANTITY_EMPTY_BELOW).astype(dtype)
 
 
 def _upsample2(a):
@@ -160,12 +186,18 @@ def _blended_frame(sigma, state, look, sinks, layers, shown):
         sg = sigma if name == "gas" else layers.get(name)
         if sg is None:
             continue  # its preview not read yet
-        idx = _index_table(opts["clim"])[_fast_bits(sg)]
+        empty = empty_pixels(sg, opts)
+        sg, clim = display_plane(sg, opts, opts["clim"])
+        idx = _index_table(clim)[_fast_bits(sg)]
         rgb = lut(_coarse_fade(opts["cmap"])).astype(np.float32)[idx]
         if out is None:
             out = rgb
+            if empty is not None:
+                out[empty] = 0
         else:
             a = (np.float32(opts["opacity"]) * idx.astype(np.float32) / np.float32(255))[..., None]
+            if empty is not None:
+                a[empty] = 0
             out = out * (1 - a) + rgb * a
     if out is None:
         out = np.zeros((ny, nx, 3), np.float32)
@@ -202,11 +234,12 @@ def proxy_frame(sigma, state, look, sinks=None, layers=None):
     blend_layers, in float32.
     """
     shown = layer_looks(look, state)
-    if layers and any(name in layers for name, _ in shown):
+    if (layers and any(name in layers for name, _ in shown)) or any(o["quantity"] is not None for _, o in shown):
         return _blended_frame(sigma, state, look, sinks, layers, shown)
     ny, nx = sigma.shape
     gas = layer_at(normalize_look(look)["layers"].get("gas", DEFAULT_LAYER_LOOK), "gas", state)  # the previews are of the gas
-    show_gas, cmap, clim = gas["show"], _coarse_fade(gas["cmap"]), gas["clim"]
+    show_gas, cmap = gas["show"], _coarse_fade(gas["cmap"])
+    sigma, clim = display_plane(sigma, gas, gas["clim"])
     bits = _fast_bits(sigma) if show_gas else None
     out = _colour_table(clim, cmap)[bits] if show_gas else np.full((ny, nx), 0xFF000000, np.uint32)
     if look.get("show_cores", True) and sinks is not None and len(sinks["core_pos"]):

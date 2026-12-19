@@ -387,3 +387,80 @@ def test_render_process_draws_the_layers_of_the_look(dusty):
     finally:
         if proc.is_alive():
             proc.terminate()
+
+
+def test_density_weighted_quantity_matches_brute_force():
+    """A quantity averaged along the rays: sum m A F / sum m F over the exact kernel integrals (splash's and sarracen's dens_weight)."""
+    rng = np.random.default_rng(5)
+    pos = rng.normal(scale=1.0, size=(800, 3))
+    h = 0.3 * np.exp(rng.normal(scale=0.3, size=800))
+    m = rng.uniform(0.5, 2.0, 800)
+    A = pos[:, 0] * 3.0 - 1.0  # signed: a velocity-like field
+    den, num = sph.column_render(pos, h, m, CAM, 160, 90, values=A)
+    rays = pixel_rays(CAM, 160, 90)
+    F = np.stack([kernel_column(ray_distance((pos - CAM.pos)[i : i + 1], rays)[0] / h[i]) / h[i] ** 2 for i in range(len(pos))])
+    ref_den, ref_num = np.tensordot(m, F, 1), np.tensordot(m * A, F, 1)
+    seen = ref_den > 0.05 * ref_den.max()
+    got = sph.density_weighted(num, den)
+    ref = ref_num / np.where(ref_den > 0, ref_den, 1)
+    assert np.abs(got - ref)[seen].max() < 0.02 * np.abs(A).max()
+    assert np.all(np.isnan(got[den == 0]))  # nothing to average: NaN (drawn at the bottom of the colormap)
+    d2, n2 = sph.column_render(pos, h, m, CAM, 160, 90, values=np.full(800, 7.0))
+    r7 = sph.density_weighted(n2, d2)
+    assert np.isfinite(r7[d2 > 1e-6 * d2.max()]).all()
+    np.testing.assert_allclose(r7[np.isfinite(r7)], 7.0, rtol=1e-5)  # a constant stays, even where faint (float32 stamp tables)
+    big = rng.normal(scale=1.0, size=(50, 3)), np.full(50, 4.0)  # kernels on the coarse levels only: their maps upsampled
+    d3, n3 = sph.column_render(big[0], big[1], 1.0, CAM, 160, 90, values=np.where(big[0][:, 0] > 0, 5.0, -5.0))
+    r = sph.density_weighted(n3, d3)
+    assert np.nanmin(r) >= -5 - 1e-9 and np.nanmax(r) <= 5 + 1e-9  # never out of the values' range (ringing near empty pixels)
+
+
+def test_scene_draws_the_density(scene, sim):
+    """The standard quantity density, rho = m (hfact / h)^3, averaged along the rays, in g/cm^3."""
+    from plouf.constants import MSUN_G, PC_CM
+    from plouf.data.quantities import quantities, read_quantity, unit_of
+    from plouf.data.readers import get_reader
+
+    d = get_reader(None, sim.dumps[1]).open(sim.dumps[1])
+    gas = d["gas"]
+    assert quantities(gas)[0] == "density" and "x" not in quantities(gas)
+    assert unit_of(gas, "density", d.units)[0] == "g/cm³"
+    q = gas.get("size", "alive")
+    rho = read_quantity(gas, "density", d.units)[q["alive"]]
+    np.testing.assert_allclose(rho, 1e-3 * (1.2 / q["size"][q["alive"]].astype(float)) ** 3 * MSUN_G / PC_CM**3, rtol=1e-6)
+    st = CamState(pos=[0, -30, 0], target=[0, 0, 0], up=[0, 0, 1], fov=20)
+    img = scene.column(st, 64, 64, quantity="density")
+    seen = np.isfinite(img)
+    assert seen[32, 32] and not seen[0, 0]  # the ball, nothing in the corners
+    assert rho.min() * (1 - 1e-5) <= np.nanmin(img) and np.nanmax(img) <= rho.max() * (1 + 1e-5)  # an average of them
+
+
+def test_frames_draw_a_layer_quantity(tmp_path, monkeypatch):
+    """A frame of the gas drawn as its temperature (hot at x > 0); an engine that draws only columns leaves it to a native scene."""
+    from phantom import write_warm
+
+    import plouf.scenes as scenes
+    from plouf.path.campath import DEFAULT_LOOK
+    from plouf.render.frame import FrameRenderer
+
+    path = write_warm(str(tmp_path / "w"))
+    st = CamState(pos=[0, -12, 0], target=[0, 0, 0], up=[0, 0, 1], fov=20, clim=(0.5, 3.5))
+    look = dict(DEFAULT_LOOK, layers={"gas": {"quantity": "temperature", "cmap": "gray"}}, show_stars=False, time_label=False)
+
+    class ColumnsOnly(sph.NativeSPHScene):  # like shamrock: columns only
+        name = "columns"
+        quantities = False
+
+        def column(self, state, nx, ny, check=None):
+            return super().column(state, nx, ny, check)
+
+    monkeypatch.setattr(sph, "ColumnsOnly", ColumnsOnly, raising=False)
+    monkeypatch.setitem(scenes.SCENES, ("columns", "sph"), ("native.sph", "ColumnsOnly"))
+    for engine in ("native", "columns"):
+        sc = scenes.LayerScenes(engine)
+        sc.load(path)
+        img = FrameRenderer(sc).render(st, 96, 64, look).astype(float).mean(axis=2)
+        assert img[32, 60] > 200 and img[32, 36] < 0.4 * 255  # 1000 K (log 3: near white) right, 10 K (log 1) left
+        assert img[2, 2] == 0  # nothing seen: the bottom of the colormap
+        assert ("quantities", "gas") in sc.scenes if engine == "columns" else True
+        np.testing.assert_allclose(sc.column(st, 96, 64, quantity="vx")[32, 48], 0.0, atol=0.05)  # km/s, signed: averages to 0 at x = 0

@@ -17,6 +17,7 @@ fewer, heavier particles the kernels must overlap as much as the original ones).
 import numpy as np
 
 from ...constants import MSUN_G, PC_CM
+from ..quantities import read_quantity
 
 
 def particle_rank(ids, seed=0x5EED):
@@ -28,8 +29,11 @@ def particle_rank(ids, seed=0x5EED):
         return z ^ (z >> np.uint64(31))
 
 
-def preview(dump, layer, n):
-    """{"type": "points", "pos", "size", "weight", "time", "nalive"} (previews/__init__.py) of an SPH layer."""
+def preview(dump, layer, n, quantity=None):
+    """
+    {"type": "points", "pos", "size", "weight", "time", "nalive"} (previews/__init__.py) of
+    an SPH layer; with a quantity, its "values" for the sampled particles and "quantity".
+    """
     q = layer.get("pos", "size", "alive", "id", "mass")
     alive = np.flatnonzero(q["alive"])
     if len(alive) > n:
@@ -42,7 +46,11 @@ def preview(dump, layer, n):
     msun_per_unit = dump.units["umass"] / MSUN_G
     pc_per_unit = dump.units["udist"] / PC_CM
     sigma_unit = msun_per_unit / pc_per_unit**2  # code column density -> Msun/pc^2
+    extra = {}
+    if quantity is not None:
+        extra = {"quantity": quantity, "values": read_quantity(layer, quantity, dump.units)[sel].astype(np.float32)}
     return {
+        **extra,
         "type": "points",
         "pos": q["pos"][sel].astype(np.float32),
         "size": (q["size"][sel] * (len(alive) / max(len(sel), 1)) ** (1 / 3)).astype(np.float32),

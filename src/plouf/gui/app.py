@@ -71,7 +71,9 @@ from .keymaps import KEYMAPS, keymap_hint
 from .qtutil import np_to_qimage
 from .timeline import Timeline
 from .viewfinder import Viewfinder
-from .viewmode import ViewMode, fit_clim, set_layer_clim
+from ..data.quantities import quantities as layer_quantities
+from ..data.quantities import unit_of
+from .viewmode import ViewMode, fit_clim, sample_entries, set_layer_clim
 from .workers import TargetBuilder, RenderClient, ProxyBridge, TracksBuilder
 from .worldview import WorldView
 
@@ -104,8 +106,10 @@ class Editor(QtWidgets.QMainWindow):
         self.live = CamState(pos=[0, -40, 15], target=[0, 0, 0], up=[0, 0, 1])
         self.live_dirty = False
         self.sample = None
-        self.layer_samples = {}  # name -> (pos, weight, size) of the other layers drawn, with the sample
+        self.layer_samples = {}  # name -> sample of the other layers drawn, with the gas's (viewmode.sample_entries)
+        self.sample_values = {}  # the gas sample's quantity values, if it is drawn as one
         self._fit_default = set()  # layers just ticked whose default Σ range waits for their sample
+        self._fit_quantity = set()  # layers drawn as another quantity whose scale and range wait for their sample
         self.sample_size = None  # sizes of the preview points (SPH: smoothing lengths grown for the sampling), None if unknown
         self.weight = None
         self.sinks = None
@@ -140,7 +144,7 @@ class Editor(QtWidgets.QMainWindow):
         self.tracks_status = "no simulation dumps"
         self._tracks_job = None
         self._format = (None, None)  # (first dump, its detected format): dump_format
-        self._layers = (None, None)  # (dumps key, [(name, kind)]): dump_layers
+        self._layers = (None, None, {})  # (dumps key, [(name, kind)], {name: [(quantity, unit)]}): dump_layers
 
         self.mode = None  # "view" or "movie", see set_mode
         self.starlight = StarLight()  # star colours / auto exposure in the editor
@@ -639,19 +643,26 @@ class Editor(QtWidgets.QMainWindow):
         fmt = self.dump_format() if dumps else None
         key = (tuple(ends), fmt)
         if self._layers[0] != key:
-            found = {}
+            found, quantities = {}, {}
             if fmt is not None:
                 kinds = drawable_kinds()
                 try:
                     reader = get_reader(fmt)
                     for d in ends:
-                        for name, layer in reader.open(d).layers.items():
+                        dump = reader.open(d)
+                        for name, layer in dump.layers.items():
                             if layer.kind in kinds:
                                 found.setdefault(name, layer.kind)
+                                quantities.setdefault(name, [(q, unit_of(layer, q, dump.units)[0]) for q in layer_quantities(layer)])
                 except (OSError, ValueError) as e:
                     self.statusBar().showMessage(f"layers: {e}", 10000)
-            self._layers = (key, list(found.items()) or [("gas", "sph")])
+            self._layers = (key, list(found.items()) or [("gas", "sph")], quantities)
         return self._layers[1]
+
+    def dump_quantities(self):
+        """{layer name: [(quantity, its unit)]}: what each layer of dump_layers can be drawn as, beside its column (data/quantities.py)."""
+        self.dump_layers()
+        return self._layers[2]
 
     # ------------------------------------------------------------------ proxy samples (instant views)
 
@@ -692,15 +703,20 @@ class Editor(QtWidgets.QMainWindow):
         self._prefetch_key = None
 
     def proxy_layers(self):
-        """The layers other than the gas the shown mode draws: their previews are read too (instant views)."""
+        """
+        ([names], {name: quantity}): the layers other than the gas the shown mode draws, whose
+        previews are read too (instant views), and the quantities the drawn layers are drawn as.
+        """
         look = self.viewmode.look if self.mode == "view" else self.path.look
         main = self.main_layer()
         names = {n for n, _ in self.dump_layers()}
-        return [n for n, _ in layer_looks(look) if n != main and n in names]
+        shown = [(n, o) for n, o in layer_looks(look) if n in names or n == "gas"]
+        quantities = {(main if n == "gas" else n): o["quantity"] for n, o in shown if o["quantity"] is not None}
+        return [n for n, _ in shown if n not in (main, "gas")], quantities
 
     def update_proxy(self):
         """Show the cached sample of the current dump, and plan the prefetching."""
-        if self.proxy is not None and self.proxy.set_layers(self.proxy_layers()):
+        if self.proxy is not None and self.proxy.set_layers(*self.proxy_layers()):
             self.proxy_path = self.viewmode.proxy_path = None  # their samples again, with those layers
         if self.mode == "view":
             return self.viewmode.update_proxy()
@@ -733,9 +749,9 @@ class Editor(QtWidgets.QMainWindow):
         """A preview (type "points") of the dump at path: the gas sample, and those of the other layers drawn."""
         first = self.sample is None
         self.sample, self.weight, self.proxy_path, self.sample_size = e["pos"], e["weight"], path, e["size"]
-        self.layer_samples = {k: (v["pos"], v["weight"], v["size"]) for k, v in e.get("layers", {}).items()}
+        self.sample_values, self.layer_samples = sample_entries(e)
         self.sample_id += 1
-        if self._fit_default:
+        if self._fit_default or self._fit_quantity:
             self._fit_defaults()
         if first:
             self.world.frame_all()
@@ -964,14 +980,28 @@ class Editor(QtWidgets.QMainWindow):
             self.set_segment_duration(i, h)
 
     def auto_clim(self, name="gas"):
-        """Fit a layer's Σ range (default the gas's) on its sample in view: on the live camera (the key under the playhead)."""
+        """Fit a layer's colour range (default the gas's) on its sample in view: on the live camera (the key under the playhead)."""
         nx, ny = self.preview_size(cap=320)
-        c = fit_clim(self, name, self.live, nx, ny)
-        if c is None:
+        f = fit_clim(self, name, self.live, nx, ny, layer_look(self.path.look, name)["quantity"])
+        if f is None:
             self.statusBar().showMessage(f"{name}: no sample in view yet", 3000)
             return
-        set_layer_clim(self.live, name, c)
+        set_layer_clim(self.live, name, f[1])
         self.live_changed()
+        self.commit()
+
+    def set_quantity(self, name, quantity):
+        """
+        Draw a layer of the movie as one of its quantities (None: its column): its previews
+        are read with it, and once there its scale and range are refitted, for every key
+        (ranges of another quantity mean nothing for this one).
+        """
+        layer_look(self.path.look, name)["quantity"] = quantity
+        self._fit_quantity.add(name)
+        self.path.invalidate()
+        self.path_edited()
+        self.update_proxy()
+        self._fit_defaults()
         self.commit()
 
     def first_shown(self, name):
@@ -980,15 +1010,27 @@ class Editor(QtWidgets.QMainWindow):
         self._fit_defaults()
 
     def _fit_defaults(self):
-        for name in list(self._fit_default):
+        """Layers just ticked (_fit_default) or given another quantity (_fit_quantity): their ranges fitted once their samples are there."""
+        for name in list(self._fit_default | self._fit_quantity):
             nx, ny = self.preview_size(cap=320)
-            c = fit_clim(self, name, self.live, nx, ny)
-            if c is not None:
-                self._fit_default.discard(name)
-                layer_look(self.path.look, name)["clim"] = list(c)  # for every key that does not set its own
-                self.path.invalidate()
-                self.path_edited()
-                self.commit()
+            opts = layer_look(self.path.look, name)
+            f = fit_clim(self, name, self.live, nx, ny, opts["quantity"])
+            if f is None:
+                continue
+            opts["scale"], c = f
+            if name != "gas":
+                opts["clim"] = list(c)  # for every key that does not set its own
+            if name in self._fit_quantity:  # every key's range is of the old quantity: the fitted one
+                for st in [kf.state for kf in self.path.keyframes] + [self.live]:
+                    if name == "gas":
+                        st.clim = c
+                    elif "clim" in st.layers.get(name, {}):
+                        st.layers[name]["clim"] = c
+            self._fit_default.discard(name)
+            self._fit_quantity.discard(name)
+            self.path.invalidate()
+            self.path_edited()
+            self.commit()
 
     # ------------------------------------------------------------------ undo
 

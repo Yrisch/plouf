@@ -199,6 +199,18 @@ and keeps its settings. The instant views draw every ticked layer that has a pre
 (SPH layers: a sample of their particles, read with the gas's; ticking a layer reads the
 cached dumps again with it), blended like the real render.
 
+Each layer panel has a **quantity** list: the column density (the default), or one of the
+layer's quantities, its fields (temperature, velocities, ... with their units: code units
+are converted to km/s, Myr, pc, ...) and its density (for SPH, ρ = m (hfact/h)³, in
+g/cm³). A quantity is drawn averaged along each line of sight, weighted by density, as
+splash and sarracen do: ⟨A⟩ = ∫ρA dz / ∫ρ dz, for SPH Σ mA W / Σ mW with the same kernel
+integrals. Positive quantities get a log scale, signed ones (velocities) a linear one
+(pick a diverging colormap). Choosing a quantity refits the colour range (in the movie
+editor, every key's). Pixels where almost no gas is seen (a column below 10⁻⁶ of the
+frame's bright ones) are drawn empty, showing the layers under it. Quantities are drawn by
+plouf's own renderer, even with `--engine shamrock` (shamrock draws columns only): the
+first frame of a quantity loads the dump in it.
+
 ## Tracking: following a star, a core, a particle or a group
 
 The **Tracking** panel (both modes, one choice for both) sets what a click picks to follow,

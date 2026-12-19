@@ -54,6 +54,7 @@ class ProxyCache:
     def __init__(self, fmt, n_sample=400_000, budget_mb=1024, on_ready=None, workers=4, processes=False):
         self.fmt = fmt
         self.layers = ()  # the other layers whose previews the entries carry (set_layers)
+        self.quantities = {}  # layer -> the quantity its previews carry the values of (set_layers)
         self._gen = 0  # bumped by set_layers: previews read before are dropped
         self.n_sample = n_sample
         self.budget = budget_mb * 1e6
@@ -81,16 +82,18 @@ class ProxyCache:
         """Number of previews that fit in the memory budget (counted as points: position and size, 16 bytes each, per layer)."""
         return max(int(self.budget // (self.n_sample * 16 * (1 + len(self.layers)) + 1024)), 2)
 
-    def set_layers(self, names):
+    def set_layers(self, names, quantities=None):
         """
-        The other layers the previews must carry (those drawn). Another set empties the
+        The other layers the previews must carry (those drawn), and the quantities they
+        carry the values of ({layer: quantity}, data/quantities.py). Another set empties the
         cache (the dumps are read again, with them). True if it changed.
         """
         names = tuple(sorted(names))
+        quantities = {k: v for k, v in (quantities or {}).items() if v is not None}
         with self._cond:
-            if names == self.layers:
+            if names == self.layers and quantities == self.quantities:
                 return False
-            self.layers = names
+            self.layers, self.quantities = names, quantities
             self.entries.clear()
             self._gen += 1
             self._cond.notify_all()
@@ -145,13 +148,13 @@ class ProxyCache:
                     return
                 path = self._next()
                 self.loading.add(path)
-                gen, layers = self._gen, self.layers
+                gen, layers, quantities = self._gen, self.layers, dict(self.quantities)
             err = None
             try:
                 if self._pool is not None:
-                    sample = self._pool.submit(make_preview, self.fmt, path, self.n_sample, layers).result()
+                    sample = self._pool.submit(make_preview, self.fmt, path, self.n_sample, layers, quantities).result()
                 else:
-                    sample = make_preview(self.fmt, path, self.n_sample, layers)
+                    sample = make_preview(self.fmt, path, self.n_sample, layers, quantities)
             except Exception as e:  # unreadable dump: remembered, not retried
                 sample, err = None, f"{type(e).__name__}: {e}"
             with self._cond:

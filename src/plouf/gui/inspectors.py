@@ -12,6 +12,7 @@ from PyQt6 import QtWidgets
 from PyQt6.QtCore import Qt
 
 from ..constants import SINK_MODES
+from ..data.quantities import label as range_label
 from ..path.camera import cmap_weights
 from ..path.track import METHODS
 from ..path.campath import DEFAULT_LAYER_LOOK, layer_at, layer_look
@@ -189,7 +190,7 @@ class LookPanels(QtWidgets.QWidget):
     on_edit(what), what: "look" or "state".
     """
 
-    def __init__(self, on_edit, get_look, get_state, keyed=False, auto_clim=None, first_shown=None):
+    def __init__(self, on_edit, get_look, get_state, keyed=False, auto_clim=None, first_shown=None, set_quantity=None):
         super().__init__()
         self._updating = False
         self.on_edit = on_edit
@@ -197,6 +198,8 @@ class LookPanels(QtWidgets.QWidget):
         self.keyed = keyed
         self.auto_clim = auto_clim  # auto_clim(name): fit a layer's Σ range on the camera state
         self.first_shown = first_shown  # first_shown(name): a layer ticked for the first time (its default range fitted)
+        self.set_quantity = set_quantity  # set_quantity(name, quantity): draw a layer as a quantity (None: its column), refitted
+        self.quantities = {}  # layer name -> [(quantity, unit)] it can be drawn as (set_layers)
         self.look, self.state = None, None
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -238,11 +241,18 @@ class LookPanels(QtWidgets.QWidget):
 
     def _row(self, name, kind):
         show = QtWidgets.QCheckBox(name)
-        show.setToolTip(f"draw the {name} layer ({kind} data) as a column density map")
+        show.setToolTip(f"draw the {name} layer ({kind} data): its column density, or one of its quantities")
         body = QtWidgets.QGroupBox(layer_title(name))
         form = QtWidgets.QFormLayout(body)
         r = {"show": show, "body": body}
-        lo, hi = dspin(-10, 10, 2, 0.1), dspin(-10, 10, 2, 0.1)
+        quantity = QtWidgets.QComboBox()
+        quantity.setToolTip("what the layer is drawn as: its column density, or a quantity averaged along\n"
+                            "the line of sight, density weighted (as splash and sarracen); the colour range is refitted")  # fmt: skip
+        form.addRow("quantity", quantity)
+        r["quantity"] = quantity
+        self._fill_quantities(name, quantity)
+        quantity.currentIndexChanged.connect(lambda _=0, n=name: self._quantity_chosen(n))
+        lo, hi = dspin(-1e6, 1e6, 2, 0.1), dspin(-1e6, 1e6, 2, 0.1)
         rr = QtWidgets.QHBoxLayout()
         rr.addWidget(lo)
         rr.addWidget(hi)
@@ -252,9 +262,10 @@ class LookPanels(QtWidgets.QWidget):
             b.setToolTip(f"colour range from the {name} in view" + (" (C)" if name == "gas" else ""))
             b.clicked.connect(lambda _=False, n=name: self.auto_clim(n))
             rr.addWidget(b)
-        form.addRow("log Σ [M☉/pc²]", rr)
-        lo.setToolTip("colour range of this layer, log10 column density, per key")
-        r.update(lo=lo, hi=hi)
+        clim_label = QtWidgets.QLabel(range_label(None, "", "log"))
+        form.addRow(clim_label, rr)
+        lo.setToolTip("colour range of this layer, per key (log10 of the values on a log scale)")
+        r.update(lo=lo, hi=hi, clim_label=clim_label)
         cmap = QtWidgets.QComboBox()
         cmap.addItems(CMAPS)
         opacity = dspin(0.0, 1.0, 2, 0.05)
@@ -280,9 +291,35 @@ class LookPanels(QtWidgets.QWidget):
         opacity.valueChanged.connect(lambda _=0, n=name: self._value_edited(n, "opacity"))
         return r
 
-    def set_layers(self, layers):
-        """The column layers offered (another set of dumps): rows kept by name, new ones made, gone ones removed."""
+    def _fill_quantities(self, name, combo):
+        was = combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("column density", None)
+        for q, unit in self.quantities.get(name, []):
+            combo.addItem(f"{q} [{unit}]" if unit else q, q)
+        combo.blockSignals(was)
+
+    def _quantity_chosen(self, name):
+        if self._updating or self.look is None:
+            return
+        q = self.rows[name]["quantity"].currentData()
+        if self.set_quantity is not None:
+            self.set_quantity(name, q)
+        else:
+            self._look_edit(lambda look: layer_look(look, name).__setitem__("quantity", q))
+
+    def set_layers(self, layers, quantities=None):
+        """
+        The column layers offered (another set of dumps): rows kept by name, new ones made,
+        gone ones removed; quantities: {name: [(quantity, unit)]} each can be drawn as.
+        """
         names = [name for name, _ in layers]
+        if quantities is not None and quantities != self.quantities:
+            self.quantities = dict(quantities)
+            for name, r in self.rows.items():
+                self._fill_quantities(name, r["quantity"])
+            if self.look is not None:
+                self.set_look(self.look, self.state)
         if names == self.names:
             return
         for name in set(self.rows) - set(names):
@@ -314,6 +351,14 @@ class LookPanels(QtWidgets.QWidget):
             at = layer_at(opts, name, state)
             kv = state.layers.get(name, {})
             r["show"].setChecked(bool(opts["show"]))
+            q = opts["quantity"]
+            i = r["quantity"].findData(q)
+            if i < 0:  # a quantity the dumps shown do not have (another run): listed anyway
+                r["quantity"].addItem(q, q)
+                i = r["quantity"].count() - 1
+            r["quantity"].setCurrentIndex(i)
+            unit = dict(self.quantities.get(name, [])).get(q, "")
+            r["clim_label"].setText(range_label(q, unit, opts["scale"]))
             r["lo"].setValue(at["clim"][0])
             r["hi"].setValue(at["clim"][1])
             for k in ("cmap", "opacity"):
@@ -650,7 +695,8 @@ class MovieInspector(QtWidgets.QWidget):
         self.prev = QtWidgets.QComboBox()
         self.prev.addItems([str(w) for w in PREVIEW_WIDTHS])
         self.look_panels = self.layer_look = LookPanels(self._panel_edited, lambda: ed.path.look, lambda: ed.live,
-                                                        keyed=True, auto_clim=ed.auto_clim, first_shown=ed.first_shown)  # fmt: skip
+                                                        keyed=True, auto_clim=ed.auto_clim, first_shown=ed.first_shown,
+                                                        set_quantity=ed.set_quantity)  # fmt: skip
         self.label = dspin(4, 400, 0, 2, " px")
         self.label.setToolTip("time label height in pixels of a 1080 px tall frame (scaled with the output height)")
         self.sink_look = self.look_panels.sink_look
@@ -712,7 +758,7 @@ class MovieInspector(QtWidgets.QWidget):
     def refresh_state(self):
         """The panels of the layers with the live camera's per-key values (called when it changes)."""
         ed = self.ed
-        self.look_panels.set_layers(ed.dump_layers())
+        self.look_panels.set_layers(ed.dump_layers(), ed.dump_quantities())
         self.look_panels.set_look(ed.path.look, ed.live, ed.key_index())
         self.core_r.setSpecialValueText(ed.disc_radius_hint(ed.path.look))
 

@@ -24,7 +24,7 @@ from PyQt6.QtGui import QColor, QPainter, QPen
 
 from ..path.camera import ZNEAR, normalize, project
 from ..path.campath import normalize_look
-from ..render.proxy import proxy_frame, splat_column, splat_sph
+from ..render.proxy import proxy_frame, splat_layer
 from .keymaps import KEYMAPS, key_char, keymap_hint
 from .qtutil import draw_dots, fit_rect, rgb32_to_qimage
 from .workers import LatestWorker
@@ -134,9 +134,10 @@ class Viewfinder(QtWidgets.QWidget):
         st = ed.live.copy()
         look = copy.deepcopy(self.look())
         sinks = ed.display_sinks()  # a new dict per dump / look (cached, never modified)
-        sample, size, weight = ed.sample, getattr(ed, "sample_size", None), ed.weight  # replaced, never modified in place
-        shown = {name for name, o in normalize_look(look)["layers"].items() if o["show"]}
-        others = {k: v for k, v in getattr(ed, "layer_samples", {}).items() if k in shown}  # the other layers drawn
+        layers = normalize_look(look)["layers"]
+        gas = {"pos": ed.sample, "weight": ed.weight, "size": getattr(ed, "sample_size", None), **getattr(ed, "sample_values", {})}
+        others = {k: v for k, v in getattr(ed, "layer_samples", {}).items() if k in layers and layers[k]["show"]}  # the other layers drawn
+        # (samples are replaced, never modified in place)
         stars = None
         if look.get("show_stars", True) and sinks is not None and len(sinks["star_pos"]):
             # drawn on the proxy with the gas, from the same snapshot: they cannot lag behind it
@@ -144,17 +145,15 @@ class Viewfinder(QtWidgets.QWidget):
 
         def job(stale):
             t0 = time.perf_counter()
-            k = 2 if fast else 1
-            if size is not None:  # half of the sample: twice the mass, kernels 2^(1/3) wider
-                sig = splat_sph(sample[::k], size[::k] * k ** (1 / 3), weight * k, st, nx, ny, dtype=np.float32)
-            else:  # points without sizes (the render process's sample): plain splat
-                sig = splat_column(sample[::k], weight * k, st, nx, ny, smooth=max(0.7, nx / 640))
+            k = 2 if fast else 1  # half of the sample: twice the mass, kernels 2^(1/3) wider
+            sig = splat_layer(gas, st, nx, ny, k, layers.get("gas", {}).get("quantity"))
+            if sig is None:
+                return None  # its quantity's values not read yet: the last image stays
             planes = {}
-            for name, (pos, w, sz) in others.items():
-                if sz is not None:
-                    planes[name] = splat_sph(pos[::k], sz[::k] * k ** (1 / 3), w * k, st, nx, ny, dtype=np.float32)
-                else:
-                    planes[name] = splat_column(pos[::k], w * k, st, nx, ny, smooth=max(0.7, nx / 640))
+            for name, s in others.items():
+                plane = splat_layer(s, st, nx, ny, k, layers[name]["quantity"])
+                if plane is not None:
+                    planes[name] = plane
             if not fast and stale():
                 return None  # a full proxy the view moved on from: the coarse one asked now comes sooner
             # a coarse proxy is always finished and shown, even if the view moved on meanwhile:

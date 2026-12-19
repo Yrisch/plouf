@@ -119,6 +119,8 @@ class PhantomReader(DumpReader):
                 shared = dict(tags)
                 for name, t, sel in self._particle_types(path, header, n, tags):
                     meta = {"itype": t}
+                    if "hfact" in header:
+                        meta["hfact"] = float(header["hfact"][0])
                     mt = header.get("massoftype", [])
                     if 0 < t <= len(mt):
                         meta["mass"] = float(mt[t - 1])
@@ -165,9 +167,10 @@ class PhantomReader(DumpReader):
              "vx": (1, 0, -1), "vy": (1, 0, -1), "vz": (1, 0, -1), "m": (0, 1, 0), "maccreted": (0, 1, 0),
              "u": (2, 0, -2), "dt": (0, 0, 1), "divv": (0, 0, -1), "tlast": (0, 0, 1), "tbirth": (0, 0, 1),
              "spinx": (2, 1, -1), "spiny": (2, 1, -1), "spinz": (2, 1, -1)}  # fmt: skip
+    _UNITS = {"temperature": "K", "Teff": "K"}  # tags written in physical units
 
     def _fields(self, tags):
-        return {k: Field(k, dt, self._DIMS.get(k)) for k, (_, dt) in tags.items()}
+        return {k: Field(k, dt, self._DIMS.get(k), self._UNITS.get(k)) for k, (_, dt) in tags.items()}
 
     def _layer(self, path, name, kind, n, tags, sel, meta=None):
         """A layer of the n slots of a block (sel: the slots of this layer, None: all); tags: field -> (offset, dtype)."""
@@ -193,16 +196,17 @@ class PhantomReader(DumpReader):
     def _standard(kind, tags, meta, read, n):
         """
         Phantom's conventions as standard quantities (data/model.py): SPH particles are dead
-        when h <= 0 (accreted), with permanent ids iorig (else their slot) and the mass of
-        their type (massoftype); sinks keep their slot (the id), are dead when m <= 0, and
-        their h is the accretion radius.
+        when h <= 0 (accreted), with permanent ids iorig (else their slot), the mass of
+        their type (massoftype) and the density of their smoothing length, rho = m (hfact /
+        h)^3; sinks keep their slot (the id), are dead when m <= 0, and their h is the
+        accretion radius.
         """
         has = lambda *k: all(x in tags for x in k)  # noqa: E731
         provides = []
         if has("x", "y", "z"):
             provides.append("pos")
         if kind in ("sph", "points") and has("h"):
-            provides += ["size", "alive"] if kind == "sph" else ["size"]
+            provides += ["size", "alive", "density"] if kind == "sph" else ["size"]
         if kind == "points" and has("m"):
             provides += ["alive", "mass"]
         if kind == "sph":
@@ -217,6 +221,7 @@ class PhantomReader(DumpReader):
             for w in what:
                 need |= {"pos": {"x", "y", "z"}, "vel": {"vx", "vy", "vz"}, "size": {"h"},
                          "alive": {"h"} if kind == "sph" else {"m"}, "mass": {"m"} if kind == "points" else set(),
+                         "density": {"h"},
                          "id": {"iorig"} if kind == "sph" and has("iorig") else set()}[w]  # fmt: skip
             a = read(tuple(k for k in tags if k in need), at)  # in file order
             if kind == "points":  # few elements: in double precision
@@ -235,6 +240,9 @@ class PhantomReader(DumpReader):
                     out[w] = a["iorig"].astype(np.int64) if "iorig" in a else (np.arange(n, dtype=np.int64) if at is None else np.asarray(at, dtype=np.int64))
                 elif w == "mass":
                     out[w] = a["m"] if kind == "points" else meta.get("mass", 1.0)
+                elif w == "density":
+                    with np.errstate(divide="ignore"):
+                        out[w] = meta.get("mass", 1.0) * (meta.get("hfact", 1.2) / np.abs(a["h"].astype(float))) ** 3
             return out
 
         return standard, tuple(provides)

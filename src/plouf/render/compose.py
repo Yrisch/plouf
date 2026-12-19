@@ -54,6 +54,30 @@ def gas_index(sigma, clim):
     return kimage.gas_index(sigma, clim)
 
 
+def display_plane(plane, opts, clim):
+    """
+    (plane, clim) for gas_index from a layer's map and its options: a column density or a
+    quantity on a log scale as they are (NaN, nothing seen: the bottom of the colormap); a
+    quantity on a linear scale (clim in its unit) mapped to 10**t, t = 0 .. 1 across clim.
+    """
+    if opts.get("scale", "log") != "linear":
+        return plane, clim
+    lo, hi = clim
+    t = np.clip((np.asarray(plane, dtype=np.float64) - lo) / max(hi - lo, 1e-12), -1.0, 2.0)
+    return 10.0**t, (0.0, 1.0)
+
+
+def empty_pixels(plane, opts):
+    """Pixels of a layer drawn as a quantity where nothing is seen (NaN): drawn as nothing (black, or the layers under it). None: a column."""
+    return ~np.isfinite(plane) if opts.get("quantity") is not None else None
+
+
+def layer_index(plane, opts, state):
+    """Colormap index (uint8) of a layer's map with its options (scale, clim; None: the key's)."""
+    clim = opts["clim"] if opts["clim"] is not None else state.clim
+    return gas_index(*display_plane(plane, opts, clim))
+
+
 def gas_rgb(sigma, clim, cmap):
     """Column density [Msun/pc^2] -> float RGB in [0,1], log scale between 10**clim."""
     return lut(cmap)[gas_index(sigma, clim)]
@@ -170,13 +194,17 @@ def blend_layers(planes, state):
     """
     out = None
     for sigma, opts in planes:
-        clim = opts["clim"] if opts["clim"] is not None else state.clim
-        idx = gas_index(sigma, clim)
+        idx = layer_index(sigma, opts, state)
         rgb = lut(opts["cmap"])[idx].astype(np.float64)
+        empty = empty_pixels(sigma, opts)
         if out is None:
             out = rgb
+            if empty is not None:
+                out[empty] = 0.0
         else:
             a = (float(opts["opacity"]) * idx.astype(np.float64) / 255.0)[..., None]
+            if empty is not None:
+                a[empty] = 0.0
             out = out * (1 - a) + rgb * a
     return out
 
@@ -198,13 +226,13 @@ def compose(sigma, state, look, sinks=None, star_layer=None, label=None, shape=N
     discs = None
     if look.get("show_cores", True) and sinks is not None and len(sinks["core_pos"]):
         discs = sink_discs(state, look, sinks, nx, ny)
-    if len(planes) > 1:
+    if len(planes) > 1 or any(o.get("quantity") is not None for _, o in planes):  # (a quantity: its empty pixels)
         out = _compose_rgb(blend_layers(planes, state), discs, star_layer)
     else:
         if planes:
             sg, opts = planes[0]
             cmap = opts["cmap"]
-            idx = gas_index(sg, opts["clim"] if opts["clim"] is not None else state.clim)
+            idx = layer_index(sg, opts, state)
         else:
             cmap, idx = DEFAULT_LAYER_LOOK["cmap"], None
         show_gas = idx is not None

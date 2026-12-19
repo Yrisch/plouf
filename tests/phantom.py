@@ -103,3 +103,18 @@ def write_dusty(path, time=0.0):
     write_dump(path, time, g, s, massoftype=[1e-3, 0, 0, 0, 0, 0, 1e-4],
                header={INT: [("idust", 7), ("ndustlarge", 1)], DEFAULT_REAL: [("grainsize", 1e-3)]})  # fmt: skip
     return path
+
+
+def write_warm(path, time=0.0):
+    """
+    A gas ball of 3000 particles (code units: pc) with a temperature (10 K at x < 0, 1000 K at
+    x > 0, written as Phantom does in K) and a velocity vx = x (pc/Myr), vy = vz = 0.
+    """
+    rng = np.random.default_rng(7)
+    n = 3000
+    pos = rng.normal(0, 0.5, (n, 3))
+    T = np.where(pos[:, 0] > 0, 1000.0, 10.0)
+    g = {"x": pos[:, 0], "y": pos[:, 1], "z": pos[:, 2], "h": np.full(n, 0.08, np.float32), "iorig": np.arange(n),
+         "vx": pos[:, 0], "vy": np.zeros(n), "vz": np.zeros(n)}  # fmt: skip
+    write_dump(path, time, g, None, gas_extra=[(REAL4, "temperature", T.astype(np.float32))])
+    return path

@@ -69,8 +69,9 @@ class FrameRenderer:
             if hasattr(sc, "has"):  # LayerScenes: any layer loaded for this dump
                 if not sc.has(name):
                     continue
-                sigma = sc.column(state, nx, ny, check=check, layer=name)
-            elif name == "gas":  # a lone scene renders the gas
+                q = opts.get("quantity")
+                sigma = sc.column(state, nx, ny, check=check, layer=name, **({"quantity": q} if q else {}))
+            elif name == "gas":  # a lone scene renders the gas (its column)
                 sigma = sc.column(state, nx, ny, check=check)
             else:
                 continue

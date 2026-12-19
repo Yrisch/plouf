@@ -42,19 +42,40 @@ def _bspline_weights(o, f, npad):
     return (i0.astype(np.int64) - 1 + npad), w
 
 
-def upsample_add(out, sub, f, x0, y0):
+def upsample_add(out, sub, f, x0, y0, interpolate=True):
     """
     out += scipy.ndimage.zoom(sub, f, order=3, mode="nearest", grid_mode=True)[y0 : y0 + ny, x0 : x0 + nx]
     with only the pixels kept evaluated: scipy's prefilter of the small coarse grid (padded
     by 12 edge pixels, as zoom does), then the spline at full resolution (the same values
     as zoom to float rounding, tested).
+    interpolate=False: no prefilter, the cubic B-spline of the coarse values themselves
+    (zoom(..., prefilter=False)): every output a weighted mean of them with positive
+    weights (smoother by ~0.6 coarse px), so ratios of two grids upsampled alike stay
+    within the ratios of their values (no ringing where they are near 0).
     """
     npad = 12
-    C = spline_filter(np.pad(sub, npad, mode="edge"), order=3, output=np.float64, mode="nearest")
+    C = np.pad(sub, npad, mode="edge")
+    if interpolate:
+        C = spline_filter(C, order=3, output=np.float64, mode="nearest")
+    else:
+        C = np.ascontiguousarray(C, dtype=np.float64)
     ny, nx = out.shape
     bx, wx = _bspline_weights(np.arange(x0, x0 + nx), f, npad)
     by, wy = _bspline_weights(np.arange(y0, y0 + ny), f, npad)
     _bspline_add(out, C, bx, wx, by, wy, int(by.min()), int(by.max()) + 4)
+
+
+def weighted_mean(num, den, empty_below):
+    """
+    num / den per pixel (a quantity averaged along the rays, data/quantities.py), NaN where
+    nothing is seen: den <= 0, or below empty_below x the 99th percentile of the positive den.
+    """
+    den = np.asarray(den, dtype=np.float64)
+    pos = den[den > 0]
+    floor = empty_below * np.percentile(pos, 99) if pos.size else 0.0
+    seen = den > floor
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(seen, np.asarray(num, dtype=np.float64) / np.where(seen, den, 1.0), np.nan)
 
 
 # ---------------------------------------------------------------------- colour

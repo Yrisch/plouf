@@ -197,3 +197,15 @@ def test_native_renderer_can_be_cancelled_in_the_stamps():
     with pytest.raises(Cancelled):
         column_render(pos, h, m, INSIDE, 240, 135, check=check)
     assert len(calls) == 3  # stopped at the third check
+
+
+def test_weighted_mean_leaves_out_what_is_not_seen():
+    """num / den, NaN where den <= 0 or below empty_below x its 99th percentile (residues of nothing)."""
+    from plouf.kernels.image import weighted_mean
+
+    den = np.array([[1.0, 2.0, 0.0, -1e-20], [1e-9, 1e-5, 3.0, 4.0]])
+    num = 5.0 * den
+    r = weighted_mean(num, den, 1e-6)
+    np.testing.assert_allclose(r[np.isfinite(r)], 5.0)
+    assert np.isnan(r).tolist() == [[False, False, True, True], [True, False, False, False]]
+    assert np.isnan(weighted_mean(np.zeros((2, 2)), np.zeros((2, 2)), 1e-6)).all()

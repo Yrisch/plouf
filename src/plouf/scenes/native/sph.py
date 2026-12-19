@@ -28,7 +28,8 @@ import time
 
 import numpy as np
 
-from ...constants import MSUN_G, MYR_S, PC_CM
+from ...constants import MSUN_G, MYR_S, PC_CM, QUANTITY_EMPTY_BELOW
+from ...data.quantities import read_quantity
 from ...data.readers import get_reader
 from ...kernels import image as kimage
 from ...kernels import sph as ksph
@@ -73,31 +74,43 @@ def _deposit_points(img, x, y, w):
     img += np.bincount(iy[ok] * nx + ix[ok], weights=w[ok], minlength=nx * ny).reshape(ny, nx)
 
 
-def column_render(pos, h, mass, state, nx, ny, check=None):
+def column_render(pos, h, mass, state, nx, ny, check=None, values=None):
     """
     Column density (ny, nx), top row first, in code units (mass / length^2), of the
     particles at pos (n, 3) with smoothing lengths h (n,) and masses (scalar or (n,)),
     seen by the camera state (lens shift included, as project() applies it).
     check: called between chunks of work; it may raise to drop the render.
+    values: (n,) a quantity A of each particle: returns (column, column of m A), the same
+    kernels deposited with the weights m and m A (their ratio: A averaged along the rays,
+    density weighted, as splash and sarracen do).
     """
     sx, sy, z, a, b, hp, R, kpix = _screen(state, pos, h, nx, ny)
     vis = np.isfinite(sx) & (sx + R > 0) & (sx - R < nx) & (sy + R > 0) & (sy - R < ny)  # NaN R: behind
     sx, sy, z, a, b, hp, R = (v[vis] for v in (sx, sy, z, a, b, hp, R))
     hh = h[vis]
     m = mass[vis] if np.ndim(mass) else np.full(len(sx), float(mass))
-    amp = m / hh**2  # column through the centre / F(0)
-    # mass seen through the image plane, per pixel: m / pixel area, the area of a pixel
-    # projected perpendicular to the line of sight being (z kpix)^2 cos(theta)
-    spread = m / (z * kpix) ** 2 * np.sqrt(1 + a**2 + b**2)
-
+    weights = [m] if values is None else [m, m * np.asarray(values, dtype=float)[vis]]
     # level from the footprint's width (2 hp across, it is longer radially off axis), so
     # that the kernel stays resolved across on every level: hp >= STAMP_MAX / 4 coarse px
     nlev = max(0, int(math.log2(max(nx, ny) / STAMP_MAX)))  # the coarsest level is about 2 STAMP_MAX px wide
     kmax = STRETCH_MAX * STAMP_MAX
     lev = np.clip(np.ceil(np.log2(SUPPORT * hp / STAMP_MAX)), 0, nlev).astype(int)
     lev[np.minimum(R, 1e30) / 2.0**lev > kmax] = nlev  # extreme stretch (or camera inside): whole coarsest level
-    out = np.zeros((ny, nx))
     small = (R < 0.5) & (lev == 0)
+    # a quantity: both maps upsampled with positive weights (no ringing, kimage.upsample_add), so
+    # that their ratio stays an average of the particles' values even where the column is ~0
+    interp = values is None
+    outs = [_deposit_levels(sx, sy, z, a, b, hp, R, hh, w, lev, small, nlev, kmax, kpix, nx, ny, check, interp) for w in weights]
+    return outs[0] if values is None else tuple(outs)
+
+
+def _deposit_levels(sx, sy, z, a, b, hp, R, hh, m, lev, small, nlev, kmax, kpix, nx, ny, check, interpolate=True):
+    """column_render's deposit of the visible particles with weights m (their masses, or masses times a quantity)."""
+    amp = m / hh**2  # column through the centre / F(0)
+    # mass seen through the image plane, per pixel: m / pixel area, the area of a pixel
+    # projected perpendicular to the line of sight being (z kpix)^2 cos(theta)
+    spread = m / (z * kpix) ** 2 * np.sqrt(1 + a**2 + b**2)
+    out = np.zeros((ny, nx))
     _deposit_points(out, sx[small], sy[small], spread[small])
     pad = 2 * kmax + 2
     mg = 6  # margin of a coarse level upsampled with the frame (stamps spill into it; the cubic prefilter decays as 0.27^px)
@@ -126,8 +139,13 @@ def column_render(pos, h, mass, state, nx, ny, check=None):
             out += img
         else:  # the kernels here are >= STAMP_MAX / 2 coarse pixels wide: smooth at this scale; cubic
             # upsampling, the frame edges interpolated (with the margin), not extrapolated
-            kimage.upsample_add(out, sub, f, mg * f, mg * f)
-    return np.maximum(out, 0.0)  # cubic upsampling may undershoot slightly next to steep edges
+            kimage.upsample_add(out, sub, f, mg * f, mg * f, interpolate)
+    return out if m.size and m.min() < 0 else np.maximum(out, 0.0)  # cubic upsampling may undershoot slightly next to steep edges
+
+
+def density_weighted(num, den):
+    """num / den where the column is seen (NaN elsewhere: nothing to average there, QUANTITY_EMPTY_BELOW)."""
+    return kimage.weighted_mean(num, den, QUANTITY_EMPTY_BELOW)
 
 
 def column_to_points(pos, h, mass, state, pts, n=1024, check=None):
@@ -181,12 +199,15 @@ class NativeSPHScene:
     name = "native"
     kind = "sph"
     main_only = False  # renders any SPH layer (gas, dust, ...)
+    quantities = True  # draws a layer's quantities averaged along the rays (data/quantities.py), not only its column
 
     def __init__(self, fmt=None):
         self.reader = get_reader(fmt) if fmt else None  # else from the first dump loaded
         self.path = None
         self.layer = None
         self.gas = None
+        self._layer = None  # the data.model.Layer loaded (its quantities are read when first drawn)
+        self._values = {}  # quantity -> values of the living particles [physical units]
 
     @property
     def loaded(self):
@@ -201,6 +222,7 @@ class NativeSPHScene:
             return False
         t0 = time.perf_counter()
         self.gas = None
+        self._values = {}
         dump = self.reader.open(path)
         lay = dump[layer] if layer is not None else self.reader.gas_layer(dump)
         g = lay.get("pos", "size", "alive", "mass")
@@ -212,6 +234,7 @@ class NativeSPHScene:
             "mass": m[alive].astype(float) if np.ndim(m) else float(m),
         }
         self.path, self.layer = path, layer
+        self._layer, self._alive, self._units = lay, alive, dump.units
         u = dump.units
         self.pc_per_unit = u["udist"] / PC_CM
         self.msun_per_unit = u["umass"] / MSUN_G
@@ -235,10 +258,23 @@ class NativeSPHScene:
     def meta(self):
         return scene_meta(self)
 
-    def column(self, state, nx, ny, check=None):
-        """Column density [Msun/pc^2] seen by the camera, (ny, nx), top row first."""
+    def values(self, quantity):
+        """A quantity of the living particles, in its physical unit (data/quantities.py), read once per dump."""
+        if quantity not in self._values:
+            self._values = {quantity: read_quantity(self._layer, quantity, self._units)[self._alive]}
+        return self._values[quantity]
+
+    def column(self, state, nx, ny, check=None, quantity=None):
+        """
+        Column density [Msun/pc^2] seen by the camera, (ny, nx), top row first; with a
+        quantity, that quantity averaged along each ray, density weighted [its physical
+        unit], NaN where no particle is seen.
+        """
         g = self.gas
-        return column_render(g["pos"], g["h"], g["mass"], state, nx, ny, check) * self.sigma_unit
+        if quantity is None:
+            return column_render(g["pos"], g["h"], g["mass"], state, nx, ny, check) * self.sigma_unit
+        den, num = column_render(g["pos"], g["h"], g["mass"], state, nx, ny, check, values=self.values(quantity))
+        return density_weighted(num, den)
 
     def column_to_points(self, origin, pts, state=None, check=None):
         """Gas column [Msun/pc^2] between the camera (state, at origin) and each point."""

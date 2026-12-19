@@ -22,3 +22,8 @@ SINK_MODES = {
     "stars": "all stars",  # every sink a star, photometry from its mass
 }
 DEFAULT_SINK_MODE = "markers"
+
+# a layer drawn as a quantity (data/quantities.py): pixels whose column is below this
+# fraction of the frame's bright columns (99th percentile) see nothing (drawn empty), so
+# averages of nearly nothing (kernel tails, upsampling residue) do not show
+QUANTITY_EMPTY_BELOW = 1e-6

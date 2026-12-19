@@ -23,6 +23,8 @@ grids would rather give their coarse levels, a type of their own.
 
 The preview of a dump is that of its main (gas) layer; "layers" holds those of the other
 layers asked for (the ticked ones), {name: preview} (only layers whose kind gives points).
+A layer drawn as one of its quantities (data/quantities.py) has its elements' values of it
+in its preview's "values" (physical unit), "quantity" naming it.
 """
 
 import importlib
@@ -39,11 +41,14 @@ def preview_function(kind):
     return None if mod is None else importlib.import_module(f".{mod}", __name__).preview
 
 
-def make_preview(fmt, path, n, layers=()):
+def make_preview(fmt, path, n, layers=(), quantities=None):
     """
     The preview of the gas layer of a dump (None: its kind has no preview), with those of
-    the layers named in layers in its "layers". Runs in worker processes.
+    the layers named in layers in its "layers"; quantities: {layer name: quantity} of the
+    layers drawn as a quantity, whose values the previews carry. Runs in worker processes.
     """
+    quantities = quantities or {}
+    make = lambda f, lay: f(dump, lay, n, quantities[lay.name]) if quantities.get(lay.name) else f(dump, lay, n)  # noqa: E731
     from ..readers import get_reader
 
     t0 = time.perf_counter()
@@ -53,7 +58,7 @@ def make_preview(fmt, path, n, layers=()):
     fn = None if layer is None else preview_function(layer.kind)
     if fn is None:
         return None
-    p = fn(dump, layer, n)
+    p = make(fn, layer)
     if p is None:
         return None
     p["layers"] = {}
@@ -61,7 +66,7 @@ def make_preview(fmt, path, n, layers=()):
         if name == layer.name or name not in dump:
             continue
         f = preview_function(dump[name].kind)
-        e = None if f is None else f(dump, dump[name], n)
+        e = None if f is None else make(f, dump[name])
         if e is not None and e["type"] == "points":
             p["layers"][name] = e
     p["load_time"] = time.perf_counter() - t0

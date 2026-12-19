@@ -478,16 +478,16 @@ def test_proxy_follows_the_view_size_and_is_coarser_while_moving(qapp, viewer):
 
 def test_proxy_updates_while_dragging(qapp, viewer, monkeypatch):
     """The view changes faster than a proxy is drawn (dragging): proxies keep being shown, not only at the end."""
-    from plouf.gui import viewfinder
     from plouf.gui.qtutil import fit_rect
+    from plouf.render import proxy
 
-    splat = viewfinder.splat_sph
+    splat = proxy.splat_sph
 
     def slow_splat(*a, **k):  # a proxy as slow as a real sample's (tens of ms)
         time.sleep(0.03)
         return splat(*a, **k)
 
-    monkeypatch.setattr(viewfinder, "splat_sph", slow_splat)
+    monkeypatch.setattr(proxy, "splat_sph", slow_splat)
     cv = viewer.canvas
     rect = fit_rect(cv.width(), cv.height(), viewer.aspect())
     shown = set()
@@ -533,10 +533,10 @@ def test_frame_rate_option_counts_the_new_images_shown(qapp, viewer, monkeypatch
 
 def test_view_repaints_when_a_new_proxy_is_drawn_not_per_mouse_move(qapp, viewer, monkeypatch):
     """A camera change asks for its proxy; the view repaints when it is drawn (not to show the previous image again)."""
-    from plouf.gui import viewfinder
+    from plouf.render import proxy
 
-    splat = viewfinder.splat_sph
-    monkeypatch.setattr(viewfinder, "splat_sph", lambda *a, **k: (time.sleep(0.02), splat(*a, **k))[1])
+    splat = proxy.splat_sph
+    monkeypatch.setattr(proxy, "splat_sph", lambda *a, **k: (time.sleep(0.02), splat(*a, **k))[1])
     cv = viewer.canvas
     cv.proxy_image()
     assert wait(qapp, cv.proxy_ready)
@@ -701,10 +701,10 @@ def test_layer_panels(qapp, monkeypatch, tmp_path):
         assert not dust["show"].isChecked() and dust["body"].isHidden() and list(ed.path.look["layers"]) == ["gas"]
         dust["show"].setChecked(True)  # tick: added over the gas, its options shown
         assert not dust["body"].isHidden()
-        assert ed.path.look["layers"]["dust/0"] == {"show": True, "cmap": "inferno", "clim": None, "opacity": 1.0}
+        assert ed.path.look["layers"]["dust/0"] == {"show": True, "cmap": "inferno", "clim": None, "opacity": 1.0, "quantity": None, "scale": "log"}
         dust["cmap"].setCurrentText("viridis")  # the movie's colormap of the layer
         dust["opacity"].setValue(0.5)
-        assert ed.path.look["layers"]["dust/0"] == {"show": True, "cmap": "viridis", "clim": None, "opacity": 0.5}
+        assert ed.path.look["layers"]["dust/0"] == {"show": True, "cmap": "viridis", "clim": None, "opacity": 0.5, "quantity": None, "scale": "log"}
         dust["lo"].setValue(-1.0)  # its Σ range: per key, on the live camera
         assert ed.live.layers["dust/0"]["clim"] == (-1.0, ed.live.clim[1])
         ll.rows["gas"]["show"].setChecked(False)
@@ -969,7 +969,7 @@ def test_instant_views_draw_the_layers_ticked(qapp, tmp_path, monkeypatch):
         vm.panel.look_panels.rows["dust/0"]["show"].setChecked(True)
         assert ed.proxy.layers == ("dust/0",)
         assert wait(qapp, lambda: "dust/0" in vm.layer_samples)
-        pos = vm.layer_samples["dust/0"][0]
+        pos = vm.layer_samples["dust/0"]["pos"]
         assert abs(np.median(pos[:, 0]) - 1.5) < 0.1  # the dust ball, not the gas
         vm.live.target = np.array([0.75, 0.0, 0.0])
         vm.live.pos = vm.live.target + [0, -6, 0]
@@ -1016,5 +1016,61 @@ def test_layers_get_their_own_colour_range(qapp, tmp_path, monkeypatch):
         ed.set_mode("view")
         ed.viewmode.panel.look_panels.rows["dust/0"]["show"].setChecked(True)  # the view mode: its own look
         assert wait(qapp, lambda: ed.viewmode.look["layers"].get("dust/0", {}).get("clim") is not None)
+    finally:
+        close_editor(qapp, ed)
+
+
+def test_layers_drawn_as_a_quantity(qapp, tmp_path, monkeypatch):
+    """The quantity list of a layer: choosing one draws it averaged along the rays, its scale and range refitted (every key in a movie)."""
+    import types
+
+    from phantom import write_warm
+
+    dumps = [write_warm(str(tmp_path / f"w{i}"), time=0.1 * i) for i in range(2)]
+    ed = make_editor(qapp, types.SimpleNamespace(dumps=dumps), monkeypatch)
+    try:
+        vm = ed.viewmode
+        assert wait(qapp, lambda: vm.sample is not None)
+        r = vm.panel.look_panels.rows["gas"]
+        combo = r["quantity"]
+        items = {combo.itemData(i): combo.itemText(i) for i in range(combo.count())}
+        assert items[None] == "column density" and items["density"] == "density [g/cm³]"
+        assert items["temperature"] == "temperature [K]" and items["vx"] == "vx [km/s]" and "x" not in items
+        assert r["clim_label"].text() == "log Σ [M☉/pc²]"
+        combo.setCurrentIndex(combo.findData("temperature"))
+        assert vm.look["layers"]["gas"]["quantity"] == "temperature" and ed.proxy.quantities == {"gas": "temperature"}
+        assert wait(qapp, lambda: vm.sample_values.get("quantity") == "temperature" and not vm._fit_quantity)
+        assert vm.look["layers"]["gas"]["scale"] == "log" and r["clim_label"].text() == "log temperature [K]"
+        lo, hi = vm.live.clim
+        assert 0.9 < lo < hi < 3.1  # log10 of 10 .. 1000 K
+        vm.live.pos, vm.live.target = np.array([0.0, -8, 0]), np.zeros(3)
+        vm.live_changed()
+        cv = vm.canvas
+        assert wait(qapp, lambda: cv.proxy_image() is not None and cv.proxy_ready())
+        img = cv.proxy_image()
+        a = np.frombuffer(img.constBits().asstring(img.sizeInBytes()), np.uint8).reshape(img.height(), img.bytesPerLine())
+        lum = a[:, : 4 * img.width()].reshape(img.height(), img.width(), 4)[img.height() // 2, :, :3].sum(axis=1)
+        w = img.width()
+        assert lum[int(w * 0.56)] > 2 * lum[int(w * 0.44)]  # hot at x > 0 (right), cold left
+        combo.setCurrentIndex(combo.findData("vx"))  # signed: a linear scale
+        assert wait(qapp, lambda: vm.sample_values.get("quantity") == "vx" and not vm._fit_quantity)
+        assert vm.look["layers"]["gas"]["scale"] == "linear" and r["clim_label"].text() == "vx [km/s]"
+        assert vm.live.clim[0] < 0 < vm.live.clim[1]
+        # the movie: its own look; a quantity refits every key's range
+        ed.set_mode("movie")
+        assert wait(qapp, lambda: ed.sample is not None)
+        assert ed.proxy.quantities == {}  # the movie draws the column
+        ed.key_current()
+        ed.live.clim = (-1.0, 0.0)
+        mr = ed.movie_insp.look_panels.rows["gas"]["quantity"]
+        mr.setCurrentIndex(mr.findData("temperature"))
+        assert wait(qapp, lambda: not ed._fit_quantity)
+        assert all(0.9 < kf.state.clim[0] < kf.state.clim[1] < 3.1 for kf in ed.path.keyframes)
+        ed.request_refine()
+        assert wait(qapp, lambda: ed.render_client.requests)
+        assert ed.render_client.requests[-1]["look"]["layers"]["gas"]["quantity"] == "temperature"
+        mr.setCurrentIndex(0)  # back to the column: log Σ again
+        assert wait(qapp, lambda: not ed._fit_quantity and ed.path.look["layers"]["gas"]["quantity"] is None)
+        assert ed.path.look["layers"]["gas"]["scale"] == "log"
     finally:
         close_editor(qapp, ed)
