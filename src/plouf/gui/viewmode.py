@@ -763,6 +763,11 @@ class ViewPanel(QtWidgets.QWidget):
             b.clicked.connect(fn)
             row.addWidget(b)
         form.addRow(row)
+        self.slice = QtWidgets.QCheckBox("slice: the plane through the target")
+        self.slice.setToolTip("draw the layers on the plane through the target facing the camera (their density, or\n"
+                              "quantity, there), with the sinks near it; the colour ranges are refitted")  # fmt: skip
+        self.slice.toggled.connect(lambda on: None if self._updating else vm.set_slice(on))
+        form.addRow(self.slice)
         lay.addWidget(g)
 
         # -- tracking: what clicks pick and what the camera follows (as in the movie editor)
@@ -785,11 +790,6 @@ class ViewPanel(QtWidgets.QWidget):
         self.scale.addItems(list(RENDER_SCALES))
         self.scale.setToolTip("size of the real render relative to the view (lower: faster)")
         form.addRow("render size", self.scale)
-        self.slice = QtWidgets.QCheckBox("slice: the plane through the target")
-        self.slice.setToolTip("draw the layers on the plane through the target facing the camera (their density, or\n"
-                              "quantity, there), with the sinks near it; the colour ranges are refitted")  # fmt: skip
-        self.slice.toggled.connect(lambda on: None if self._updating else vm.set_slice(on))
-        form.addRow(self.slice)
         lay.addWidget(g)
 
         # -- what is drawn: the layers box and a panel per ticked layer (inspectors.LookPanels, as in

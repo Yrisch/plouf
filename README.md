@@ -211,8 +211,8 @@ frame's bright ones) are drawn empty, showing the layers under it. Quantities ar
 plouf's own renderer, even with `--engine shamrock` (shamrock draws columns only): the
 first frame of a quantity loads the dump in it.
 
-**Slices.** The **slice** box (the camera panel in the movie editor, per key; the view
-panel in the view mode) draws the layers on the plane through the target, facing the
+**Slices.** The **slice** box (the camera panel in the movie editor, per key; the
+Camera box of the view panel in the view mode) draws the layers on the plane through the target, facing the
 camera, instead of through the whole line of sight: a column layer shows its density
 there (log ρ [g/cm³], the SPH interpolation Σ m W(r, h) at each pixel's point of the
 plane, as the cross sections of splash and sarracen), a quantity its density weighted
