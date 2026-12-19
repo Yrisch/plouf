@@ -20,6 +20,9 @@ views draw), "time", "load_time" (filled here) and:
 
 SPH particles make one (previews/sph.py); moving mesh cells could make points too; AMR
 grids would rather give their coarse levels, a type of their own.
+
+The preview of a dump is that of its main (gas) layer; "layers" holds those of the other
+layers asked for (the ticked ones), {name: preview} (only layers whose kind gives points).
 """
 
 import importlib
@@ -36,8 +39,11 @@ def preview_function(kind):
     return None if mod is None else importlib.import_module(f".{mod}", __name__).preview
 
 
-def make_preview(fmt, path, n):
-    """The preview of the gas layer of a dump (None: its kind has no preview). Runs in worker processes."""
+def make_preview(fmt, path, n, layers=()):
+    """
+    The preview of the gas layer of a dump (None: its kind has no preview), with those of
+    the layers named in layers in its "layers". Runs in worker processes.
+    """
     from ..readers import get_reader
 
     t0 = time.perf_counter()
@@ -48,6 +54,15 @@ def make_preview(fmt, path, n):
     if fn is None:
         return None
     p = fn(dump, layer, n)
-    if p is not None:
-        p["load_time"] = time.perf_counter() - t0
+    if p is None:
+        return None
+    p["layers"] = {}
+    for name in layers:
+        if name == layer.name or name not in dump:
+            continue
+        f = preview_function(dump[name].kind)
+        e = None if f is None else f(dump, dump[name], n)
+        if e is not None and e["type"] == "points":
+            p["layers"][name] = e
+    p["load_time"] = time.perf_counter() - t0
     return p

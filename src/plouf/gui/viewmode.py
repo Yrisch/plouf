@@ -28,7 +28,7 @@ from PyQt6.QtGui import QColor
 from ..constants import MYR_S
 from ..path.track import is_sink, target_method
 from ..path.camera import CamState, normalize
-from ..path.campath import new_look
+from ..path.campath import layer_look, new_look
 from ..render.compose import save_png
 from ..render.proxy import splat_column
 from .inspectors import LookPanels, TrackingPanel, dspin
@@ -59,6 +59,34 @@ HELP = (  # (keys, action) rows of the key help (H); "{fly}" is the layout's fly
     ("Ctrl+E", "save image"),
     ("H", "this help"),
 )
+
+
+def fit_clim(owner, name, state, nx, ny):
+    """
+    log10 Σ range [M☉/pc²] fitting a layer in the view of state (20th to 99.7th percentile
+    of its splat), from owner's samples (the Editor's or the ViewMode's: the gas's, or
+    layer_samples); None without a sample of it.
+    """
+    if name == "gas":
+        pos, w = owner.sample, owner.weight
+    else:
+        pos, w, _ = owner.layer_samples.get(name, (None, None, None))
+    if pos is None:
+        return None
+    sig = splat_column(pos, w, state, nx, ny)
+    nz = sig[sig > 0]
+    if not nz.size:
+        return None
+    lo, hi = np.log10(np.percentile(nz, [20, 99.7]))
+    return (round(float(lo), 2), round(float(hi), 2))
+
+
+def set_layer_clim(state, name, clim):
+    """A layer's Σ range on a camera state: the gas's is state.clim, the others' in state.layers."""
+    if name == "gas":
+        state.clim = clim
+    else:
+        state.layers.setdefault(name, {})["clim"] = clim
 
 
 class ViewCanvas(Viewfinder):
@@ -143,6 +171,8 @@ class ViewMode(QtWidgets.QWidget):
         self.live = CamState(pos=[0, -40, 15], target=[0, 0, 0], up=[0, 0, 1])
         self.look = new_look()
         self.sample = None
+        self.layer_samples = {}  # name -> (pos, weight, size) of the other layers drawn, with the sample
+        self._fit_default = set()  # layers just ticked whose default Σ range waits for their sample
         self.sample_size = None
         self.weight = None
         self.sample_id = 0
@@ -269,7 +299,7 @@ class ViewMode(QtWidgets.QWidget):
     def pick_target(self, state, w, h, x, y):
         """A sink, else a group of particles around the gas under the click (this mode's sample), else None."""
         idx = self.dumps.index(self.proxy_path) if self.proxy_path in self.dumps else None
-        return self.ed.pick_target(state, w, h, x, y, (self.sample, self.weight, idx))
+        return self.ed.pick_target(state, w, h, x, y, (self.sample, self.weight, idx), look=self.look)
 
     def target_position(self, target, dump=None):
         return self.ed.target_position(target, self.live.dump if dump is None else dump)
@@ -414,15 +444,19 @@ class ViewMode(QtWidgets.QWidget):
         if cur != self.proxy_path:
             e = proxy.get(cur)
             if e is not None and e["type"] == "points":
-                self._use_sample(e["pos"], e["weight"], cur, e["size"])
+                self._use_sample(e, cur)
         i, n = self.dump_index(), self.n_dumps
         ahead = 30 if self.playing else 4
         order = [i] + [j for d in range(1, ahead + 1) for j in ((i + d,) if d > 2 else (i + d, i - d)) if 0 <= j < n]
         proxy.want([self.dumps[j] for j in order])
 
-    def _use_sample(self, pos, weight, path, size=None):
-        self.sample, self.weight, self.proxy_path, self.sample_size = pos, weight, path, size
+    def _use_sample(self, e, path):
+        """A preview (type "points"): the gas sample, and those of the other layers drawn."""
+        self.sample, self.weight, self.proxy_path, self.sample_size = e["pos"], e["weight"], path, e["size"]
+        self.layer_samples = {k: (v["pos"], v["weight"], v["size"]) for k, v in e.get("layers", {}).items()}
         self.sample_id += 1
+        if self._fit_default:
+            self._fit_defaults()
         if not self._framed:
             self._framed = True
             self.recentre(keep_direction=False)
@@ -433,14 +467,14 @@ class ViewMode(QtWidgets.QWidget):
         if path == self.dump_path() and path != self.proxy_path:
             e = self.ed.proxy.get(path)
             if e is not None and e["type"] == "points":
-                self._use_sample(e["pos"], e["weight"], path, e["size"])
+                self._use_sample(e, path)
                 self.canvas.update()
 
     def on_loaded(self, msg):
         """A dump loaded by the render process: its sample when the fast reader cannot read it."""
         proxy = self.ed.proxy
         if msg["meta"]["path"] == self.dump_path() and (proxy is None or msg["meta"]["path"] in proxy.missing):
-            self._use_sample(msg["sample"], msg["weight"], msg["meta"]["path"])
+            self._use_sample({"pos": msg["sample"], "weight": msg["weight"], "size": None}, msg["meta"]["path"])
         self.canvas.update()
         self.panel.refresh()
 
@@ -492,16 +526,30 @@ class ViewMode(QtWidgets.QWidget):
                 st.pos = a + offset
         self.live_changed()
 
-    def auto_clim(self):
-        if self.sample is None:
-            return
+    def auto_clim(self, name="gas"):
+        """Fit a layer's Σ range (default the gas's) on its sample in view: the view's camera."""
         nx, ny = self.preview_size(cap=320)
-        sig = splat_column(self.sample, self.weight, self.live, nx, ny)
-        nz = sig[sig > 0]
-        if nz.size:
-            lo, hi = np.log10(np.percentile(nz, [20, 99.7]))
-            self.live.clim = (round(float(lo), 2), round(float(hi), 2))
-            self.live_changed()
+        c = fit_clim(self, name, self.live, nx, ny)
+        if c is None:
+            self.ed.statusBar().showMessage(f"{name}: no sample in view yet", 3000)
+            return
+        set_layer_clim(self.live, name, c)
+        self.live_changed()
+
+    def first_shown(self, name):
+        """A layer ticked for the first time: its default Σ range fitted when its sample is there."""
+        self._fit_default.add(name)
+        self._fit_defaults()
+
+    def _fit_defaults(self):
+        for name in list(self._fit_default):
+            nx, ny = self.preview_size(cap=320)
+            c = fit_clim(self, name, self.live, nx, ny)
+            if c is not None:
+                self._fit_default.discard(name)
+                layer_look(self.look, name)["clim"] = list(c)
+                self.panel.refresh()
+                self.live_changed()
 
     def toggle_grid(self):
         self.canvas.show_grid = not self.canvas.show_grid
@@ -649,7 +697,7 @@ class ViewPanel(QtWidgets.QWidget):
         lay.addWidget(g)
 
         # -- tracking: what clicks pick and what the camera follows (as in the movie editor)
-        self.tracking = TrackingPanel(vm.ed, vm, keys_hint={"look": " (T)", "ride": " (Shift+T)", "stop": " (T)"})
+        self.tracking = TrackingPanel(vm.ed, vm, lambda: vm.look, keys_hint={"look": " (T)", "ride": " (Shift+T)", "stop": " (T)"})
         lay.addWidget(self.tracking)
 
         # -- display
@@ -673,7 +721,7 @@ class ViewPanel(QtWidgets.QWidget):
         # -- what is drawn: the layers box and a panel per ticked layer (inspectors.LookPanels, as in
         # the movie editor, without keys): Σ ranges and star exposure on the view's camera
         self.look_panels = self.layer_look = LookPanels(self._panel_edited, lambda: vm.look, lambda: vm.live,
-                                                        auto_clim=vm.auto_clim)  # fmt: skip
+                                                        auto_clim=vm.auto_clim, first_shown=vm.first_shown)  # fmt: skip
         self.sink_look = sl = self.look_panels.sink_look
         self.sinks, self.star_racc = sl.mode, sl.thr
         self.expo = self.look_panels.expo
@@ -758,4 +806,5 @@ class ViewPanel(QtWidgets.QWidget):
             vm.look[k] = c.isChecked()
         self.sink_look.radius.setSpecialValueText(vm.ed.disc_radius_hint(vm.look))
         vm.render_scale = RENDER_SCALES[self.scale.currentText()]
+        vm.ed.update_proxy()  # a layer ticked: its previews are read too
         vm.live_changed(from_panel=True)

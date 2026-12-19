@@ -23,6 +23,7 @@ from PyQt6.QtCore import QPointF, Qt, QTimer
 from PyQt6.QtGui import QColor, QPainter, QPen
 
 from ..path.camera import ZNEAR, normalize, project
+from ..path.campath import normalize_look
 from ..render.proxy import proxy_frame, splat_column, splat_sph
 from .keymaps import KEYMAPS, key_char, keymap_hint
 from .qtutil import draw_dots, fit_rect, rgb32_to_qimage
@@ -134,6 +135,8 @@ class Viewfinder(QtWidgets.QWidget):
         look = copy.deepcopy(self.look())
         sinks = ed.display_sinks()  # a new dict per dump / look (cached, never modified)
         sample, size, weight = ed.sample, getattr(ed, "sample_size", None), ed.weight  # replaced, never modified in place
+        shown = {name for name, o in normalize_look(look)["layers"].items() if o["show"]}
+        others = {k: v for k, v in getattr(ed, "layer_samples", {}).items() if k in shown}  # the other layers drawn
         stars = None
         if look.get("show_stars", True) and sinks is not None and len(sinks["star_pos"]):
             # drawn on the proxy with the gas, from the same snapshot: they cannot lag behind it
@@ -146,11 +149,17 @@ class Viewfinder(QtWidgets.QWidget):
                 sig = splat_sph(sample[::k], size[::k] * k ** (1 / 3), weight * k, st, nx, ny, dtype=np.float32)
             else:  # points without sizes (the render process's sample): plain splat
                 sig = splat_column(sample[::k], weight * k, st, nx, ny, smooth=max(0.7, nx / 640))
+            planes = {}
+            for name, (pos, w, sz) in others.items():
+                if sz is not None:
+                    planes[name] = splat_sph(pos[::k], sz[::k] * k ** (1 / 3), w * k, st, nx, ny, dtype=np.float32)
+                else:
+                    planes[name] = splat_column(pos[::k], w * k, st, nx, ny, smooth=max(0.7, nx / 640))
             if not fast and stale():
                 return None  # a full proxy the view moved on from: the coarse one asked now comes sooner
             # a coarse proxy is always finished and shown, even if the view moved on meanwhile:
             # while dragging a newer view is always waiting, so dropping those would show nothing
-            img = rgb32_to_qimage(proxy_frame(sig, st, look, sinks))
+            img = rgb32_to_qimage(proxy_frame(sig, st, look, sinks, planes))
             if stars is not None:
                 self._draw_stars(img, st, *stars)
             return img, (time.perf_counter() - t0) * 1e3, st

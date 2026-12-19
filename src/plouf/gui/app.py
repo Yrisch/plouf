@@ -61,7 +61,7 @@ from ..data.readers import READERS, get_reader, resolve_format
 from ..path.track.sinks import cache_path, split_sinks
 from ..path.track import PICK_PIXELS, is_sink, make_target, methods_for, pick_center, target_key, target_method
 from ..path.camera import ZNEAR, CamState, project, ray
-from ..path.campath import CameraPath, make_orbit
+from ..path.campath import CameraPath, layer_look, layer_looks, make_orbit
 from ..render.compose import save_png
 from ..render.proxy import splat_column
 from ..render.stars import StarLight, star_exposure
@@ -71,7 +71,7 @@ from .keymaps import KEYMAPS, keymap_hint
 from .qtutil import np_to_qimage
 from .timeline import Timeline
 from .viewfinder import Viewfinder
-from .viewmode import ViewMode
+from .viewmode import ViewMode, fit_clim, set_layer_clim
 from .workers import TargetBuilder, RenderClient, ProxyBridge, TracksBuilder
 from .worldview import WorldView
 
@@ -104,6 +104,8 @@ class Editor(QtWidgets.QMainWindow):
         self.live = CamState(pos=[0, -40, 15], target=[0, 0, 0], up=[0, 0, 1])
         self.live_dirty = False
         self.sample = None
+        self.layer_samples = {}  # name -> (pos, weight, size) of the other layers drawn, with the sample
+        self._fit_default = set()  # layers just ticked whose default Σ range waits for their sample
         self.sample_size = None  # sizes of the preview points (SPH: smoothing lengths grown for the sampling), None if unknown
         self.weight = None
         self.sinks = None
@@ -182,7 +184,7 @@ class Editor(QtWidgets.QMainWindow):
         self.viewfinder = Viewfinder(self)
         self.timeline = Timeline(self)
         self.cam_insp = CameraInspector(self)
-        self.tracking = TrackingPanel(self, self)
+        self.tracking = TrackingPanel(self, self, lambda: self.path.look)
         self.movie_insp = MovieInspector(self)
 
         split = QtWidgets.QSplitter(Qt.Orientation.Horizontal)
@@ -527,18 +529,24 @@ class Editor(QtWidgets.QMainWindow):
 
     # -- particles and groups (path/track/)
 
-    def track_methods(self):
-        """The tracking methods the dumps offer: sinks if there are, those of the kinds of their layers."""
+    def track_methods(self, look=None):
+        """
+        The tracking methods offered: those of the kinds of the dumps' layers, and sinks if
+        there are and the look (default the movie's) draws them (sinks not drawn are not picked).
+        """
+        look = self.path.look if look is None else look
         kinds = [k for _, k in self.dump_layers()]
-        if self.tracks is None or self.tracks.nsink:
+        if (self.tracks is None or self.tracks.nsink) and look.get("show_sinks", True):
             kinds.append("points")
         return methods_for(kinds)
 
+    def pick_method(self, look=None):
+        """The method clicks pick with in a mode of this look: the one chosen, if offered there, else the first offered."""
+        methods = self.track_methods(look)
+        return self.track_method if self.track_method in methods else (methods[0] if methods else None)
+
     def tracking_changed(self):
         """The method or the group radius changed (TrackingPanel)."""
-        methods = self.track_methods()
-        if self.track_method not in methods and methods:
-            self.track_method = methods[0]
         self.tracking.refresh()
         self.viewmode.panel.tracking.refresh()
 
@@ -683,8 +691,17 @@ class Editor(QtWidgets.QMainWindow):
         self.proxy_path = None
         self._prefetch_key = None
 
+    def proxy_layers(self):
+        """The layers other than the gas the shown mode draws: their previews are read too (instant views)."""
+        look = self.viewmode.look if self.mode == "view" else self.path.look
+        main = self.main_layer()
+        names = {n for n, _ in self.dump_layers()}
+        return [n for n, _ in layer_looks(look) if n != main and n in names]
+
     def update_proxy(self):
         """Show the cached sample of the current dump, and plan the prefetching."""
+        if self.proxy is not None and self.proxy.set_layers(self.proxy_layers()):
+            self.proxy_path = self.viewmode.proxy_path = None  # their samples again, with those layers
         if self.mode == "view":
             return self.viewmode.update_proxy()
         if self.proxy is None or not self.path.dumps:
@@ -693,7 +710,7 @@ class Editor(QtWidgets.QMainWindow):
         if cur != self.proxy_path:
             e = self.proxy.get(cur)
             if e is not None and e["type"] == "points":
-                self._use_sample(e["pos"], e["weight"], cur, e["size"])
+                self._use_sample(e, cur)
         self._prefetch()
 
     def _prefetch(self):
@@ -712,10 +729,14 @@ class Editor(QtWidgets.QMainWindow):
             order += fd[np.argsort(urgency, kind="stable")].tolist()
         self.proxy.want([self.path.dumps[i] for i in order])
 
-    def _use_sample(self, pos, weight, path, size=None):
+    def _use_sample(self, e, path):
+        """A preview (type "points") of the dump at path: the gas sample, and those of the other layers drawn."""
         first = self.sample is None
-        self.sample, self.weight, self.proxy_path, self.sample_size = pos, weight, path, size
+        self.sample, self.weight, self.proxy_path, self.sample_size = e["pos"], e["weight"], path, e["size"]
+        self.layer_samples = {k: (v["pos"], v["weight"], v["size"]) for k, v in e.get("layers", {}).items()}
         self.sample_id += 1
+        if self._fit_default:
+            self._fit_defaults()
         if first:
             self.world.frame_all()
             if not self.path.keyframes:
@@ -735,7 +756,7 @@ class Editor(QtWidgets.QMainWindow):
         elif path == self.path.dump_path(self.live) and path != self.proxy_path:
             e = self.proxy.get(path)
             if e is not None and e["type"] == "points":
-                self._use_sample(e["pos"], e["weight"], path, e["size"])
+                self._use_sample(e, path)
                 self.world.update()
                 self.viewfinder.update()
         self.timeline.update()
@@ -793,8 +814,10 @@ class Editor(QtWidgets.QMainWindow):
             return self.sinks["id"], self.sinks["pos"]
         return np.zeros(0, int), np.zeros((0, 3))
 
-    def pick_sink(self, state, w, h, x, y, radius=8.0):
-        """Sink drawn under the screen point (x, y) of a view of the camera state, or None."""
+    def pick_sink(self, state, w, h, x, y, radius=8.0, look=None):
+        """Sink drawn under the screen point (x, y) of a view of the camera state, or None (also when the look does not draw them)."""
+        if not (self.path.look if look is None else look).get("show_sinks", True):
+            return None
         ids, pts = self.sink_points(state.dump)
         if not len(ids):
             return None
@@ -804,15 +827,17 @@ class Editor(QtWidgets.QMainWindow):
         i = int(np.argmin(d))
         return int(ids[i]) if d[i] <= radius else None
 
-    def pick_target(self, state, w, h, x, y, sample=None):
+    def pick_target(self, state, w, h, x, y, sample=None, look=None):
         """
         What a click at (x, y) of a view of the camera state picks: the sink drawn there,
         else, with the particle or group method, the gas the ray crosses (sample =
         (positions, weights, dump index), default the movie editor's): its particle nearest
-        the gas there, or the particles within group_radius_pc of it; else None.
+        the gas there, or the particles within group_radius_pc of it; else None. look: the
+        mode's (default the movie's): sinks it does not draw are not picked.
         """
-        sink = self.pick_sink(state, w, h, x, y)
-        if sink is not None or self.track_method not in ("particle", "group"):
+        sink = self.pick_sink(state, w, h, x, y, look=look)
+        method = self.pick_method(look)
+        if sink is not None or method not in ("particle", "group"):
             return sink
         if sample is None:
             idx = self.path.dumps.index(self.proxy_path) if self.proxy_path in self.path.dumps else None
@@ -820,14 +845,14 @@ class Editor(QtWidgets.QMainWindow):
         pos, weight, dump = sample
         if pos is None or dump is None:
             return None
-        if self.track_method == "group":
+        if method == "group":
             r = self.group_radius_pc / self.pc_per_unit()
         else:  # PICK_PIXELS around the ray at the distance of the camera's target
             r = 2 * state.distance * np.tan(np.radians(state.fov) / 2) * PICK_PIXELS / h
         c = pick_center(pos, weight, state.pos, ray(state, x, y, w, h), r)
         if c is None:
             return None
-        t = make_target(self.track_method, self.main_layer(), dump, c, self.group_radius_pc)
+        t = make_target(method, self.main_layer(), dump, c, self.group_radius_pc)
         key = target_key(t)
         self.targets[key] = t
         self.path.targets[key] = t
@@ -938,17 +963,32 @@ class Editor(QtWidgets.QMainWindow):
         if ok:
             self.set_segment_duration(i, h)
 
-    def auto_clim(self):
-        if self.sample is None:
-            return
+    def auto_clim(self, name="gas"):
+        """Fit a layer's Σ range (default the gas's) on its sample in view: on the live camera (the key under the playhead)."""
         nx, ny = self.preview_size(cap=320)
-        sig = splat_column(self.sample, self.weight, self.live, nx, ny)
-        nz = sig[sig > 0]
-        if nz.size:
-            lo, hi = np.log10(np.percentile(nz, [20, 99.7]))
-            self.live.clim = (round(float(lo), 2), round(float(hi), 2))
-            self.live_changed()
-            self.commit()
+        c = fit_clim(self, name, self.live, nx, ny)
+        if c is None:
+            self.statusBar().showMessage(f"{name}: no sample in view yet", 3000)
+            return
+        set_layer_clim(self.live, name, c)
+        self.live_changed()
+        self.commit()
+
+    def first_shown(self, name):
+        """A layer ticked for the first time: the movie's default Σ range of it fitted when its sample is there."""
+        self._fit_default.add(name)
+        self._fit_defaults()
+
+    def _fit_defaults(self):
+        for name in list(self._fit_default):
+            nx, ny = self.preview_size(cap=320)
+            c = fit_clim(self, name, self.live, nx, ny)
+            if c is not None:
+                self._fit_default.discard(name)
+                layer_look(self.path.look, name)["clim"] = list(c)  # for every key that does not set its own
+                self.path.invalidate()
+                self.path_edited()
+                self.commit()
 
     # ------------------------------------------------------------------ undo
 
@@ -1065,7 +1105,7 @@ class Editor(QtWidgets.QMainWindow):
             self.viewmode.on_loaded(msg)
         cur = self.path.dump_path(self.live)
         if self.mode == "movie" and (self.proxy is None or (self.proxy_path != cur and cur in self.proxy.missing)):
-            self._use_sample(msg["sample"], msg["weight"], msg["meta"]["path"])  # no fast reader for it
+            self._use_sample({"pos": msg["sample"], "weight": msg["weight"], "size": None}, msg["meta"]["path"])  # no fast reader for it
         m = self.meta
         self.statusBar().showMessage(
             f"loaded {os.path.basename(m['path'])}: {m['npart']} particles, {len(self.sinks['id'])} sinks, "

@@ -189,13 +189,14 @@ class LookPanels(QtWidgets.QWidget):
     on_edit(what), what: "look" or "state".
     """
 
-    def __init__(self, on_edit, get_look, get_state, keyed=False, auto_clim=None):
+    def __init__(self, on_edit, get_look, get_state, keyed=False, auto_clim=None, first_shown=None):
         super().__init__()
         self._updating = False
         self.on_edit = on_edit
         self.get_look, self.get_state = get_look, get_state
         self.keyed = keyed
-        self.auto_clim = auto_clim
+        self.auto_clim = auto_clim  # auto_clim(name): fit a layer's Σ range on the camera state
+        self.first_shown = first_shown  # first_shown(name): a layer ticked for the first time (its default range fitted)
         self.look, self.state = None, None
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -245,11 +246,11 @@ class LookPanels(QtWidgets.QWidget):
         rr = QtWidgets.QHBoxLayout()
         rr.addWidget(lo)
         rr.addWidget(hi)
-        if name == "gas" and self.auto_clim is not None:
+        if self.auto_clim is not None:
             b = QtWidgets.QPushButton("Auto")
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            b.setToolTip("colour range from the gas in view (C)")
-            b.clicked.connect(self.auto_clim)
+            b.setToolTip(f"colour range from the {name} in view" + (" (C)" if name == "gas" else ""))
+            b.clicked.connect(lambda _=False, n=name: self.auto_clim(n))
             rr.addWidget(b)
         form.addRow("log Σ [M☉/pc²]", rr)
         lo.setToolTip("colour range of this layer, log10 column density, per key")
@@ -365,10 +366,12 @@ class LookPanels(QtWidgets.QWidget):
     def _sinks_toggled(self, on):
         self._look_edit(lambda look: look.__setitem__("show_sinks", on))
 
-    @staticmethod
-    def _show_layer(look, name, on):
-        if name in look.get("layers", {}) or on:  # a layer never ticked is not added
+    def _show_layer(self, look, name, on):
+        new = name not in look.get("layers", {})
+        if not new or on:  # a layer never ticked is not added
             layer_look(look, name)["show"] = on
+        if new and on and self.first_shown is not None:
+            self.first_shown(name)
 
     def _clim_edited(self, name):
         r = self.rows[name]
@@ -412,12 +415,12 @@ class TrackingPanel(QtWidgets.QGroupBox):
     loaded layers offer, path/track/), the radius of a group, what is selected / followed,
     and Look at / Ride along / Stop. ed: the Editor (methods, radius, labels: shared by the
     modes); owner: the Editor or the ViewMode, whose selection and camera are shown, and
-    whose follow(mode) the buttons call.
+    whose follow(mode) the buttons call; get_look(): its look (sinks not drawn: no Sink).
     """
 
-    def __init__(self, ed, owner, keys_hint=None):
+    def __init__(self, ed, owner, get_look, keys_hint=None):
         super().__init__("Tracking")
-        self.ed, self.owner = ed, owner
+        self.ed, self.owner, self.get_look = ed, owner, get_look
         self._updating = False
         form = self.form = QtWidgets.QFormLayout(self)
         self.method = QtWidgets.QComboBox()
@@ -455,15 +458,16 @@ class TrackingPanel(QtWidgets.QGroupBox):
     def refresh(self):
         ed, owner = self.ed, self.owner
         self._updating = True
-        methods = ed.track_methods()
+        look = self.get_look()
+        methods = ed.track_methods(look)
         if [self.method.itemData(i) for i in range(self.method.count())] != methods:
             self.method.clear()
             for m in methods:
                 self.method.addItem(METHODS[m], m)
-        k = self.method.findData(ed.track_method)
-        self.method.setCurrentIndex(max(k, 0))
+        method = ed.pick_method(look)
+        self.method.setCurrentIndex(max(self.method.findData(method), 0))
         self.radius.setValue(ed.group_radius_pc)
-        self.form.setRowVisible(self.radius, ed.track_method == "group")
+        self.form.setRowVisible(self.radius, method == "group")
         self._updating = False
         st, sel = owner.live, owner.selected
         lines = []
@@ -473,9 +477,14 @@ class TrackingPanel(QtWidgets.QGroupBox):
         if sel is not None and sel != st.follow:
             lines.append(f"selected: {owner.target_label(sel)}")
         if not lines:
-            what = {"particle": "a particle", "group": "a group of particles"}.get(ed.track_method)
-            hint = "click a star / core" + (f", or the gas for {what}" if what else "")
-            lines.append(f"<span style='color:#888'>{hint if ed.tracks is not None or what else ed.tracks_status}</span>")
+            what = {"particle": "a particle", "group": "a group of particles"}.get(method)
+            if "sink" in methods:
+                hint = f"click a star / core, or the gas for {what}" if what else "click a star / core"
+            else:
+                hint = f"click the gas for {what}" if what else "nothing to follow (sinks not drawn)"
+            if ed.tracks is None and not what:
+                hint = ed.tracks_status
+            lines.append(f"<span style='color:#888'>{hint}</span>")
         self.label.setText("<br>".join(lines))
         can = ed.path.has(sel)
         self.buttons["look"].setEnabled(can)
@@ -641,7 +650,7 @@ class MovieInspector(QtWidgets.QWidget):
         self.prev = QtWidgets.QComboBox()
         self.prev.addItems([str(w) for w in PREVIEW_WIDTHS])
         self.look_panels = self.layer_look = LookPanels(self._panel_edited, lambda: ed.path.look, lambda: ed.live,
-                                                        keyed=True, auto_clim=ed.auto_clim)  # fmt: skip
+                                                        keyed=True, auto_clim=ed.auto_clim, first_shown=ed.first_shown)  # fmt: skip
         self.label = dspin(4, 400, 0, 2, " px")
         self.label.setToolTip("time label height in pixels of a 1080 px tall frame (scaled with the output height)")
         self.sink_look = self.look_panels.sink_look

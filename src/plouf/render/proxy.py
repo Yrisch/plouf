@@ -18,7 +18,7 @@ from scipy.ndimage import gaussian_filter
 
 from ..kernels import splat as ksplat
 from ..path.camera import ZNEAR, pixel_size, project
-from ..path.campath import DEFAULT_LAYER_LOOK, layer_at, normalize_look
+from ..path.campath import DEFAULT_LAYER_LOOK, layer_at, layer_looks, normalize_look
 from .compose import _quantize, disc_cover, gas_index, lut, lut8, sink_discs
 
 
@@ -152,6 +152,33 @@ def gas_index_fast(sigma, clim):
     return _index_table(clim)[_fast_bits(sigma)]
 
 
+def _blended_frame(sigma, state, look, sinks, layers, shown):
+    """proxy_frame of several layers: blend_layers with the fast colour index, then the discs, in float32."""
+    ny, nx = sigma.shape
+    out = None
+    for name, opts in shown:
+        sg = sigma if name == "gas" else layers.get(name)
+        if sg is None:
+            continue  # its preview not read yet
+        idx = _index_table(opts["clim"])[_fast_bits(sg)]
+        rgb = lut(_coarse_fade(opts["cmap"])).astype(np.float32)[idx]
+        if out is None:
+            out = rgb
+        else:
+            a = (np.float32(opts["opacity"]) * idx.astype(np.float32) / np.float32(255))[..., None]
+            out = out * (1 - a) + rgb * a
+    if out is None:
+        out = np.zeros((ny, nx, 3), np.float32)
+    if look.get("show_cores", True) and sinks is not None and len(sinks["core_pos"]):
+        sx, sy, rad, col = sink_discs(state, look, sinks, nx, ny)
+        pix, T = disc_cover(ny, nx, sx, sy, rad)
+        flat = out.reshape(-1, 3)
+        col = np.asarray(col, dtype=np.float32)
+        flat[pix] = col + (flat[pix] - col) * T[:, None].astype(np.float32)
+    c = _quantize(out).astype(np.uint32)
+    return np.uint32(0xFF000000) | (c[..., 0] << 16) | (c[..., 1] << 8) | c[..., 2]
+
+
 def _coarse_fade(spec, steps=32):
     """A colormap fade with its weights rounded to 1/steps: the cached colour tables are reused along the fade."""
     if isinstance(spec, str):
@@ -162,14 +189,21 @@ def _coarse_fade(spec, steps=32):
     return w[0][0] if len(w) == 1 else tuple((n, x / total) for n, x in w)
 
 
-def proxy_frame(sigma, state, look, sinks=None):
+def proxy_frame(sigma, state, look, sinks=None, layers=None):
     """
     The viewfinder proxy's frame: (ny, nx) uint32 0xffRRGGBB pixels (QImage Format_RGB32).
     compose()'s instant path with the packed pixels read straight from a table indexed by
     the float32 bits of the column (gas_index_fast, no log per pixel): ~10x cheaper on a
     full HD frame. Pixels are those of compose except where the index is one step off (on a
     colormap step boundary). Approximate on purpose: never for a real render (compose).
+
+    sigma: the gas column; layers: {name: column} of the other layers drawn (their
+    previews' splats). With any of them shown, the layers are blended like compose's
+    blend_layers, in float32.
     """
+    shown = layer_looks(look, state)
+    if layers and any(name in layers for name, _ in shown):
+        return _blended_frame(sigma, state, look, sinks, layers, shown)
     ny, nx = sigma.shape
     gas = layer_at(normalize_look(look)["layers"].get("gas", DEFAULT_LAYER_LOOK), "gas", state)  # the previews are of the gas
     show_gas, cmap, clim = gas["show"], _coarse_fade(gas["cmap"]), gas["clim"]

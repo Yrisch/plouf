@@ -53,6 +53,8 @@ class ProxyCache:
 
     def __init__(self, fmt, n_sample=400_000, budget_mb=1024, on_ready=None, workers=4, processes=False):
         self.fmt = fmt
+        self.layers = ()  # the other layers whose previews the entries carry (set_layers)
+        self._gen = 0  # bumped by set_layers: previews read before are dropped
         self.n_sample = n_sample
         self.budget = budget_mb * 1e6
         self.on_ready = on_ready
@@ -76,8 +78,23 @@ class ProxyCache:
 
     @property
     def capacity(self):
-        """Number of previews that fit in the memory budget (counted as points: position and size, 16 bytes each)."""
-        return max(int(self.budget // (self.n_sample * 16 + 1024)), 2)
+        """Number of previews that fit in the memory budget (counted as points: position and size, 16 bytes each, per layer)."""
+        return max(int(self.budget // (self.n_sample * 16 * (1 + len(self.layers)) + 1024)), 2)
+
+    def set_layers(self, names):
+        """
+        The other layers the previews must carry (those drawn). Another set empties the
+        cache (the dumps are read again, with them). True if it changed.
+        """
+        names = tuple(sorted(names))
+        with self._cond:
+            if names == self.layers:
+                return False
+            self.layers = names
+            self.entries.clear()
+            self._gen += 1
+            self._cond.notify_all()
+            return True
 
     def get(self, path):
         with self._cond:
@@ -101,7 +118,8 @@ class ProxyCache:
 
     def nbytes(self):
         with self._cond:
-            return sum(v.nbytes for e in self.entries.values() for v in e.values() if isinstance(v, np.ndarray))
+            arrays = lambda e: [v for v in e.values() if isinstance(v, np.ndarray)]  # noqa: E731
+            return sum(v.nbytes for e in self.entries.values() for p in (e, *e.get("layers", {}).values()) for v in arrays(p))
 
     def close(self):
         """Stop reading. No on_ready call after this returns (its receiver may be gone)."""
@@ -127,12 +145,13 @@ class ProxyCache:
                     return
                 path = self._next()
                 self.loading.add(path)
+                gen, layers = self._gen, self.layers
             err = None
             try:
                 if self._pool is not None:
-                    sample = self._pool.submit(make_preview, self.fmt, path, self.n_sample).result()
+                    sample = self._pool.submit(make_preview, self.fmt, path, self.n_sample, layers).result()
                 else:
-                    sample = make_preview(self.fmt, path, self.n_sample)
+                    sample = make_preview(self.fmt, path, self.n_sample, layers)
             except Exception as e:  # unreadable dump: remembered, not retried
                 sample, err = None, f"{type(e).__name__}: {e}"
             with self._cond:
@@ -140,6 +159,8 @@ class ProxyCache:
                     return
                 self.loading.discard(path)
                 self._cond.notify_all()  # the others may be waiting for a free path
+                if gen != self._gen:  # read for other layers: read again
+                    continue
                 if sample is None:
                     self.missing[path] = err
                 else:

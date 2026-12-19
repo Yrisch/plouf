@@ -931,3 +931,90 @@ def _spin(cancelled):
     while not cancelled():
         time.sleep(0.001)
     raise Cancelled()
+
+
+def test_sinks_not_drawn_are_not_picked(qapp, editor):
+    """Unticked sinks: a click on a sink picks nothing (or the gas behind), and Sink leaves the methods of that mode only."""
+    ed = editor
+    ed.live.target = sink_pos(2, ed.live.dump)
+    ed.live_changed()
+    w, h = 320, 180
+    assert ed.pick_target(ed.live, w, h, w / 2, h / 2) == 2
+    ed.movie_insp.look_panels.sinks_check.setChecked(False)
+    assert ed.path.look["show_sinks"] is False
+    picked = ed.pick_target(ed.live, w, h, w / 2, h / 2)
+    assert picked != 2 and (picked is None or isinstance(picked, str))  # the gas behind, with the particle method
+    tp = ed.tracking
+    assert [tp.method.itemData(i) for i in range(tp.method.count())] == ["particle", "group"]
+    vt = ed.viewmode.panel.tracking
+    vt.refresh()
+    assert "sink" in [vt.method.itemData(i) for i in range(vt.method.count())]  # the view mode still draws its sinks
+
+
+def test_instant_views_draw_the_layers_ticked(qapp, tmp_path, monkeypatch):
+    """Ticking a layer: its previews are read with the gas's (both modes), and the proxy shows it where it is."""
+    import types
+
+    from phantom import write_dusty
+
+    from plouf.gui.qtutil import fit_rect
+
+    dumps = [write_dusty(str(tmp_path / f"d{i}"), time=0.1 * i) for i in range(2)]
+    ed = make_editor(qapp, types.SimpleNamespace(dumps=dumps), monkeypatch)
+    try:
+        vm = ed.viewmode
+        assert wait(qapp, lambda: vm.sample is not None)
+        assert vm.layer_samples == {} and ed.proxy.layers == ()
+        vm.panel.look_panels.rows["gas"]["show"].setChecked(False)
+        vm.panel.look_panels.rows["dust/0"]["show"].setChecked(True)
+        assert ed.proxy.layers == ("dust/0",)
+        assert wait(qapp, lambda: "dust/0" in vm.layer_samples)
+        pos = vm.layer_samples["dust/0"][0]
+        assert abs(np.median(pos[:, 0]) - 1.5) < 0.1  # the dust ball, not the gas
+        vm.live.target = np.array([0.75, 0.0, 0.0])
+        vm.live.pos = vm.live.target + [0, -6, 0]
+        vm.live.clim = (-3.0, 1.0)
+        vm.live.layers = {"dust/0": {"clim": (-3.0, 1.0)}}
+        vm.live_changed()
+        cv = vm.canvas
+        assert wait(qapp, lambda: cv.proxy_image() is not None and cv.proxy_ready())  # proxy_image asks for it
+        img = cv.proxy_image()
+        a = np.frombuffer(img.constBits().asstring(img.sizeInBytes()), np.uint8).reshape(img.height(), img.bytesPerLine())[:, : 4 * img.width()]
+        lum = a.reshape(img.height(), img.width(), 4)[..., :3].sum(axis=(0, 2))
+        w = img.width()
+        assert lum[int(w * 0.75)] > 4 * lum[int(w * 0.25)]  # bright at the dust (right), dark at the gas, not drawn (left)
+        ed.set_mode("movie")  # the movie's look: gas only
+        qapp.processEvents()
+        assert ed.proxy.layers == ()
+    finally:
+        close_editor(qapp, ed)
+
+
+def test_layers_get_their_own_colour_range(qapp, tmp_path, monkeypatch):
+    """A layer ticked for the first time gets a default Σ range fitted on its own sample; Auto fits it at the key."""
+    import types
+
+    from phantom import write_dusty
+
+    dumps = [write_dusty(str(tmp_path / f"d{i}"), time=0.1 * i) for i in range(2)]
+    ed = make_editor(qapp, types.SimpleNamespace(dumps=dumps), monkeypatch)
+    try:
+        ed.set_mode("movie")
+        assert wait(qapp, lambda: ed.sample is not None)
+        ed.live.target = np.array([1.5, 0.0, 0.0])  # the dust ball in view
+        ed.live_changed()
+        rows = ed.movie_insp.look_panels.rows
+        rows["dust/0"]["show"].setChecked(True)
+        assert wait(qapp, lambda: ed.path.look["layers"]["dust/0"]["clim"] is not None)
+        lo, hi = ed.path.look["layers"]["dust/0"]["clim"]
+        glo, ghi = ed.live.clim
+        assert hi < ghi - 0.5  # its own: the dust is 10x lighter than the gas
+        assert rows["dust/0"]["hi"].value() == pytest.approx(hi)  # shown (no key sets its own)
+        ed.key_current()
+        ed.auto_clim("dust/0")  # Auto of the dust panel: this key's
+        assert ed.path.keyframes[ed.key_index()].state.layers["dust/0"]["clim"] == pytest.approx((lo, hi), abs=0.3)
+        ed.set_mode("view")
+        ed.viewmode.panel.look_panels.rows["dust/0"]["show"].setChecked(True)  # the view mode: its own look
+        assert wait(qapp, lambda: ed.viewmode.look["layers"].get("dust/0", {}).get("clim") is not None)
+    finally:
+        close_editor(qapp, ed)

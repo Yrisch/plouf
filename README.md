@@ -188,12 +188,16 @@ and last dump) that plouf can draw, and one for the **sinks**. Each ticked layer
 own panel under the box: a column layer's has its log Σ range, its colormap and its
 opacity; the sinks panel has the sink mode, the controls of that mode and, with stars,
 the star exposure and extinction. Σ ranges, star exposure and extinction belong to the
-camera: in the movie editor they are the key's (a layer's range starts as the gas's until
-set), in the view mode the view's. In the movie editor the colormap and the opacity each
-have a *key* box: unticked they edit the movie's value, for every key; ticked, this key's
-own (the colormap then fades from the previous key's over the segment), and unticking
-returns the key to the movie's. Unticking a layer hides its panel and keeps its settings. The instant views show
-the gas only.
+camera: in the movie editor they are the key's, in the view mode the view's. Each column
+layer's **Auto** button fits its range on that layer in view (C: the gas's). A layer ticked
+for the first time gets a default range fitted on its own particles (used by every key
+that does not set its own), not the gas's. In the movie editor the colormap and the
+opacity each have a *key* box: unticked they edit the movie's value, for every key;
+ticked, this key's own (the colormap then fades from the previous key's over the
+segment), and unticking returns the key to the movie's. Unticking a layer hides its panel
+and keeps its settings. The instant views draw every ticked layer that has a preview
+(SPH layers: a sample of their particles, read with the gas's; ticking a layer reads the
+cached dumps again with it), blended like the real render.
 
 ## Tracking: following a star, a core, a particle or a group
 
@@ -208,7 +212,9 @@ particle or a group: following one cell of an AMR grid would make no sense):
   of the gas under the click, followed by the centre of the part of them picked (below).
 * **Sink**: clicks pick sinks only.
 
-Whatever the method, clicking a star / core picks that sink (white ring). Then:
+Whatever the method, clicking a star / core picks that sink (white ring), unless the sinks
+are not drawn (their checkbox in the Layers box unticked): then they are not picked and the
+Sink method is not offered in that mode. Then:
 
 * **Look at**: the camera stays where it is and keeps the target at the centre (tripod).
 * **Ride along**: the camera moves with the target, keeping its offset (chase camera); you

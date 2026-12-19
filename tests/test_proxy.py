@@ -110,3 +110,25 @@ def test_real_renders_never_import_the_proxy_helpers():
             "print('plouf.render.proxy' in sys.modules)")  # fmt: skip
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "False"
+
+
+def test_proxy_blends_layers_like_compose():
+    """Several layers in the proxy: about the pixels of compose's blend (float32, the fast colour index)."""
+    from plouf.path.camera import CamState
+    from plouf.render.compose import compose
+    from plouf.render.proxy import proxy_frame
+
+    rng = np.random.default_rng(4)
+    gas = (10 ** rng.uniform(-1, 4, (90, 160))).astype(np.float32)
+    dust = (10 ** rng.uniform(-3, 2, (90, 160))).astype(np.float32)
+    st = CamState(pos=[0, -5, 0], target=[0, 0, 0], up=[0, 0, 1], clim=(0.1, 3.5), layers={"dust/0": {"clim": (-2.0, 1.0)}})
+    look = {"layers": {"gas": {"cmap": "inferno"}, "dust/0": {"show": True, "cmap": "viridis", "opacity": 0.7}}, "show_cores": False}
+    from plouf.path.campath import layer_looks
+
+    planes = [(gas.astype(float) if n == "gas" else dust.astype(float), o) for n, o in layer_looks(look, st)]
+    want = compose(planes, st, look).astype(int)
+    px = proxy_frame(gas, st, look, None, {"dust/0": dust})
+    got = np.stack([(px >> 16) & 255, (px >> 8) & 255, px & 255], axis=-1).astype(int)
+    assert np.abs(got - want).mean() < 1.5
+    gas_only = proxy_frame(gas, st, look)  # no preview of the dust yet: the gas alone, as before
+    np.testing.assert_array_equal(gas_only, proxy_frame(gas, st, {"layers": {"gas": {"cmap": "inferno"}}, "show_cores": False}))

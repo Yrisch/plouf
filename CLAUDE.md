@@ -53,8 +53,8 @@ src/plouf/
 | `data/model.py` | what a dump holds, whatever the code: `Dump` (units, time, layers), `Layer` (name, `kind`: `sph` / `points` / `unknown`, `n`, `fields`, `meta`, lazy `read(*fields)`, standard quantities `get("pos", "size", "alive", "id", "mass", "vel")`; `read` / `get` take `at=` element indices to read only those), `Field` (dtype, unit dimensions) | — |
 | `data/readers/` | dump readers, one module per simulation code: `base.py` (`DumpReader`: `name`, `sniff`, `open` → `Dump`; `read_sinks`, `read_gas` generic, from the standard quantities), `fortran.py` (`FortranFile`), `phantom.py` (`PhantomReader`: layers from the blocks and particle types); `__init__.py`: `READERS`, `detect`, `resolve_format`, `get_reader` | numpy, data |
 | `path/track/` | what a camera follows (the only part of `path/` that reads dumps, through `data/`): `__init__.py` (targets: `make_target`, `target_key`, `target_method`, `is_sink`; `METHODS`, `KIND_METHODS` / `methods_for` (layer kind → methods), `pick_center` (the point a click picks in a sample), `Track` base, shared `hermite` / `hold_dead`, `read_members` / `pick_elements` (slot reads checked with ids), `build_target`); `sinks.py` (`SinkTracks`: every sink in every dump, `raw_at` / `sinks_at(dump, look)`, `split_sinks` (sink modes), npz cache); `particle.py` (`ParticleTrack`); `group.py` (`GroupTrack`: sequential mean-shift centre, threads) | numpy, data, constants |
-| `data/previews/` | what the instant views draw of a dump, per layer kind (optional): `PREVIEWS` (kind → module), `make_preview(fmt, path, n)` (`None`: the kind has none); `sph.py`: `particle_rank`, `preview` (fixed-rank sample with grown smoothing lengths, type `points`) | data, constants |
-| `data/proxycache.py` | `ProxyCache(fmt, ...)`: previews in an LRU, prefetch by reader threads, in worker processes for the editor; `missing` (path → error, or `None` for a kind without preview); does not look inside a preview | data |
+| `data/previews/` | what the instant views draw of a dump, per layer kind (optional): `PREVIEWS` (kind → module), `make_preview(fmt, path, n, layers)` (`None`: the kind has none; the main layer's preview, with those of the other `layers` asked for in its `"layers"`); `sph.py`: `particle_rank`, `preview` (fixed-rank sample with grown smoothing lengths, type `points`) | data, constants |
+| `data/proxycache.py` | `ProxyCache(fmt, ...)`: previews in an LRU (`set_layers`: the other layers they carry, the drawn ones; another set empties the cache), prefetch by reader threads, in worker processes for the editor; `missing` (path → error, or `None` for a kind without preview); does not look inside a preview | data |
 | `kernels/sph.py` | M4 column kernel (`kernel_column`, `F_Q2` table, `stamp_q2`), `deposit_stamps` (any widths, bands of rows in parallel), `deposit_whole` | numpy, numba |
 | `kernels/splat.py` | the proxy splat's per point pass (`class_grids`: project, size class, bilinear deposit; serial, nogil) | numpy, numba |
 | `kernels/image.py` | `upsample_add` (cubic, as scipy zoom), `gas_index`, `gather`, `shade` | numpy, scipy, numba |
@@ -221,7 +221,9 @@ Imports inside the package are relative. Dependency rules:
    same uint8 / `shade` paths, `test_layers_compose`); several are blended in float64
    (`blend_layers`: the first opaque, the next ones with alpha = opacity × colormap
    position). The main (gas) layer is always loaded, shown or not: it gives the time, the
-   units, the sinks and the star extinction. Old looks (`show_gas`, `cmap`) are read as
+   units, the sinks and the star extinction. The instant views draw the other ticked layers
+   from their previews (`Editor.proxy_layers` → `ProxyCache.set_layers`; `proxy_frame(..., layers)`
+   blends them like `blend_layers`, in float32: instant views only). Old looks (`show_gas`, `cmap`) are read as
    the gas layer's options (`normalize_look`), and saved in the new form.
 18. **Layer values per key**: a key may set, per layer, its Σ range (the gas's is
    `CamState.clim`), opacity and colormap (`CamState.layers`, only what the key sets);
