@@ -12,12 +12,14 @@ import numpy as np
 import pytest
 
 from plouf import render_movie
+from plouf.constants import DEFAULT_CODE_UNITS
 from plouf.path.camera import CamState, project
 from plouf.path.campath import CameraPath, Keyframe
 
 
 class StubScene:
-    name, kind, path, time_myr, load_time = "stub", "sph", None, 0.0, 0.0
+    name, kind, path, time_myr, time, load_time = "stub", "sph", None, 0.0, 0.0, 0.0
+    code_units = DEFAULT_CODE_UNITS
 
     def load(self, path, fmt=None, layers=()):
         new, self.path = path != self.path, path

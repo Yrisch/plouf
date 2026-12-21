@@ -22,13 +22,15 @@ render process) only sees this interface:
     main_only             True if it can only render the main (gas) layer (shamrock's loader)
     loaded                a dump is loaded
     load(path, fmt, layer)  load a layer of a dump (layer None: the gas; False if it already
-                          is); sets path, time, time_myr, pc_per_unit, msun_per_unit, npart,
-                          sinks (alive_sinks)
-    gas_sample(n)         (pos float32 (n, 3) [code units], weight [Msun/pc^2 per particle
-                          per code area]): a random sample for the editor's first proxy
+                          is); sets path, time, time_myr, code_units ({"udist", "umass",
+                          "utime"} in cgs), pc_per_unit, msun_per_unit, npart, sinks (alive_sinks)
+    gas_sample(n)         (pos float32 (n, 3) [code units], weight [code mass per particle]):
+                          a random sample for the editor's first proxy
     meta()                dict of the above, for the GUI
-    column(state, nx, ny, check)               column density [Msun/pc^2], (ny, nx), top
+    column(state, nx, ny, check)               column density [code units], (ny, nx), top
                                                row first, lens shift honoured (camera.project)
+    plane_cgs(layer, quantity, slice)          cgs value of the code unit of what column draws
+                                               (the colour ranges are in cgs: data/units.py)
     column_to_points(origin, pts, state, check)  gas column [Msun/pc^2] between the camera
                                                and each point (star extinction)
 
@@ -39,6 +41,7 @@ import importlib
 
 import numpy as np
 
+from ..data.quantities import plane_cgs
 from ..data.readers import get_reader
 
 ENGINES = ("auto", "shamrock", "native")
@@ -170,6 +173,11 @@ class LayerScenes:
             sc = self._quantity_scene(name)
         return sc.column(state, nx, ny, check) if quantity is None else sc.column(state, nx, ny, check, quantity=quantity)
 
+    def plane_cgs(self, layer=None, quantity=None, slice=False):
+        """cgs value of the unit of a layer's map from column() (code units, data/quantities.py)."""
+        dump, main = self.structure[1], self.structure[2]
+        return plane_cgs(dump[main if layer is None else layer], quantity, dump.units, slice)
+
     def _quantity_scene(self, name):
         """A native scene of the layer, for its quantities and slices (the layer's own engine draws columns only), loaded with the same dump."""
         key = ("quantities", name)
@@ -215,6 +223,7 @@ def scene_meta(scene):
         "time_myr": scene.time_myr,
         "pc_per_unit": scene.pc_per_unit,
         "msun_per_unit": scene.msun_per_unit,
+        "units": dict(scene.code_units),  # cgs values of the code units (data/units.py)
         "npart": scene.npart,
         "load_time": scene.load_time,
         "engine": scene.name,

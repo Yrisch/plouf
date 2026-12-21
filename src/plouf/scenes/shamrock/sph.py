@@ -15,6 +15,8 @@ import time
 import numpy as np
 
 from ...constants import MSUN_G, MYR_S, PC_CM
+from ...data.quantities import COLUMN_DIMS
+from ...data.units import code_cgs
 from ...path.camera import ZNEAR
 from .. import alive_sinks, scene_meta
 from . import init_shamrock
@@ -59,7 +61,8 @@ class ShamrockSPHScene:
         u = model.get_units().to_json()
         self.pc_per_unit = u["unit_length"] / PC_CM
         self.msun_per_unit = u["unit_mass"] / MSUN_G
-        self.sigma_unit = self.msun_per_unit / self.pc_per_unit**2  # code column -> Msun/pc^2
+        self.sigma_unit = self.msun_per_unit / self.pc_per_unit**2  # code column -> Msun/pc^2 (star extinction)
+        self.code_units = {"udist": u["unit_length"], "umass": u["unit_mass"], "utime": u["unit_time"]}
         self.time = model.get_time()
         self.time_myr = self.time * u["unit_time"] / MYR_S
         self.particle_mass = model.get_particle_mass()
@@ -85,7 +88,7 @@ class ShamrockSPHScene:
             idx = np.random.default_rng(seed).choice(N, n, replace=False)
             xyz = xyz[idx]
         # weight such that splat_column gives Msun/pc^2 with code-unit areas
-        w = self.particle_mass * N / len(xyz) * self.sigma_unit
+        w = self.particle_mass * N / len(xyz)  # code mass per point
         return xyz.astype(np.float32), w
 
     def meta(self):
@@ -112,7 +115,11 @@ class ShamrockSPHScene:
         )
         arr = np.asarray(self.model.render_column_integ("rho", "f64", cam.get_rays()))
         x0 = abs(sh) + sh
-        return arr.reshape(ny, nx + 2 * abs(sh))[::-1, x0 : x0 + nx] * self.sigma_unit
+        return arr.reshape(ny, nx + 2 * abs(sh))[::-1, x0 : x0 + nx]  # code units (as every scene's maps)
+
+    def plane_cgs(self, layer=None, quantity=None, slice=False):
+        """cgs value of the unit of column()'s map: a code column density (no quantities, no slices here)."""
+        return code_cgs(COLUMN_DIMS, self.code_units)
 
     def column_to_points(self, origin, pts, state=None, check=None):
         """Gas column [Msun/pc^2] between origin and each point (two half-line integrals; state unused)."""

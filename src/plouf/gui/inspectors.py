@@ -5,6 +5,7 @@
 
 """Camera and movie & look panels, orbit and render dialogs."""
 
+import math
 import os
 
 import numpy as np
@@ -27,7 +28,7 @@ RESOLUTIONS = {
     "1600x900 (holostar)" : (1600, 900),
 }
 PREVIEW_WIDTHS = [160, 240, 320, 480, 640, 960,1080]
-CMAPS = ["inferno", "magma", "viridis", "plasma", "gist_heat", "afmhot", "cividis", "bone", "gray", "cubehelix", "twilight_shifted"]
+CMAPS = ["inferno", "magma", "viridis", "plasma", "gist_heat", "afmhot", "cividis", "bone", "gray", "cubehelix", "twilight_shifted", "coolwarm", "RdBu_r"]
 
 
 SINK_TIPS = (
@@ -56,6 +57,7 @@ class SinkLook(QtWidgets.QWidget):
         super().__init__()
         self._updating = False
         self.on_edit = on_edit
+        self.lengths = lambda: ("pc", 1.0, 1.0)  # (display length unit, its value per pc, per code length): Editor.length_factors
         form = self.form = QtWidgets.QFormLayout(self)
         form.setContentsMargins(0, 0, 0, 0)
         self.mode = QtWidgets.QComboBox()
@@ -94,7 +96,7 @@ class SinkLook(QtWidgets.QWidget):
         self.checks["show_cores"] = self.discs = QtWidgets.QCheckBox()
         self.radius = dspin(0.0, 10, 4, 0.005)
         self.radius.setSpecialValueText("physical (r_acc)")  # 0 = sink accretion radius
-        self.radius.setToolTip("disc radius in code length units; 0 = the sinks' accretion radius from the dump")
+        self.radius.setToolTip("disc radius; 0 = the sinks' accretion radius from the dump")
         drow = QtWidgets.QHBoxLayout()
         drow.addWidget(self.discs)
         drow.addWidget(self.radius, 1)
@@ -117,26 +119,28 @@ class SinkLook(QtWidgets.QWidget):
     def set_look(self, look):
         self._updating = True
         self.mode.setCurrentIndex(max(0, self.mode.findData(look["sinks"])))
-        self.thr.setValue(look["star_max_racc_pc"])
+        label, per_pc, per_code = self.lengths()  # lengths kept in pc / code units, shown in the display unit
+        set_length_spin(self.thr, look["star_max_racc_pc"], 1e-5, 10, label, per_pc)
         for k, c in self.checks.items():
             c.setChecked(bool(look[k]))
         self.psf.setValue(look["psf_scale"])
         self.spike.setValue(look["spike_angle"])
         self.glow.setValue(look["glow_gamma"])
-        self.radius.setValue(look["core_radius"] or 0.0)
+        set_length_spin(self.radius, look["core_radius"] or 0.0, 0.0, 10, label, per_code)
         self.marker_size.setValue(look["marker_size"])
         self._updating = False
         self._show(look)
 
     def write(self, look):
         look["sinks"] = self.mode.currentData()
-        look["star_max_racc_pc"] = self.thr.value()
+        label, per_pc, per_code = self.lengths()
+        look["star_max_racc_pc"] = self.thr.value() / per_pc
         for k, c in self.checks.items():
             look[k] = c.isChecked()
         look["psf_scale"] = self.psf.value()
         look["spike_angle"] = self.spike.value()
         look["glow_gamma"] = self.glow.value()
-        look["core_radius"] = self.radius.value() or None
+        look["core_radius"] = (self.radius.value() / per_code) or None
         look["marker_size"] = self.marker_size.value()
 
     def _show(self, look):
@@ -190,7 +194,8 @@ class LookPanels(QtWidgets.QWidget):
     on_edit(what), what: "look" or "state".
     """
 
-    def __init__(self, on_edit, get_look, get_state, keyed=False, auto_clim=None, first_shown=None, set_quantity=None):
+    def __init__(self, on_edit, get_look, get_state, keyed=False, auto_clim=None, first_shown=None, set_quantity=None, display=None,
+                 lengths=None):  # fmt: skip
         super().__init__()
         self._updating = False
         self.on_edit = on_edit
@@ -200,6 +205,9 @@ class LookPanels(QtWidgets.QWidget):
         self.first_shown = first_shown  # first_shown(name): a layer ticked for the first time (its default range fitted)
         self.set_quantity = set_quantity  # set_quantity(name, quantity): draw a layer as a quantity (None: its column), refitted
         self.quantities = {}  # layer name -> [(quantity, unit)] it can be drawn as (set_layers)
+        # display(name, quantity, slice) -> (unit label, cgs value of the display unit): ranges are kept
+        # in cgs (log10 on a log scale), shown in the display units (data/units.py)
+        self.display = display or (lambda name, quantity, slice: ("", 1.0))
         self.look, self.state = None, None
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -219,6 +227,8 @@ class LookPanels(QtWidgets.QWidget):
         self.sinks_check.setToolTip("draw the sink particles (stars, cores or markers); not drawn: still selectable")
         self.sinks_check.toggled.connect(self._sinks_toggled)
         self.sink_look = SinkLook(lambda: self._look_edit(self.sink_look.write))
+        if lengths is not None:
+            self.sink_look.lengths = lengths
         self.sinks_panel = QtWidgets.QGroupBox("Sinks")
         v = QtWidgets.QVBoxLayout(self.sinks_panel)
         v.addWidget(self.sink_look)
@@ -285,8 +295,8 @@ class LookPanels(QtWidgets.QWidget):
             else:
                 form.addRow(label, w)
         show.toggled.connect(lambda on, n=name: self._look_edit(lambda look: self._show_layer(look, n, on)))
-        lo.valueChanged.connect(lambda _=0, n=name: self._clim_edited(n))
-        hi.valueChanged.connect(lambda _=0, n=name: self._clim_edited(n))
+        lo.valueChanged.connect(lambda _=0, n=name: self._clim_edited(n, 0))
+        hi.valueChanged.connect(lambda _=0, n=name: self._clim_edited(n, 1))
         cmap.currentIndexChanged.connect(lambda _=0, n=name: self._value_edited(n, "cmap"))
         opacity.valueChanged.connect(lambda _=0, n=name: self._value_edited(n, "opacity"))
         return r
@@ -357,10 +367,11 @@ class LookPanels(QtWidgets.QWidget):
                 r["quantity"].addItem(q, q)
                 i = r["quantity"].count() - 1
             r["quantity"].setCurrentIndex(i)
-            unit = dict(self.quantities.get(name, [])).get(q, "")
+            unit, cgs = self.display(name, q, state.slice)
             r["clim_label"].setText(range_label(q, unit, opts["scale"], state.slice))
-            r["lo"].setValue(at["clim"][0])
-            r["hi"].setValue(at["clim"][1])
+            lo, hi = self._to_display(at["clim"], opts["scale"], cgs)
+            r["lo"].setValue(lo)
+            r["hi"].setValue(hi)
             for k in ("cmap", "opacity"):
                 own = self.keyed and k in kv
                 if self.keyed:
@@ -418,15 +429,29 @@ class LookPanels(QtWidgets.QWidget):
         if new and on and self.first_shown is not None:
             self.first_shown(name)
 
-    def _clim_edited(self, name):
+    @staticmethod
+    def _to_display(clim, scale, cgs):
+        if scale == "linear":
+            return clim[0] / cgs, clim[1] / cgs
+        s = math.log10(cgs)
+        return clim[0] - s, clim[1] - s
+
+    def _clim_edited(self, name, which):
+        """One end of a layer's range typed (in display units): that end, in cgs, the other one kept as it is."""
         r = self.rows[name]
-        c = (r["lo"].value(), r["hi"].value())
+        look = self.get_look() if self.look is not None else {}
+        opts = {**DEFAULT_LAYER_LOOK, **look.get("layers", {}).get(name, {})}
+        v = (r["lo"], r["hi"])[which].value()
 
         def set_clim(st):
+            _, cgs = self.display(name, opts["quantity"], st.slice)
+            v_cgs = v * cgs if opts["scale"] == "linear" else v + math.log10(cgs)
+            c = list(layer_at(opts, name, st)["clim"])
+            c[which] = v_cgs
             if name == "gas":
-                st.clim = c
+                st.clim = tuple(c)
             else:
-                st.layers.setdefault(name, {})["clim"] = c
+                st.layers.setdefault(name, {})["clim"] = tuple(c)
 
         self._state_edit(set_clim)
 
@@ -511,7 +536,8 @@ class TrackingPanel(QtWidgets.QGroupBox):
                 self.method.addItem(METHODS[m], m)
         method = ed.pick_method(look)
         self.method.setCurrentIndex(max(self.method.findData(method), 0))
-        self.radius.setValue(ed.group_radius_pc)
+        label, per_pc, _ = ed.length_factors()
+        set_length_spin(self.radius, ed.group_radius(owner.live), 1e-12, 1e6, label, per_pc)  # kept in pc, shown in the display unit
         self.form.setRowVisible(self.radius, method == "group")
         self._updating = False
         st, sel = owner.live, owner.selected
@@ -544,8 +570,17 @@ class TrackingPanel(QtWidgets.QGroupBox):
 
     def _radius_changed(self, x):
         if not self._updating:
-            self.ed.group_radius_pc = x
+            self.ed.group_radius_pc = x / self.ed.length_factors()[1]
             self.ed.tracking_changed()
+
+
+def set_length_spin(spin, value, lo, hi, label, per):
+    """A spin box of a length kept in other units: range lo..hi and value scaled by per (display units per kept unit), suffix the display unit."""
+    spin.setSuffix(f" {label}")
+    spin.setDecimals(int(min(max(3 - math.floor(math.log10(max(hi * per, 1e-300))) + 3, 1), 10)))
+    spin.setRange(lo * per, hi * per)
+    spin.setSingleStep(max(hi * per, 1e-300) / 1000)
+    spin.setValue(value * per)
 
 
 def dspin(lo, hi, dec=3, step=0.1, suffix=""):
@@ -704,7 +739,8 @@ class MovieInspector(QtWidgets.QWidget):
         self.prev.addItems([str(w) for w in PREVIEW_WIDTHS])
         self.look_panels = self.layer_look = LookPanels(self._panel_edited, lambda: ed.path.look, lambda: ed.live,
                                                         keyed=True, auto_clim=ed.auto_clim, first_shown=ed.first_shown,
-                                                        set_quantity=ed.set_quantity)  # fmt: skip
+                                                        set_quantity=ed.set_quantity, display=ed.layer_display,
+                                                        lengths=ed.length_factors)  # fmt: skip
         self.label = dspin(4, 400, 0, 2, " px")
         self.label.setToolTip("time label height in pixels of a 1080 px tall frame (scaled with the output height)")
         self.sink_look = self.look_panels.sink_look

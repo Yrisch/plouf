@@ -25,13 +25,13 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 from PyQt6.QtCore import QPointF, Qt, QTimer
 from PyQt6.QtGui import QColor
 
-from ..constants import MYR_S
 from ..path.track import is_sink, target_method
 from ..path.camera import CamState, normalize
 from ..path.campath import layer_look, layer_looks, new_look
 from ..render.compose import save_png
 from ..data.quantities import default_scale
-from ..render.proxy import splat_layer
+from ..data.units import time_label
+from ..render.proxy import sample_cgs, splat_layer
 from .inspectors import LookPanels, TrackingPanel, dspin
 from .keymaps import keymap_hint, view_shortcuts
 from .qtutil import np_to_qimage
@@ -68,18 +68,18 @@ def sample_entries(e):
     it carries a quantity's), and the samples of the other layers drawn ({name: {"pos",
     "weight", "size", ["values", "quantity"]}}, render/proxy.py splat_layer).
     """
-    pick = lambda p: {k: p[k] for k in ("values", "quantity", "density_unit") if k in p}  # noqa: E731
+    pick = lambda p: {k: p[k] for k in ("values", "quantity", "value_cgs", "code") if k in p}  # noqa: E731
     return pick(e), {k: {"pos": v["pos"], "weight": v["weight"], "size": v["size"], **pick(v)} for k, v in e.get("layers", {}).items()}
 
 
 def fit_clim(owner, name, state, nx, ny, quantity=None):
     """
     (scale, range) fitting a layer in the view of state, from owner's samples (the
-    Editor's or the ViewMode's: the gas's, or layer_samples): its column, log10 Σ
-    [M☉/pc²] from the 20th to the 99.7th percentile of its splat; a quantity, its average
-    along the rays from the 2nd to the 98th percentile, log10 when it is positive
-    everywhere (data/quantities.py default_scale). None without a sample of it (or one
-    that does not carry the quantity yet).
+    Editor's or the ViewMode's: the gas's, or layer_samples), the range in cgs (log10 of
+    it on a log scale, data/units.py): its column (on a slice its density) from the 20th
+    to the 99.7th percentile of its splat; a quantity, its average along the rays from the
+    2nd to the 98th percentile, log10 when it is positive everywhere (data/quantities.py
+    default_scale). None without a sample of it (or one that does not carry the quantity yet).
     """
     if name == "gas":
         s = {"pos": owner.sample, "weight": owner.weight, "size": getattr(owner, "sample_size", None), **getattr(owner, "sample_values", {})}
@@ -92,12 +92,13 @@ def fit_clim(owner, name, state, nx, ny, quantity=None):
     plane = splat_layer(s, state, nx, ny, quantity=quantity, dtype=np.float64)
     if plane is None:
         return None
+    unit = sample_cgs(s, quantity, state.slice)  # the map in code units: the range in cgs
     if quantity is None:
         nz = plane[plane > 0]
         if not nz.size:
             return None
-        lo, hi = np.log10(np.percentile(nz, [20, 99.7]))
-        return "log", (round(float(lo), 2), round(float(hi), 2))
+        lo, hi = np.log10(np.percentile(nz, [20, 99.7])) + math.log10(unit)
+        return "log", (float(lo), float(hi))
     scale = default_scale(s["values"])
     v = plane[np.isfinite(plane)]
     if scale == "log":
@@ -106,9 +107,20 @@ def fit_clim(owner, name, state, nx, ny, quantity=None):
         return None
     lo, hi = np.percentile(v, [2, 98])
     if hi - lo < 1e-6 * max(abs(hi), 1):
-        lo, hi = lo - 0.5, hi + 0.5  # uniform: around it
-    digits = 2 if scale == "log" else max(0, 2 - int(np.floor(np.log10(max(abs(hi - lo), 1e-12)))))
-    return scale, (round(float(lo), digits), round(float(hi), digits))
+        lo, hi = (lo - 0.5, hi + 0.5) if scale == "log" else (lo - 0.5 * max(abs(lo), 1e-30), hi + 0.5 * max(abs(hi), 1e-30))  # uniform: around it
+    if scale == "log":
+        return scale, (float(lo + math.log10(unit)), float(hi + math.log10(unit)))
+    return scale, (float(lo * unit), float(hi * unit))
+
+
+AUTO_CMAPS = {"log": "inferno", "linear": "coolwarm"}  # a layer's colormap by its scale, while it is one of these
+
+
+def set_scale(opts, scale):
+    """A layer's scale fitted (opts: its look options): its colormap follows it, unless the user chose another one than AUTO_CMAPS's."""
+    if opts.get("cmap") in AUTO_CMAPS.values():
+        opts["cmap"] = AUTO_CMAPS[scale]
+    opts["scale"] = scale
 
 
 def refit_ranges(owner, look, state, nx, ny):
@@ -399,13 +411,14 @@ class ViewMode(QtWidgets.QWidget):
     def dump_path(self):
         return self.dumps[self.dump_index()] if self.dumps else None
 
-    def dump_time_myr(self, i):
-        tr = self.ed.path.tracks
-        if tr is not None and i < tr.ndump and "utime" in tr.units:
-            return tr.time[i] * tr.units["utime"] / MYR_S
+    def dump_time_text(self, i, digits=3):
+        """ "t = 5.240 Myr": dump i's time in the display units, None if not known yet."""
+        tr, code = self.ed.path.tracks, self.ed.code_units()
+        if tr is not None and i < tr.ndump and code is not None:
+            return time_label(tr.time[i], code, self.ed.units, digits)
         m = self.ed.meta
         if m and self.dumps and m["path"] == self.dumps[i]:
-            return m["time_myr"]
+            return time_label(m["time"], m["units"], self.ed.units, digits)
         return None
 
     def info_text(self):
@@ -413,10 +426,10 @@ class ViewMode(QtWidgets.QWidget):
             return "no simulation dumps (File → Set simulation dumps…)"
         i = self.dump_index()
         txt = f"dump {i} / {self.n_dumps - 1}  ·  {os.path.basename(self.dumps[i])}"
-        t = self.dump_time_myr(i)
+        t = self.dump_time_text(i)
         if t is not None:
-            txt += f"  ·  t = {t:.3f} Myr"
-        return txt + f"  ·  fov {self.live.fov:.1f}°  ·  distance {self.live.distance:.4g}"
+            txt += f"  ·  {t}"
+        return txt + f"  ·  fov {self.live.fov:.1f}°  ·  distance {self.ed.length_text(self.live.distance)}"
 
     def set_dump(self, i):
         """Show dump i; a followed sink keeps its place in the view (the camera moves with it)."""
@@ -504,6 +517,11 @@ class ViewMode(QtWidgets.QWidget):
         if not self._framed:
             self._framed = True
             self.recentre(keep_direction=False)
+            # the first view's range from its sample: the right one whatever the simulation's units
+            nx, ny = self.preview_size(cap=320)
+            refit_ranges(self, self.look, self.live, nx, ny)
+            self.panel.refresh()
+            self.live_changed()
 
     def on_proxy_ready(self, path, err):
         if err:
@@ -518,7 +536,7 @@ class ViewMode(QtWidgets.QWidget):
         """A dump loaded by the render process: its sample when the fast reader cannot read it."""
         proxy = self.ed.proxy
         if msg["meta"]["path"] == self.dump_path() and (proxy is None or msg["meta"]["path"] in proxy.missing):
-            self._use_sample({"pos": msg["sample"], "weight": msg["weight"], "size": None}, msg["meta"]["path"])
+            self._use_sample({"pos": msg["sample"], "weight": msg["weight"], "size": None, "code": msg["meta"].get("units")}, msg["meta"]["path"])
         self.canvas.update()
         self.panel.refresh()
 
@@ -610,7 +628,7 @@ class ViewMode(QtWidgets.QWidget):
             f = fit_clim(self, name, self.live, nx, ny, opts["quantity"])
             if f is None:
                 continue
-            opts["scale"] = f[0]
+            set_scale(opts, f[0])
             if name in self._fit_quantity:  # the view's range of it (the quantity's unit)
                 set_layer_clim(self.live, name, f[1])
             if name != "gas" and (name in self._fit_default or opts["clim"] is not None):
@@ -796,7 +814,8 @@ class ViewPanel(QtWidgets.QWidget):
         # the movie editor, without keys): Σ ranges and star exposure on the view's camera
         self.look_panels = self.layer_look = LookPanels(self._panel_edited, lambda: vm.look, lambda: vm.live,
                                                         auto_clim=vm.auto_clim, first_shown=vm.first_shown,
-                                                        set_quantity=vm.set_quantity)  # fmt: skip
+                                                        set_quantity=vm.set_quantity, display=vm.ed.layer_display,
+                                                        lengths=vm.ed.length_factors)  # fmt: skip
         self.sink_look = sl = self.look_panels.sink_look
         self.sinks, self.star_racc = sl.mode, sl.thr
         self.expo = self.look_panels.expo
@@ -835,8 +854,8 @@ class ViewPanel(QtWidgets.QWidget):
         self.slider.setEnabled(n > 1)
         if n:
             i = vm.dump_index()
-            t = vm.dump_time_myr(i)
-            self.dump_label.setText(f"{i} / {n - 1}  ·  {os.path.basename(vm.dumps[i])}" + (f"\nt = {t:.3f} Myr" if t is not None else ""))
+            t = vm.dump_time_text(i)
+            self.dump_label.setText(f"{i} / {n - 1}  ·  {os.path.basename(vm.dumps[i])}" + (f"\n{t}" if t is not None else ""))
         else:
             self.dump_label.setText("no simulation dumps")
         self.buttons["play"].setText("⏸" if vm.playing else "▶")

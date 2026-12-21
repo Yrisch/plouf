@@ -16,6 +16,8 @@ import numpy as np
 import pytest
 from conftest import sink_pos
 
+from plouf.constants import LOG_MSUN_PC2
+
 QtWidgets = pytest.importorskip("PyQt6.QtWidgets")
 from PyQt6 import QtCore, QtGui  # noqa: E402
 from PyQt6.QtCore import QPointF, Qt, pyqtSignal  # noqa: E402
@@ -454,9 +456,12 @@ def test_proxy_follows_the_view_size_and_is_coarser_while_moving(qapp, viewer):
     from plouf.gui.viewfinder import PROXY_FAST_PIXELS, PROXY_PIXELS
 
     cv = viewer.canvas
+    assert wait(qapp, lambda: viewer.sample is not None)  # (the first view's ranges are fitted then: a change of view)
     viewer.ed.resize(1800, 1000)
     qapp.processEvents()
     rect = fit_rect(cv.width(), cv.height(), viewer.aspect())
+    cv.proxy_image(rect)
+    assert wait(qapp, lambda: not cv._fast)  # at rest again
     w, h = cv.proxy_size(rect, False)
     dpr = cv.devicePixelRatioF()
     assert abs(w - min(rect.width() * dpr, (PROXY_PIXELS * rect.width() / rect.height()) ** 0.5)) <= 1  # not 480 px
@@ -659,8 +664,10 @@ def test_view_panel_spikes(viewer):
 def test_disc_radius_hint_follows_the_sink_mode(editor):
     editor.sinks = {"id": np.array([0, 1]), "pos": np.zeros((2, 3)), "mass": np.ones(2), "racc": np.array([1e-4, 0.02])}
     editor.path.tracks = None  # the loaded dump's sinks (pc units here)
-    assert "4.13e+03 au" in editor.disc_radius_hint({**editor.path.look, "sinks": "cluster"})  # the core only
-    assert "2.07e+03 au" in editor.disc_radius_hint({**editor.path.look, "sinks": "markers"})  # median of both
+    assert "0.02 pc" in editor.disc_radius_hint({**editor.path.look, "sinks": "cluster"})  # the core only, in the display unit
+    assert "(0.01 pc)" in editor.disc_radius_hint({**editor.path.look, "sinks": "markers"})  # median of both
+    editor.set_units(length="au")
+    assert "4.13e+03 au" in editor.disc_radius_hint({**editor.path.look, "sinks": "cluster"})
 
 
 def test_a_render_for_a_view_that_changed_is_cancelled(qapp, viewer):
@@ -704,9 +711,10 @@ def test_layer_panels(qapp, monkeypatch, tmp_path):
         assert ed.path.look["layers"]["dust/0"] == {"show": True, "cmap": "inferno", "clim": None, "opacity": 1.0, "quantity": None, "scale": "log"}
         dust["cmap"].setCurrentText("viridis")  # the movie's colormap of the layer
         dust["opacity"].setValue(0.5)
-        assert ed.path.look["layers"]["dust/0"] == {"show": True, "cmap": "viridis", "clim": None, "opacity": 0.5, "quantity": None, "scale": "log"}
-        dust["lo"].setValue(-1.0)  # its Σ range: per key, on the live camera
-        assert ed.live.layers["dust/0"]["clim"] == (-1.0, ed.live.clim[1])
+        assert {k: v for k, v in ed.path.look["layers"]["dust/0"].items() if k != "clim"} == {
+            "show": True, "cmap": "viridis", "opacity": 0.5, "quantity": None, "scale": "log"}  # (clim: fitted when its sample comes)
+        dust["lo"].setValue(-1.0)  # its Σ range: per key, on the live camera; shown in M☉/pc² (the sim's units), kept in cgs
+        assert ed.live.layers["dust/0"]["clim"][0] == pytest.approx(-1.0 + LOG_MSUN_PC2)
         ll.rows["gas"]["show"].setChecked(False)
         assert ed.path.look["layers"]["gas"]["show"] is False
         ed.request_refine()
@@ -781,7 +789,8 @@ def test_layer_values_per_key_in_the_panels(editor):
     assert ed.key_index() == 1
     assert "◆ keyframe 2" in lp.key_label.text()
     gas["lo"].setValue(0.7)  # the key's gas Σ range
-    assert ed.path.keyframes[1].state.clim[0] == 0.7 and ed.path.keyframes[0].state.clim[0] != 0.7
+    assert ed.path.keyframes[1].state.clim[0] == pytest.approx(0.7 + LOG_MSUN_PC2)  # shown in M☉/pc², kept in cgs
+    assert ed.path.keyframes[0].state.clim[0] != pytest.approx(0.7 + LOG_MSUN_PC2)
     gas["cmap_key"].setChecked(True)  # this key sets its colormap
     gas["cmap"].setCurrentText("viridis")
     assert ed.path.keyframes[1].state.layers["gas"]["cmap"] == "viridis"
@@ -804,7 +813,7 @@ def test_star_values_are_in_the_sinks_panel(viewer):
     lp.ext.setValue(2.0)
     assert viewer.live.exposure == 1.5 and viewer.live.extinction == 2.0
     lp.rows["gas"]["lo"].setValue(-0.5)
-    assert viewer.live.clim[0] == -0.5
+    assert viewer.live.clim[0] == pytest.approx(-0.5 + LOG_MSUN_PC2)
     assert "cmap_key" not in lp.rows["gas"]  # no keys in the view mode
 
 
@@ -955,6 +964,8 @@ def test_instant_views_draw_the_layers_ticked(qapp, tmp_path, monkeypatch):
     """Ticking a layer: its previews are read with the gas's (both modes), and the proxy shows it where it is."""
     import types
 
+
+
     from phantom import write_dusty
 
     from plouf.gui.qtutil import fit_rect
@@ -973,8 +984,8 @@ def test_instant_views_draw_the_layers_ticked(qapp, tmp_path, monkeypatch):
         assert abs(np.median(pos[:, 0]) - 1.5) < 0.1  # the dust ball, not the gas
         vm.live.target = np.array([0.75, 0.0, 0.0])
         vm.live.pos = vm.live.target + [0, -6, 0]
-        vm.live.clim = (-3.0, 1.0)
-        vm.live.layers = {"dust/0": {"clim": (-3.0, 1.0)}}
+        vm.live.clim = (-3.0 + LOG_MSUN_PC2, 1.0 + LOG_MSUN_PC2)  # cgs
+        vm.live.layers = {"dust/0": {"clim": (-3.0 + LOG_MSUN_PC2, 1.0 + LOG_MSUN_PC2)}}
         vm.live_changed()
         cv = vm.canvas
         assert wait(qapp, lambda: cv.proxy_image() is not None and cv.proxy_ready())  # proxy_image asks for it
@@ -1009,7 +1020,7 @@ def test_layers_get_their_own_colour_range(qapp, tmp_path, monkeypatch):
         lo, hi = ed.path.look["layers"]["dust/0"]["clim"]
         glo, ghi = ed.live.clim
         assert hi < ghi - 0.5  # its own: the dust is 10x lighter than the gas
-        assert rows["dust/0"]["hi"].value() == pytest.approx(hi)  # shown (no key sets its own)
+        assert rows["dust/0"]["hi"].value() == pytest.approx(hi - LOG_MSUN_PC2, abs=0.006)  # shown in M☉/pc² (no key sets its own)
         ed.key_current()
         ed.auto_clim("dust/0")  # Auto of the dust panel: this key's
         assert ed.path.keyframes[ed.key_index()].state.layers["dust/0"]["clim"] == pytest.approx((lo, hi), abs=0.3)
@@ -1055,6 +1066,7 @@ def test_layers_drawn_as_a_quantity(qapp, tmp_path, monkeypatch):
         combo.setCurrentIndex(combo.findData("vx"))  # signed: a linear scale
         assert wait(qapp, lambda: vm.sample_values.get("quantity") == "vx" and not vm._fit_quantity)
         assert vm.look["layers"]["gas"]["scale"] == "linear" and r["clim_label"].text() == "vx [km/s]"
+        assert vm.look["layers"]["gas"]["cmap"] == "coolwarm"  # a signed quantity: a diverging colormap (the default one followed the scale)
         assert vm.live.clim[0] < 0 < vm.live.clim[1]
         # the movie: its own look; a quantity refits every key's range
         ed.set_mode("movie")
@@ -1108,3 +1120,34 @@ def test_slices_in_both_modes(qapp, editor):
     k = ed.path.keyframes[i]
     assert k.state.slice and len(ed.path.keyframes) >= n
     assert ed.path.evaluate(k.t).slice
+
+
+def test_display_units(qapp, viewer, tmp_path):
+    """Units detected from the dumps at launch; the Units menu changes the numbers shown, never what is stored or drawn."""
+    vm, ed = viewer, viewer.ed
+    assert ed.units["length"] == "pc" and ed.units["column"] == "M☉/pc²"  # the sim's code units are pc, Msun
+    assert ed.path.look["units"] == vm.look["units"] == ed.units
+    titles = [a.text() for a in ed.menuBar().actions()]
+    assert "&Units" in titles and ed.unit_actions[("length", "pc")].isChecked()
+    r = vm.panel.look_panels.rows["gas"]
+    clim = vm.live.clim
+    assert r["lo"].value() == pytest.approx(clim[0] - LOG_MSUN_PC2, abs=0.006)  # stored in cgs, shown in M☉/pc²
+    assert "t = " in vm.panel.dump_label.text() and "Myr" in vm.panel.dump_label.text()
+    ed.unit_actions[("column", "g/cm²")].trigger()
+    ed.unit_actions[("length", "au")].trigger()
+    assert vm.live.clim == clim and r["lo"].value() == pytest.approx(clim[0], abs=0.006)  # the same range, shown in g/cm²
+    assert r["clim_label"].text() == "log Σ [g/cm²]" and ed.unit_actions[("length", "au")].isChecked()
+    assert "au" in vm.info_text()
+    # lengths kept in pc shown in au: the group radius, by default 2% of the distance to the target
+    assert ed.group_radius_pc is None and ed.group_radius(vm.live) == pytest.approx(0.02 * vm.live.distance * ed.pc_per_unit())
+    ed.set_units(preset="disc")
+    assert ed.units["time"] == "yr" and "yr" in vm.panel.dump_label.text()
+    ed.set_units(preset="auto")
+    assert ed.units["length"] == "pc"
+    f = str(tmp_path / "p.json")
+    ed.set_units(length="kpc")
+    ed.path_file = f
+    ed.save_path()
+    from plouf.path.campath import CameraPath
+
+    assert CameraPath.load(f).look["units"]["length"] == "kpc"  # saved with the path

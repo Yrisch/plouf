@@ -17,6 +17,7 @@ import numpy as np
 from ..path.track.sinks import split_sinks
 from ..path.camera import ZNEAR
 from ..path.campath import layer_looks
+from ..data.units import time_label
 from .compose import compose, sinks_in_slice
 from .stars import StarLight
 
@@ -72,9 +73,12 @@ class FrameRenderer:
                 q = opts.get("quantity")
                 sigma = sc.column(state, nx, ny, check=check, layer=name, **({"quantity": q} if q else {}))
             elif name == "gas":  # a lone scene renders the gas (its column)
+                q = None
                 sigma = sc.column(state, nx, ny, check=check)
             else:
                 continue
+            if hasattr(sc, "plane_cgs"):  # the map is in code units: its colour range (cgs) is converted
+                opts = dict(opts, unit=sc.plane_cgs(name, q, state.slice))
             planes.append((sigma, opts))
             if check:
                 check()
@@ -98,5 +102,5 @@ class FrameRenderer:
             star_layer = self.starlight.render(state, pos, lum, sig, nx, ny, look, sc.pc_per_unit, exposure)
             timings["stars"] = time.perf_counter() - t0
 
-        label = f"t = {sc.time_myr:.2f} Myr" if look.get("time_label", True) else None
+        label = time_label(sc.time, sc.code_units, look.get("units")) if look.get("time_label", True) else None
         return compose(planes, state, look, sinks, star_layer, label, shape=(ny, nx))

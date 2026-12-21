@@ -14,6 +14,8 @@ import numpy as np
 import pytest
 from conftest import NGAS, sink_pos
 
+from plouf.constants import LOG_MSUN_PC2
+
 from plouf.path.camera import CamState, pixel_size, project
 from plouf.kernels.sph import SUPPORT, kernel_column
 from plouf.scenes.native import sph
@@ -337,7 +339,7 @@ def test_frames_blend_the_layers(dusty):
 
     sc = scenes.make_scene("native")
     fr = FrameRenderer(sc)
-    st = CamState(pos=[0.75, -8, 0], target=[0.75, 0, 0], up=[0, 0, 1], fov=12, clim=(-1, 2))
+    st = CamState(pos=[0.75, -8, 0], target=[0.75, 0, 0], up=[0, 0, 1], fov=12, clim=(-1 + LOG_MSUN_PC2, 2 + LOG_MSUN_PC2))  # cgs
     look = new_look()
     look.update(time_label=False, show_cores=False)
     sc.load(dusty, None, [])
@@ -365,7 +367,7 @@ def test_render_process_draws_the_layers_of_the_look(dusty):
     proc = ctx.Process(target=server_main, args=(child, "0:0", 500, "native"), daemon=True)
     proc.start()
     try:
-        st = CamState(pos=[0.75, -8, 0], target=[0.75, 0, 0], up=[0, 0, 1], fov=12, clim=(-1, 2))
+        st = CamState(pos=[0.75, -8, 0], target=[0.75, 0, 0], up=[0, 0, 1], fov=12, clim=(-1 + LOG_MSUN_PC2, 2 + LOG_MSUN_PC2))  # cgs
         look = new_look()
         look.update(time_label=False, show_cores=False)
         frames = []
@@ -418,16 +420,16 @@ def test_density_weighted_quantity_matches_brute_force():
 def test_scene_draws_the_density(scene, sim):
     """The standard quantity density, rho = m (hfact / h)^3, averaged along the rays, in g/cm^3."""
     from plouf.constants import MSUN_G, PC_CM
-    from plouf.data.quantities import quantities, read_quantity, unit_of
+    from plouf.data.quantities import display, plane_cgs, quantities, read_quantity
     from plouf.data.readers import get_reader
 
     d = get_reader(None, sim.dumps[1]).open(sim.dumps[1])
     gas = d["gas"]
     assert quantities(gas)[0] == "density" and "x" not in quantities(gas)
-    assert unit_of(gas, "density", d.units)[0] == "g/cm³"
+    assert display(gas, "density", None, d.units)[0] == "g/cm³" and plane_cgs(gas, "density", d.units) == pytest.approx(MSUN_G / PC_CM**3)
     q = gas.get("size", "alive")
-    rho = read_quantity(gas, "density", d.units)[q["alive"]]
-    np.testing.assert_allclose(rho, 1e-3 * (1.2 / q["size"][q["alive"]].astype(float)) ** 3 * MSUN_G / PC_CM**3, rtol=1e-6)
+    rho = read_quantity(gas, "density")[q["alive"]]  # as stored: code units
+    np.testing.assert_allclose(rho, 1e-3 * (1.2 / q["size"][q["alive"]].astype(float)) ** 3, rtol=1e-6)
     st = CamState(pos=[0, -30, 0], target=[0, 0, 0], up=[0, 0, 1], fov=20)
     img = scene.column(st, 64, 64, quantity="density")
     seen = np.isfinite(img)
@@ -489,7 +491,7 @@ def test_slice_matches_the_sph_interpolation_on_the_plane(shift):
 
 
 def test_scene_slices_and_their_sinks(scene, sim, monkeypatch):
-    """A slice camera: the density [g/cm^3] on the plane; the frame shows only the sinks near it; an engine of columns only leaves it to native."""
+    """A slice camera: the density on the plane (code units); the frame shows only the sinks near it; an engine of columns only leaves it to native."""
     import plouf.scenes as scenes
     from plouf.constants import MSUN_G, PC_CM
     from plouf.path.campath import DEFAULT_LOOK
@@ -499,7 +501,8 @@ def test_scene_slices_and_their_sinks(scene, sim, monkeypatch):
     st = CamState(pos=[0, -30, 0], target=[0, 0, 0], up=[0, 0, 1], fov=20, slice=True)
     rho = scene.column(st, 64, 64)
     g = scene.gas
-    ref = sph.slice_render(g["pos"], g["h"], g["mass"], st, 64, 64) * MSUN_G / PC_CM**3
+    ref = sph.slice_render(g["pos"], g["h"], g["mass"], st, 64, 64)
+    assert scene.plane_cgs(slice=True) == pytest.approx(MSUN_G / PC_CM**3)
     np.testing.assert_allclose(rho, ref, rtol=1e-12)
     assert rho[32, 32] > 0 and rho[0, 0] == 0
     look = dict(DEFAULT_LOOK, sinks="markers", slice_sinks=0.02)

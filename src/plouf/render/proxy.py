@@ -17,6 +17,8 @@ import numpy as np
 from scipy.ndimage import gaussian_filter
 
 from ..constants import QUANTITY_EMPTY_BELOW
+from ..data.quantities import COLUMN_DIMS, DENSITY_DIMS
+from ..data.units import code_cgs
 from ..kernels import image as kimage
 from ..kernels import sph as ksph
 from ..kernels import splat as ksplat
@@ -86,11 +88,19 @@ def splat_sph(pts, h, weights, state, nx, ny, dtype=np.float64):
     return acc.astype(dtype, copy=False) if acc is not None else np.zeros((ny, nx), dtype)
 
 
+def sample_cgs(s, quantity=None, slice=False):
+    """cgs value of the unit of splat_layer's map of sample s (code units: its "code"; a quantity's: its "value_cgs"; 1 if unknown)."""
+    if quantity is not None:
+        return float(s.get("value_cgs", 1.0))
+    code = s.get("code")
+    return 1.0 if code is None else code_cgs(DENSITY_DIMS if slice else COLUMN_DIMS, code)
+
+
 def splat_layer(s, state, nx, ny, k=1, quantity=None, dtype=np.float32):
     """
     A layer's map in the instant views from its sample s ({"pos", "weight", "size" or None,
     and "values", "quantity" when it carries a quantity's values; previews/), every k-th
-    point (k times heavier): its column [M☉/pc²], or a quantity averaged along the rays,
+    point (k times heavier): its column [code units, sample_cgs], or a quantity averaged along the rays,
     density weighted like the real render (sum w A / sum w, NaN where empty). None when the
     sample does not carry that quantity (read again: nothing to show of it yet).
     """
@@ -116,10 +126,10 @@ def _slice_layer(s, state, nx, ny, k, quantity, dtype):
     """
     splat_layer on a slice plane: the SPH interpolation of the sample (its grown smoothing
     lengths) at the pixel centres, serial (the GUI process), like the real render's
-    slice_render: density [g/cm³] or the quantity density weighted. None without sizes.
+    slice_render: density [code units] or the quantity density weighted. None without sizes.
     """
     size = s.get("size")
-    if size is None or "density_unit" not in s:
+    if size is None:
         return None  # points without sizes: no slice of them (the real render shows it)
     pos, h = s["pos"][::k], size[::k] * k ** (1 / 3)
     cut = slice_feet(state, pos, h, nx, ny, SUPPORT)
@@ -130,7 +140,7 @@ def _slice_layer(s, state, nx, ny, k, quantity, dtype):
     ws = [w] if quantity is None else [w, w * s["values"][::k][idx]]
     out = ksph.slice_deposit(sx, sy, dz, h[idx], np.array(ws), ps, nx, ny, parallel=False)
     if quantity is None:
-        return (out[0] * s["density_unit"]).astype(dtype)
+        return out[0].astype(dtype)
     return kimage.weighted_mean(out[1], out[0], QUANTITY_EMPTY_BELOW).astype(dtype)
 
 
@@ -247,7 +257,7 @@ def _coarse_fade(spec, steps=32):
     return w[0][0] if len(w) == 1 else tuple((n, x / total) for n, x in w)
 
 
-def proxy_frame(sigma, state, look, sinks=None, layers=None):
+def proxy_frame(sigma, state, look, sinks=None, layers=None, units=None):
     """
     The viewfinder proxy's frame: (ny, nx) uint32 0xffRRGGBB pixels (QImage Format_RGB32).
     compose()'s instant path with the packed pixels read straight from a table indexed by
@@ -256,14 +266,17 @@ def proxy_frame(sigma, state, look, sinks=None, layers=None):
     colormap step boundary). Approximate on purpose: never for a real render (compose).
 
     sigma: the gas column; layers: {name: column} of the other layers drawn (their
-    previews' splats). With any of them shown, the layers are blended like compose's
+    previews' splats); units: {name: cgs value of the unit of its map} ("gas" too; sample_cgs;
+    missing: 1, the map in cgs). With any of them shown, the layers are blended like compose's
     blend_layers, in float32.
     """
-    shown = layer_looks(look, state)
+    units = units or {}
+    shown = [(n, dict(o, unit=units.get(n, 1.0))) for n, o in layer_looks(look, state)]
     if (layers and any(name in layers for name, _ in shown)) or any(o["quantity"] is not None for _, o in shown):
         return _blended_frame(sigma, state, look, sinks, layers, shown)
     ny, nx = sigma.shape
     gas = layer_at(normalize_look(look)["layers"].get("gas", DEFAULT_LAYER_LOOK), "gas", state)  # the previews are of the gas
+    gas["unit"] = units.get("gas", 1.0)
     show_gas, cmap = gas["show"], _coarse_fade(gas["cmap"])
     sigma, clim = display_plane(sigma, gas, gas["clim"])
     bits = _fast_bits(sigma) if show_gas else None

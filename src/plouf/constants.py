@@ -5,13 +5,39 @@
 
 """Physical constants and conventions shared by the modules (cgs unless stated)."""
 
+import math
+
 MSUN_G = 1.9891e33  # solar mass [g]
+MEARTH_G = 5.9722e27  # Earth mass [g]
+MJUP_G = 1.89813e30  # Jupiter mass [g]
 PC_CM = 3.086e18  # parsec [cm]
+AU_CM = 1.495978707e13  # astronomical unit [cm]
+RSUN_CM = 6.957e10  # solar radius [cm]
+KM_CM = 1e5  # kilometre [cm]
 MYR_S = 3.15576e13  # megayear [s]
-AU_PER_PC = 206264.8
+YR_S = MYR_S / 1e6  # Julian year [s]
+DAY_S = 86400.0  # day [s]
+
+# SI, for the star photometry (render/stars.py)
+LSUN_W = 3.828e26  # solar luminosity [W]
+RSUN_M = RSUN_CM / 100  # solar radius [m]
+PC_M = PC_CM / 100  # parsec [m]
+SIGMA_SB_SI = 5.670374419e-8  # Stefan-Boltzmann [W m^-2 K^-4]
+H_PLANCK_SI = 6.62607015e-34  # Planck [J s]
+C_LIGHT_SI = 2.99792458e8  # speed of light [m/s]
+K_BOLTZ_SI = 1.380649e-23  # Boltzmann [J/K]
+
+# the display units of plouf before they could be chosen (data/units.py: the "cloud" preset):
+# what path files from then were shown in, and the units of their colour ranges
+LEGACY_UNITS = {"length": "pc", "mass": "M☉", "time": "Myr", "velocity": "km/s", "density": "g/cm³", "column": "M☉/pc²"}
+# the code units assumed without a dump (cgs values of the code length, mass, time)
+DEFAULT_CODE_UNITS = {"udist": PC_CM, "umass": MSUN_G, "utime": MYR_S}
+LOG_MSUN_PC2 = math.log10(MSUN_G / PC_CM**2)  # log10 of 1 Msun/pc^2 in g/cm^2 (-3.680)
+# colour ranges are saved in cgs (data/units.py): the gas range before any fit, 10^0.1 .. 10^3.5 Msun/pc^2
+DEFAULT_CLIM = (0.1 + LOG_MSUN_PC2, 3.5 + LOG_MSUN_PC2)
 
 STAR_MAX_RACC_PC = 0.01  # sink mode "cluster": sinks with a smaller accretion radius [pc] are stars, the others cores
-GROUP_RADIUS_PC = 1.0  # default radius [pc] of the groups of particles a camera follows (path/track/group.py)
+GROUP_RADIUS_FRAC = 0.02  # default radius of the groups of particles a camera follows (path/track/group.py), × the distance to the camera's target
 GROUP_MIN_ALIVE = (0.01, 10)  # a group is gone (held in place) with fewer members alive than this fraction, and this number
 
 # how sinks are drawn (look["sinks"]; path/track/sinks.split_sinks): mode -> UI name.

@@ -29,7 +29,7 @@ import time
 import numpy as np
 
 from ...constants import MSUN_G, MYR_S, PC_CM, QUANTITY_EMPTY_BELOW
-from ...data.quantities import read_quantity
+from ...data.quantities import plane_cgs, read_quantity
 from ...data.readers import get_reader
 from ...kernels import image as kimage
 from ...kernels import sph as ksph
@@ -263,7 +263,7 @@ class NativeSPHScene:
         self.pc_per_unit = u["udist"] / PC_CM
         self.msun_per_unit = u["umass"] / MSUN_G
         self.sigma_unit = self.msun_per_unit / self.pc_per_unit**2  # code column -> Msun/pc^2
-        self.rho_unit = u["umass"] / u["udist"] ** 3  # code density -> g/cm^3
+        self.code_units = {k: u[k] for k in ("udist", "umass", "utime")}  # cgs values of the code units
         self.time = dump.time
         self.time_myr = dump.time * u["utime"] / MYR_S
         self.npart = int(alive.sum())
@@ -277,33 +277,38 @@ class NativeSPHScene:
         N = len(xyz)
         if N > n:
             xyz = xyz[np.random.default_rng(seed).choice(N, n, replace=False)]
-        w = self.particle_mass * N / max(len(xyz), 1) * self.sigma_unit
+        w = self.particle_mass * N / max(len(xyz), 1)  # code mass per point: splats give code columns
         return xyz.astype(np.float32), w
 
     def meta(self):
         return scene_meta(self)
 
+    def plane_cgs(self, layer=None, quantity=None, slice=False):
+        """cgs value of the unit of column()'s map (layer: unused, this scene's layer)."""
+        return plane_cgs(self._layer, quantity, self.code_units, slice)
+
     def values(self, quantity):
-        """A quantity of the living particles, in its physical unit (data/quantities.py), read once per dump."""
+        """A quantity of the living particles, as stored (data/quantities.py), read once per dump."""
         if quantity not in self._values:
-            self._values = {quantity: read_quantity(self._layer, quantity, self._units)[self._alive]}
+            self._values = {quantity: read_quantity(self._layer, quantity)[self._alive]}
         return self._values[quantity]
 
     def column(self, state, nx, ny, check=None, quantity=None):
         """
-        Column density [Msun/pc^2] seen by the camera, (ny, nx), top row first; with a
-        quantity, that quantity averaged along each ray, density weighted [its physical
-        unit], NaN where no particle is seen. A slice camera (state.slice): the density
-        [g/cm^3] on its plane, or the quantity there, density weighted (slice_render).
+        Column density seen by the camera [code units], (ny, nx), top row first; with a
+        quantity, that quantity averaged along each ray, density weighted [as stored], NaN
+        where no particle is seen. A slice camera (state.slice): the density on its plane
+        [code units], or the quantity there, density weighted (slice_render). The unit of
+        each: data/quantities.py plane_cgs.
         """
         g = self.gas
-        if getattr(state, "slice", False):  # on the slice plane: density [g/cm^3], or the quantity density weighted
+        if getattr(state, "slice", False):  # on the slice plane: density, or the quantity density weighted
             if quantity is None:
-                return slice_render(g["pos"], g["h"], g["mass"], state, nx, ny, check) * self.rho_unit
+                return slice_render(g["pos"], g["h"], g["mass"], state, nx, ny, check)
             den, num = slice_render(g["pos"], g["h"], g["mass"], state, nx, ny, check, values=self.values(quantity))
             return density_weighted(num, den)
         if quantity is None:
-            return column_render(g["pos"], g["h"], g["mass"], state, nx, ny, check) * self.sigma_unit
+            return column_render(g["pos"], g["h"], g["mass"], state, nx, ny, check)
         den, num = column_render(g["pos"], g["h"], g["mass"], state, nx, ny, check, values=self.values(quantity))
         return density_weighted(num, den)
 

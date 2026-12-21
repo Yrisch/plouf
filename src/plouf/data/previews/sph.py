@@ -16,8 +16,8 @@ fewer, heavier particles the kernels must overlap as much as the original ones).
 
 import numpy as np
 
-from ...constants import MSUN_G, PC_CM
-from ..quantities import read_quantity
+
+from ..quantities import plane_cgs, read_quantity
 
 
 def particle_rank(ids, seed=0x5EED):
@@ -43,21 +43,18 @@ def preview(dump, layer, n, quantity=None):
         sel = alive
     m = q["mass"]
     total = float(np.sum(m[alive])) if np.ndim(m) else float(m) * len(alive)
-    msun_per_unit = dump.units["umass"] / MSUN_G
-    pc_per_unit = dump.units["udist"] / PC_CM
-    sigma_unit = msun_per_unit / pc_per_unit**2  # code column density -> Msun/pc^2
     extra = {}
     if quantity is not None:
-        extra = {"quantity": quantity, "values": read_quantity(layer, quantity, dump.units)[sel].astype(np.float32)}
+        extra = {"quantity": quantity, "values": read_quantity(layer, quantity)[sel].astype(np.float32),
+                 "value_cgs": plane_cgs(layer, quantity, dump.units)}  # fmt: skip
     return {
         **extra,
         "type": "points",
         "pos": q["pos"][sel].astype(np.float32),
         "size": (q["size"][sel] * (len(alive) / max(len(sel), 1)) ** (1 / 3)).astype(np.float32),
-        # splat weight such that render/proxy.py splat_column gives Msun/pc^2 with code-unit areas
-        "weight": total / max(len(sel), 1) * sigma_unit,
-        # weight x this: g/cm^3 per code unit (the SPH interpolation of slices, render/proxy.py splat_layer)
-        "density_unit": dump.units["umass"] / dump.units["udist"] ** 3 / sigma_unit,
+        # splat weight: code mass per point (render/proxy.py splats give code columns and densities)
+        "weight": total / max(len(sel), 1),
+        "code": {k: dump.units[k] for k in ("udist", "umass", "utime")},  # cgs values of the code units
         "time": dump.time,
         "nalive": len(alive),
     }

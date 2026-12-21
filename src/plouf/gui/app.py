@@ -55,7 +55,7 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QColor
 
-from ..constants import AU_PER_PC, GROUP_RADIUS_PC
+from ..constants import DEFAULT_CODE_UNITS, GROUP_RADIUS_FRAC, PC_CM
 from ..data.proxycache import ProxyCache
 from ..data.readers import READERS, get_reader, resolve_format
 from ..path.track.sinks import cache_path, split_sinks
@@ -71,9 +71,16 @@ from .keymaps import KEYMAPS, keymap_hint
 from .qtutil import np_to_qimage
 from .timeline import Timeline
 from .viewfinder import Viewfinder
+from ..data.quantities import COLUMN_DIMS, DENSITY_DIMS, dims_of
+from ..data.quantities import display as quantity_display
 from ..data.quantities import quantities as layer_quantities
-from ..data.quantities import unit_of
-from .viewmode import ViewMode, fit_clim, refit_ranges, sample_entries, set_layer_clim
+from ..data.units import CHOICES as UNIT_CHOICES
+from ..data.units import PRESETS as UNIT_PRESETS
+from ..data.units import describe as describe_units
+from ..data.units import detect as detect_units
+from ..data.units import migrate_quantity_ranges, time_label, unit_cgs, unit_label
+from ..data.units import normalize as normalize_units
+from .viewmode import ViewMode, fit_clim, refit_ranges, sample_entries, set_layer_clim, set_scale
 from .workers import TargetBuilder, RenderClient, ProxyBridge, TracksBuilder
 from .worldview import WorldView
 
@@ -138,13 +145,13 @@ class Editor(QtWidgets.QMainWindow):
         self._target_jobs = {}  # particle / group key -> TargetBuilder
         self._target_jobs_dropped = []  # cancelled builders, kept until their thread ends
         self.track_method = "particle"  # what a click on the gas picks (TrackingPanel; both modes)
-        self.group_radius_pc = GROUP_RADIUS_PC  # radius of the next group picked [pc]
+        self.group_radius_pc = None  # radius of the next group picked [pc]; None: group_radius, from the view's scale
         self.tracks = None  # SinkTracks of self.tracks_dumps
         self.tracks_dumps = None
         self.tracks_status = "no simulation dumps"
         self._tracks_job = None
         self._format = (None, None)  # (first dump, its detected format): dump_format
-        self._layers = (None, None, {})  # (dumps key, [(name, kind)], {name: [(quantity, unit)]}): dump_layers
+        self._layers = (None, None, {}, None)  # (dumps key, [(name, kind)], {name: Layer}, code units): dump_layers
 
         self.mode = None  # "view" or "movie", see set_mode
         self.starlight = StarLight()  # star colours / auto exposure in the editor
@@ -288,6 +295,7 @@ class Editor(QtWidgets.QMainWindow):
         a.toggled.connect(self.set_show_fps)
         vm.addAction(a)
         self.viewmode.canvas.set_show_fps(a.isChecked())
+        self.build_units_menu(menu.addMenu("&Units"))
         kb = vm.addMenu("Keyboard layout")
         group = QtGui.QActionGroup(self)
         for name in KEYMAPS:
@@ -484,6 +492,7 @@ class Editor(QtWidgets.QMainWindow):
 
     def ensure_tracks(self):
         """Give the path the sink trajectories of its dumps (read in the background once), and those of its particles and groups."""
+        self.ensure_units()
         self._attach_targets()
         dumps = tuple(self.path.dumps)
         if not dumps:
@@ -643,26 +652,125 @@ class Editor(QtWidgets.QMainWindow):
         fmt = self.dump_format() if dumps else None
         key = (tuple(ends), fmt)
         if self._layers[0] != key:
-            found, quantities = {}, {}
+            found, objs, code = {}, {}, None
             if fmt is not None:
                 kinds = drawable_kinds()
                 try:
                     reader = get_reader(fmt)
                     for d in ends:
                         dump = reader.open(d)
+                        code = code or {k: dump.units[k] for k in ("udist", "umass", "utime")}
                         for name, layer in dump.layers.items():
                             if layer.kind in kinds:
                                 found.setdefault(name, layer.kind)
-                                quantities.setdefault(name, [(q, unit_of(layer, q, dump.units)[0]) for q in layer_quantities(layer)])
+                                objs.setdefault(name, layer)  # its structure: fields, dimensions
                 except (OSError, ValueError) as e:
                     self.statusBar().showMessage(f"layers: {e}", 10000)
-            self._layers = (key, list(found.items()) or [("gas", "sph")], quantities)
+            self._layers = (key, list(found.items()) or [("gas", "sph")], objs, code)
         return self._layers[1]
 
-    def dump_quantities(self):
-        """{layer name: [(quantity, its unit)]}: what each layer of dump_layers can be drawn as, beside its column (data/quantities.py)."""
+    def code_units(self):
+        """cgs values of the dumps' code units ({"udist", "umass", "utime"}), None without dumps."""
         self.dump_layers()
-        return self._layers[2]
+        return self._layers[3]
+
+    def _layer_obj(self, name):
+        objs = self._layers[2]
+        return objs.get(self.main_layer() if name == "gas" and name not in objs else name)
+
+    def dump_quantities(self):
+        """{layer name: [(quantity, its display unit)]}: what each layer of dump_layers can be drawn as, beside its column (data/quantities.py)."""
+        self.dump_layers()
+        code = self.code_units()
+        return {n: [(q, quantity_display(lay, q, self.units, code)[0]) for q in layer_quantities(lay)] for n, lay in self._layers[2].items()}
+
+    def layer_display(self, name, quantity=None, slice=False):
+        """(unit label, cgs value of the display unit) of what a layer is drawn as (data/quantities.py display)."""
+        self.dump_layers()
+        lay, code = self._layer_obj(name), self.code_units() or DEFAULT_CODE_UNITS
+        if lay is None:
+            dims = DENSITY_DIMS if slice else COLUMN_DIMS
+            return (unit_label(self.units, dims), unit_cgs(self.units, dims, code)) if quantity is None else ("", 1.0)
+        return quantity_display(lay, quantity, self.units, code, slice)
+
+    # ------------------------------------------------------------------ display units (data/units.py)
+
+    @property
+    def units(self):
+        """The display units, the path's (shared by both modes): only for showing numbers."""
+        return normalize_units(self.path.look.get("units"))
+
+    def length_text(self, x, digits=4):
+        """ "1.52 pc": a length in code units in the display length unit."""
+        code = self.code_units()
+        if code is None:
+            return f"{x:.{digits}g}"
+        u = self.units
+        return f"{x * code['udist'] / unit_cgs(u, (1, 0, 0), code):.{digits}g} {unit_label(u, (1, 0, 0))}"
+
+    def length_factors(self):
+        """(display length unit, its value per pc, per code length): lengths kept in pc or code units shown in it."""
+        code = self.code_units() or DEFAULT_CODE_UNITS
+        u = self.units
+        unit = unit_cgs(u, (1, 0, 0), code)
+        return unit_label(u, (1, 0, 0)), PC_CM / unit, code["udist"] / unit
+
+    def ensure_units(self):
+        """A path without units (new): those detected from its dumps; an old one's quantity ranges converted to cgs."""
+        code = self.code_units()
+        if self.path.look.get("units") is None and code is not None:
+            self.path.look["units"] = detect_units(code)
+        if self.path.legacy_quantities and self._layers[2]:
+            migrate_quantity_ranges(self.path, lambda n, q: (lambda lay: None if lay is None else dims_of(lay, q))(self._layer_obj(n)))
+        self.viewmode.look["units"] = dict(self.units)
+        self.update_units_menu()
+
+    def set_units(self, **choice):
+        """Show numbers in other units (length=..., mass=..., ...; preset=name, "auto": detected): nothing computed changes."""
+        preset = choice.pop("preset", None)
+        if preset == "auto":
+            u = detect_units(self.code_units())
+        elif preset is not None:
+            u = dict(UNIT_PRESETS[preset])
+        else:
+            u = {**self.units, **choice}
+        self.path.look["units"] = normalize_units(u)
+        self.viewmode.look["units"] = dict(self.path.look["units"])
+        self.path.invalidate()
+        self.path_edited()
+        self.commit()
+        self.update_units_menu()
+        self.viewmode.panel.refresh()
+        self.statusBar().showMessage(f"units: {describe_units(self.units)}", 4000)
+
+    def build_units_menu(self, um):
+        """Units: a submenu per kind of unit (the common choices, and code: the dumps'), and presets."""
+        self.unit_actions = {}
+        titles = {"length": "Length", "mass": "Mass", "time": "Time", "velocity": "Velocity", "density": "Density", "column": "Column density"}
+        for kind, title in titles.items():
+            sub = um.addMenu(title)
+            group = QtGui.QActionGroup(self)
+            for name in [*UNIT_CHOICES[kind], "code"]:
+                a = QtGui.QAction(name, self, checkable=True)
+                a.triggered.connect(lambda _=False, k=kind, n=name: self.set_units(**{k: n}))
+                group.addAction(a)
+                sub.addAction(a)
+                self.unit_actions[(kind, name)] = a
+        um.addSeparator()
+        pm = um.addMenu("Presets")
+        a = QtGui.QAction("Auto (from the dumps' code units)", self)
+        a.triggered.connect(lambda: self.set_units(preset="auto"))
+        pm.addAction(a)
+        for name, p in UNIT_PRESETS.items():
+            a = QtGui.QAction(f"{name}: {describe_units(p)}", self)
+            a.triggered.connect(lambda _=False, n=name: self.set_units(preset=n))
+            pm.addAction(a)
+        self.update_units_menu()
+
+    def update_units_menu(self):
+        u = self.units
+        for (kind, name), a in getattr(self, "unit_actions", {}).items():
+            a.setChecked(u[kind] == name)
 
     # ------------------------------------------------------------------ proxy samples (instant views)
 
@@ -812,7 +920,13 @@ class Editor(QtWidgets.QMainWindow):
         racc = split_sinks(**self.sinks, pc_per_unit=self.pc_per_unit(), look=look)["core_racc"]
         if not len(racc):
             return "physical (r_acc)"
-        return f"physical ({np.median(racc) * self.pc_per_unit() * AU_PER_PC:.3g} au)"
+        return f"physical ({self.length_text(float(np.median(racc)), 3)})"
+
+    def group_radius(self, state):
+        """Radius [pc] of the next group picked: the one typed, else GROUP_RADIUS_FRAC of the distance to the target of the camera state (whatever the simulation's scale)."""
+        if self.group_radius_pc is not None:
+            return self.group_radius_pc
+        return float(GROUP_RADIUS_FRAC * state.distance * self.pc_per_unit())
 
     def pc_per_unit(self):
         tr = self.path.tracks
@@ -848,7 +962,7 @@ class Editor(QtWidgets.QMainWindow):
         What a click at (x, y) of a view of the camera state picks: the sink drawn there,
         else, with the particle or group method, the gas the ray crosses (sample =
         (positions, weights, dump index), default the movie editor's): its particle nearest
-        the gas there, or the particles within group_radius_pc of it; else None. look: the
+        the gas there, or the particles within group_radius of it; else None. look: the
         mode's (default the movie's): sinks it does not draw are not picked.
         """
         sink = self.pick_sink(state, w, h, x, y, look=look)
@@ -862,13 +976,13 @@ class Editor(QtWidgets.QMainWindow):
         if pos is None or dump is None:
             return None
         if method == "group":
-            r = self.group_radius_pc / self.pc_per_unit()
+            r = self.group_radius(state) / self.pc_per_unit()
         else:  # PICK_PIXELS around the ray at the distance of the camera's target
             r = 2 * state.distance * np.tan(np.radians(state.fov) / 2) * PICK_PIXELS / h
         c = pick_center(pos, weight, state.pos, ray(state, x, y, w, h), r)
         if c is None:
             return None
-        t = make_target(method, self.main_layer(), dump, c, self.group_radius_pc)
+        t = make_target(method, self.main_layer(), dump, c, self.group_radius(state))
         key = target_key(t)
         self.targets[key] = t
         self.path.targets[key] = t
@@ -1025,7 +1139,8 @@ class Editor(QtWidgets.QMainWindow):
             f = fit_clim(self, name, self.live, nx, ny, opts["quantity"])
             if f is None:
                 continue
-            opts["scale"], c = f
+            set_scale(opts, f[0])
+            c = f[1]
             if name != "gas":
                 opts["clim"] = list(c)  # for every key that does not set its own
             if name in self._fit_quantity:  # every key's range is of the old quantity: the fitted one
@@ -1155,11 +1270,11 @@ class Editor(QtWidgets.QMainWindow):
             self.viewmode.on_loaded(msg)
         cur = self.path.dump_path(self.live)
         if self.mode == "movie" and (self.proxy is None or (self.proxy_path != cur and cur in self.proxy.missing)):
-            self._use_sample({"pos": msg["sample"], "weight": msg["weight"], "size": None}, msg["meta"]["path"])  # no fast reader for it
+            self._use_sample({"pos": msg["sample"], "weight": msg["weight"], "size": None, "code": msg["meta"].get("units")}, msg["meta"]["path"])  # no fast reader for it
         m = self.meta
         self.statusBar().showMessage(
             f"loaded {os.path.basename(m['path'])}: {m['npart']} particles, {len(self.sinks['id'])} sinks, "
-            f"t = {m['time_myr']:.2f} Myr ({m['load_time']:.1f} s)",
+            f"{time_label(m['time'], m['units'], self.units)} ({m['load_time']:.1f} s)",
             8000,
         )
         self.refresh_all()

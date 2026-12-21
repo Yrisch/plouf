@@ -47,11 +47,12 @@ src/plouf/
 
 | module | role | may import |
 |---|---|---|
-| `constants.py` | units (cgs), `SINK_MODES`, `STAR_MAX_RACC_PC` (default star / core threshold of the cluster mode) | — |
+| `constants.py` | physical constants (cgs; SI ones `_SI` / `_W` / `_M` for the star photometry), `LEGACY_UNITS` and `DEFAULT_CODE_UNITS`, `DEFAULT_CLIM` (cgs), `SINK_MODES`, `STAR_MAX_RACC_PC` (default star / core threshold of the cluster mode) | — |
 | `path/camera.py` | `CamState`, camera maths (`basis`, orbit/turntable/look/level, `_keep_hint`), `project`, `unproject_delta`, `frustum_corners`, `stereo_eyes` | numpy |
 | `path/campath.py` | `SerialHermite`, `Smoothstep`, `Keyframe`, `CameraPath` (keys → state at t, following, `retime_segment`), `make_orbit`, `DEFAULT_LOOK` (`"layers"`: per layer `show` / `cmap` / `clim` / `opacity`), `normalize_look` (old `show_gas` / `cmap` → the gas layer), `layer_look`, `layer_looks` | path |
 | `data/model.py` | what a dump holds, whatever the code: `Dump` (units, time, layers), `Layer` (name, `kind`: `sph` / `points` / `unknown`, `n`, `fields`, `meta`, lazy `read(*fields)`, standard quantities `get("pos", "size", "alive", "id", "mass", "vel", "density")`; `read` / `get` take `at=` element indices to read only those), `Field` (dtype, unit dimensions, or the physical `unit` of a field not in code units) | — |
-| `data/quantities.py` | what a layer can be drawn as besides its column (`quantities(layer)`: its float fields and `density`), `unit_of` (physical units by dimensions, `PHYS_UNITS`), `read_quantity`, `default_scale`, `label` | numpy, constants |
+| `data/quantities.py` | what a layer can be drawn as besides its column (`quantities(layer)`: its float fields and `density`), `dims_of` / `plane_dims` / `plane_cgs` (a map's dimensions, cgs value of its code unit), `display` (its display unit label and cgs value), `read_quantity` (stored values), `default_scale`, `label` | numpy, constants, units |
+| `data/units.py` | display units: `CHOICES` per kind (length, mass, time, velocity, density, column), `PRESETS`, `detect(code)` (nearest to the dumps' code units), `normalize`, `unit_cgs`, `unit_label`, `time_label`, `migrate_quantity_ranges` (version-1 paths) | constants |
 | `data/readers/` | dump readers, one module per simulation code: `base.py` (`DumpReader`: `name`, `sniff`, `open` → `Dump`; `read_sinks`, `read_gas` generic, from the standard quantities), `fortran.py` (`FortranFile`), `phantom.py` (`PhantomReader`: layers from the blocks and particle types); `__init__.py`: `READERS`, `detect`, `resolve_format`, `get_reader` | numpy, data |
 | `path/track/` | what a camera follows (the only part of `path/` that reads dumps, through `data/`): `__init__.py` (targets: `make_target`, `target_key`, `target_method`, `is_sink`; `METHODS`, `KIND_METHODS` / `methods_for` (layer kind → methods), `pick_center` (the point a click picks in a sample), `Track` base, shared `hermite` / `hold_dead`, `read_members` / `pick_elements` (slot reads checked with ids), `build_target`); `sinks.py` (`SinkTracks`: every sink in every dump, `raw_at` / `sinks_at(dump, look)`, `split_sinks` (sink modes), npz cache); `particle.py` (`ParticleTrack`); `group.py` (`GroupTrack`: sequential mean-shift centre, threads) | numpy, data, constants |
 | `data/previews/` | what the instant views draw of a dump, per layer kind (optional): `PREVIEWS` (kind → module), `make_preview(fmt, path, n, layers)` (`None`: the kind has none; the main layer's preview, with those of the other `layers` asked for in its `"layers"`); `sph.py`: `particle_rank`, `preview` (fixed-rank sample with grown smoothing lengths, type `points`) | data, constants |
@@ -254,14 +255,25 @@ Imports inside the package are relative. Dependency rules:
    the SPH interpolation at each pixel's point of it (`kernels/sph.slice_deposit`, through
    `camera.slice_feet`: the plane faces the camera, so it maps to pixels affinely and
    honours the lens shift; `test_slice_matches_the_sph_interpolation_on_the_plane`):
-   density [g/cm³] for a column layer, the density weighted quantity otherwise. The
+   density for a column layer, the density weighted quantity otherwise. The
    mode switches at keys (`evaluate`: the segment's first key's); colour ranges are
    splined per run of keys of one mode and held across a switch (`campath.ByMode`), so
    the ranges of one mode never shape the other's. Sinks drawn: those within
    `look["slice_sinks"]` of the frame height of the plane (`compose.sinks_in_slice`,
    renders and proxy); no extinction. Scenes without `slices` leave them to native; the
    instant views use the same kernel, serial (`proxy._slice_layer`, previews carry
-   `density_unit`).
+   their `code` units).
+21. **Units are for display only.** Scenes and previews give maps in the dump's code units
+   (`Dump.units`: cgs `udist`, `umass`, `utime`, from every reader); colour ranges are
+   stored in cgs (log10 on a log scale: `CamState.clim` defaults to `DEFAULT_CLIM`, log
+   g/cm²) and mapped through `opts["unit"]` (`compose.display_plane`: the cgs value of
+   the map's code unit, `plane_cgs` / `proxy.sample_cgs`). The display units
+   (`look["units"]`, `data/units.py`; detected at launch, the Units menu) only change the
+   numbers shown (panels, time labels, lengths): changing them changes no pixel and no
+   stored value. Lengths kept in physical units (`star_max_racc_pc`, a group's
+   `radius_pc`) stay so. Path files are version 2; version 1 ranges (M☉/pc², the old
+   display units) are converted at load (`campath._ranges_to_cgs`, quantities once their
+   dimensions are known: `units.migrate_quantity_ranges`).
 
 ## Extending
 
@@ -276,7 +288,8 @@ Imports inside the package are relative. Dependency rules:
   cheaply, never raising: the format is detected from the dumps, `--format` / the path's
   `"format"` only override it), `open(path)` (the `Dump`: one layer per kind of matter the
   file holds, named `gas`, `dust/<k>`, `sinks`, ... where the code says what they are,
-  generic names and kind `unknown` otherwise; read the structure only, field values in
+  generic names and kind `unknown` otherwise; `Dump.units` with the cgs values of the
+  code units `udist`, `umass`, `utime` (display units are detected from them); read the structure only, field values in
   `Layer.read`, and the code's conventions as the standard quantities of `Layer.get`:
   what is alive, ids, sizes, masses; `read_sinks` / `read_gas` are built on them);
   register it in `READERS`. Add a synthetic dump writer next to

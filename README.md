@@ -200,13 +200,13 @@ and keeps its settings. The instant views draw every ticked layer that has a pre
 cached dumps again with it), blended like the real render.
 
 Each layer panel has a **quantity** list: the column density (the default), or one of the
-layer's quantities, its fields (temperature, velocities, ... with their units: code units
-are converted to km/s, Myr, pc, ...) and its density (for SPH, ρ = m (hfact/h)³, in
-g/cm³). A quantity is drawn averaged along each line of sight, weighted by density, as
+layer's quantities, its fields (temperature, velocities, ... shown in the display units,
+below) and its density (for SPH, ρ = m (hfact/h)³). A quantity is drawn averaged along each line of sight, weighted by density, as
 splash and sarracen do: ⟨A⟩ = ∫ρA dz / ∫ρ dz, for SPH Σ mA W / Σ mW with the same kernel
-integrals. Positive quantities get a log scale, signed ones (velocities) a linear one
-(pick a diverging colormap). Choosing a quantity refits the colour range (in the movie
-editor, every key's). Pixels where almost no gas is seen (a column below 10⁻⁶ of the
+integrals. Positive quantities get a log scale and inferno, signed ones (velocities) a
+linear scale and coolwarm (the colormap follows the scale while it is one of these two:
+one you picked yourself is kept). Choosing a quantity refits the colour range (in the movie
+editor, every key's). The first view of the view mode fits its ranges on its sample. Pixels where almost no gas is seen (a column below 10⁻⁶ of the
 frame's bright ones) are drawn empty, showing the layers under it. Quantities are drawn by
 plouf's own renderer, even with `--engine shamrock` (shamrock draws columns only): the
 first frame of a quantity loads the dump in it.
@@ -223,6 +223,18 @@ before a switch keeps the previous key's ranges, and the ranges of slice keys ar
 interpolated among slice keys only (those of column keys among column keys). Slices are
 drawn by plouf's own renderer, even with `--engine shamrock`.
 
+**Units.** Every number plouf shows (colour ranges, times, distances, the group radius,
+the star / core threshold, the core radius) is in the *display units*, which only change
+how numbers are shown: the dumps' values (code units) are what is computed with, and
+colour ranges are saved in cgs. At launch they are detected from the dumps' code units
+(whatever the code: each of length, mass and time the nearest common unit, the column and
+density units from the scale: pc and M☉/pc² for a cloud in pc, au and g/cm² for a disc in
+au, kpc for a galaxy). The **Units** menu changes them: Length (cm, km, R☉, au, pc, kpc,
+Mpc), Mass (g, M⊕, M_J, M☉), Time (s, day, yr, kyr, Myr, Gyr), Velocity, Density, Column
+density, each also *code* (the dumps' own); and **Presets** (Auto: detected again;
+stellar, disc, cloud, galaxy, code). They are saved with the path (`look["units"]`) and
+used by `render` for the time label.
+
 ## Tracking: following a star, a core, a particle or a group
 
 The **Tracking** panel (both modes, one choice for both) sets what a click picks to follow,
@@ -232,7 +244,8 @@ particle or a group: following one cell of an AMR grid would make no sense):
 * **Particle** (default): clicking the gas picks the gas particle nearest the gas under the
   click; it is followed like a sink, with its own positions and velocities, and held in
   place once it is accreted. Cheap: about 9 s for 1000 dumps of 2.5M particles.
-* **Group**: clicking the gas picks the particles within the *group radius* (default 1 pc)
+* **Group**: clicking the gas picks the particles within the *group radius* (default 2% of
+  the distance from the camera to its target)
   of the gas under the click, followed by the centre of the part of them picked (below).
 * **Sink**: clicks pick sinks only.
 
@@ -281,18 +294,25 @@ their tracks (from the cache when the editor read them).
 ## Path file (JSON)
 
 ```json
-{ "fps": 30, "duration": 12, "resolution": [1920, 1080],
+{ "version": 2, "fps": 30, "duration": 12, "resolution": [1920, 1080],
   "dumps": ["/abs/esc_00400", "/abs/esc_00500"], "format": "phantom",
   "look": {"layers": {"gas": {"show": true, "cmap": "inferno", "clim": null, "opacity": 1},
-                      "dust/0": {"show": true, "cmap": "viridis", "clim": [-1, 2], "opacity": 0.8}},
+                      "dust/0": {"show": true, "cmap": "viridis", "clim": [-4.7, -1.7], "opacity": 0.8}},
+           "units": {"length": "pc", "mass": "M☉", "time": "Myr", "velocity": "km/s", "density": "g/cm³", "column": "M☉/pc²"},
            "show_stars": true, "show_cores": true, "core_radius": null, ...},
   "keyframes": [{"t": 0, "pos": [..], "target": [..], "up": [..], "fov": 45, "dump": 0,
-                 "clim": [0.1, 3.5], "exposure": 0, "extinction": 1,
+                 "clim": [-3.58, -0.18], "exposure": 0, "extinction": 1,
                  "follow": null, "ride": false, "ease": false, "stretch": 1,
-                 "layers": {"gas": {"cmap": "magma", "opacity": 0.8}, "dust/0": {"clim": [-1, 1]}}}, ...],
+                 "layers": {"gas": {"cmap": "magma", "opacity": 0.8}, "dust/0": {"clim": [-4.7, -2.7]}}}, ...],
   "targets": {"group:3f2a…": {"method": "group", "layer": "gas", "dump": 500, "center": [..], "radius_pc": 1.0},
               "particle:9c01…": {"method": "particle", "layer": "gas", "dump": 120, "center": [..]}} }
 ```
+
+Colour ranges (`clim`) are in cgs: log10 of g/cm² for columns, of g/cm³ for slices, the
+field's cgs unit (K for temperatures) for quantities, raw cgs values on a linear scale.
+Files written before the units (no `"version": 2`) held them in M☉/pc² (columns) and the
+units then shown (km/s, Myr, pc, ...); they are converted at load and get the cloud units
+(pc, M☉, Myr) they were shown in.
 
 A key's `layers` (optional) sets, per layer, the values of this key: `clim` (the Σ range of
 a layer other than the gas; the gas's is the key's `clim`), `opacity` and `cmap`. What a key
@@ -333,7 +353,7 @@ camera stays level; only a roll (Q/E) changes it.
 
 ## Rendering
 
-* gas: `model.render_column_integ("rho")` with `shamrock.math.Camera3d_f64_3`, log Σ in M☉/pc²
+* gas: `model.render_column_integ("rho")` with `shamrock.math.Camera3d_f64_3`, Σ in code units (mapped to colours through the range in cgs)
   (or the native SPH renderer, below).
 * stars (sinks with accretion radius < 0.01 pc), in true colour:
   * luminosity, radius, temperature from the mass (main sequence relations); black body

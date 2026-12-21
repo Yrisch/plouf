@@ -23,7 +23,9 @@ import subprocess
 import sys
 import time
 
-from .data.readers import READERS, resolve_format
+from .data.quantities import dims_of
+from .data.readers import READERS, get_reader, resolve_format
+from .data.units import migrate_quantity_ranges, time_label
 from .path.track import build_target
 from .path.track.sinks import SinkTracks
 from .path.camera import stereo_eyes
@@ -73,6 +75,11 @@ def main():
     frames = range(a, b)
 
     fmt = resolve_format(args.format or path.format, path.dumps)
+    if path.legacy_quantities:  # an old file: its quantities' ranges to cgs, once their dimensions are known
+        reader = get_reader(fmt, path.dumps[0])
+        dump = reader.open(path.dumps[0])
+        main = reader.gas_layer(dump).name
+        migrate_quantity_ranges(path, lambda n, q: dims_of(dump[main if n == "gas" else n], q) if (n == "gas" or n in dump) else None)
     scene = make_scene(args.engine, args.sycl, fmt)
     print(f"renderer: {scene.name}", flush=True)
     renderer = FrameRenderer(scene)
@@ -101,7 +108,7 @@ def main():
         t0 = time.perf_counter()
         st = path.evaluate(path.frame_time(i))
         if scene.load(path.dump_path(st), fmt, [name for name, _ in layer_looks(path.look)]):
-            print(f"loaded {scene.path} (t = {scene.time_myr:.3f} Myr, {scene.load_time:.1f} s)", flush=True)
+            print(f"loaded {scene.path} ({time_label(scene.time, scene.code_units, path.look.get('units'), 3)}, {scene.load_time:.1f} s)", flush=True)
         timings = {}
         exposure = star_exposure(path, path.frame_time(i), renderer.starlight, nx, ny)  # of the mono camera: same for both eyes
         cams = [st] if args.stereo is None else stereo_eyes(st, args.stereo, nx, ny)

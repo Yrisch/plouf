@@ -24,8 +24,9 @@ from PyQt6.QtGui import QColor, QPainter, QPen
 
 from ..path.camera import ZNEAR, normalize, project
 from ..path.campath import normalize_look
+from ..data.units import time_label
 from ..render.compose import sinks_in_slice
-from ..render.proxy import proxy_frame, splat_layer
+from ..render.proxy import proxy_frame, sample_cgs, splat_layer
 from .keymaps import KEYMAPS, key_char, keymap_hint
 from .qtutil import draw_dots, fit_rect, rgb32_to_qimage
 from .workers import LatestWorker
@@ -147,19 +148,21 @@ class Viewfinder(QtWidgets.QWidget):
         def job(stale):
             t0 = time.perf_counter()
             k = 2 if fast else 1  # half of the sample: twice the mass, kernels 2^(1/3) wider
-            sig = splat_layer(gas, st, nx, ny, k, layers.get("gas", {}).get("quantity"))
+            gq = layers.get("gas", {}).get("quantity")
+            sig = splat_layer(gas, st, nx, ny, k, gq)
             if sig is None:
                 return None  # its quantity's values not read yet: the last image stays
-            planes = {}
+            planes, units = {}, {"gas": sample_cgs(gas, gq, st.slice)}  # maps in code units, ranges in cgs
             for name, s in others.items():
                 plane = splat_layer(s, st, nx, ny, k, layers[name]["quantity"])
                 if plane is not None:
                     planes[name] = plane
+                    units[name] = sample_cgs(s, layers[name]["quantity"], st.slice)
             if not fast and stale():
                 return None  # a full proxy the view moved on from: the coarse one asked now comes sooner
             # a coarse proxy is always finished and shown, even if the view moved on meanwhile:
             # while dragging a newer view is always waiting, so dropping those would show nothing
-            img = rgb32_to_qimage(proxy_frame(sig, st, look, sinks, planes))
+            img = rgb32_to_qimage(proxy_frame(sig, st, look, sinks, planes, units))
             if stars is not None:
                 self._draw_stars(img, st, *stars)
             return img, (time.perf_counter() - t0) * 1e3, st
@@ -268,7 +271,7 @@ class Viewfinder(QtWidgets.QWidget):
             di = ed.path.dump_index(ed.live)
             info += f"  ·  dump {di} {os.path.basename(ed.path.dumps[di])}"
         if meta:
-            info += f"  ·  {meta['time_myr']:.2f} Myr"
+            info += f"  ·  {time_label(meta['time'], meta['units'], self.look().get('units'))[4:]}"
         p.drawText(QPointF(rect.left() + 8, rect.bottom() - 8), info)
         on = ed.key_index()
         if on is not None:

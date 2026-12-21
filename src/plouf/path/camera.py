@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from ..constants import DEFAULT_CLIM
+
 ZNEAR = 1e-3
 
 
@@ -78,7 +80,7 @@ class CamState:
     up: np.ndarray
     fov: float = 45.0
     dump: float = 0.0
-    clim: tuple = (0.1, 3.5)  # log10 column density [Msun/pc^2] of the gas layer
+    clim: tuple = DEFAULT_CLIM  # colour range of the gas layer, cgs: log10 column density [g/cm^2] (data/units.py)
     exposure: float = 0.0  # star exposure, dex
     extinction: float = 1.0  # star extinction multiplier
     follow: object = None  # what the camera looks at (None: world): a sink id (int) or a particle / group key ("particle:...", "group:...", path/track/)

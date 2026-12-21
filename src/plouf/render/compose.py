@@ -9,6 +9,8 @@ The exact path of every real render (float64 columns, render/frame.py); the inst
 views use render/proxy.py, which builds on the colormaps and discs here.
 """
 
+import math
+
 import numpy as np
 
 from ..kernels import image as kimage
@@ -58,11 +60,17 @@ def display_plane(plane, opts, clim):
     """
     (plane, clim) for gas_index from a layer's map and its options: a column density or a
     quantity on a log scale as they are (NaN, nothing seen: the bottom of the colormap); a
-    quantity on a linear scale (clim in its unit) mapped to 10**t, t = 0 .. 1 across clim.
+    quantity on a linear scale mapped to 10**t, t = 0 .. 1 across clim. clim is in cgs (log10
+    of it on a log scale); opts["unit"]: the cgs value of the map's unit (the scenes' maps
+    are in code units, data/quantities.py plane_cgs; default 1: a map in cgs).
     """
+    unit = float(opts.get("unit", 1.0))
     if opts.get("scale", "log") != "linear":
+        if unit != 1.0:
+            shift = math.log10(unit)
+            clim = (clim[0] - shift, clim[1] - shift)
         return plane, clim
-    lo, hi = clim
+    lo, hi = clim[0] / unit, clim[1] / unit
     t = np.clip((np.asarray(plane, dtype=np.float64) - lo) / max(hi - lo, 1e-12), -1.0, 2.0)
     return 10.0**t, (0.0, 1.0)
 

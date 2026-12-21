@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from ..constants import DEFAULT_SINK_MODE, STAR_MAX_RACC_PC
+from ..constants import DEFAULT_SINK_MODE, LEGACY_UNITS, LOG_MSUN_PC2, STAR_MAX_RACC_PC
 from .camera import CamState, cmap_spec, cmap_weights, normalize, rotate
 
 
@@ -179,6 +179,9 @@ DEFAULT_LOOK = {
     # layers of the dump drawn as column densities, by name (data/model.py), bottom first:
     # the first shown one is opaque, the next ones are blended over it (render/compose.py)
     "layers": {"gas": dict(DEFAULT_LAYER_LOOK)},
+    # display units (data/units.py: length, mass, time, velocity, density, column), None: the
+    # default (cloud: pc, M☉, Myr); only for showing numbers, computations use the dumps' values
+    "units": None,
     "show_stars": True,
     # a slice (CamState.slice) shows the sinks within this fraction of the frame height of its plane
     "slice_sinks": 0.05,
@@ -302,6 +305,9 @@ class CameraPath:
 
     def __post_init__(self):
         self._interp = None
+        # {layer: quantity} whose ranges an old file holds in the units shown then (_ranges_to_cgs;
+        # data/units.py migrate_quantity_ranges converts them, it knows their dimensions)
+        self.legacy_quantities = {}
         self.tracks = None  # track.sinks.SinkTracks for keys following a sink (not saved)
         self.target_tracks = {}  # particle / group key -> its track.Track, read from self.targets (not saved)
         self.look = normalize_look(self.look)
@@ -614,7 +620,7 @@ class CameraPath:
 
     def to_dict(self):
         return {
-            "version": 1,
+            "version": 2,  # 2: colour ranges in cgs (data/units.py)
             "fps": self.fps,
             "duration": self.duration,
             "resolution": list(self.resolution),
@@ -646,6 +652,8 @@ class CameraPath:
             targets={**{k: {"method": "group", **g} for k, g in d.get("groups", {}).items()},  # files of 1d5061b
                      **{k: dict(g) for k, g in d.get("targets", {}).items()}},  # fmt: skip
         )
+        if d.get("version", 1) < 2:
+            p.legacy_quantities = _ranges_to_cgs(p, d.get("keyframes", []))
         # files from before per-key ease: the global "ease in/out" eased the first key
         old_ease = p.look.pop("ease", None)
         ks = d.get("keyframes", [])
@@ -663,6 +671,34 @@ class CameraPath:
     def load(filename):
         with open(filename) as f:
             return CameraPath.from_dict(json.load(f))
+
+
+def _ranges_to_cgs(p, keys):
+    """
+    A path file from before the units (version 1): its colour ranges were in Msun/pc^2 for
+    columns, g/cm^3 for slices: in cgs now (the default units before: cloud). Returns
+    {layer: quantity} of the layers drawn as a quantity (their ranges, in the units of
+    their dimensions then, are left to data/units.py migrate_quantity_ranges).
+    """
+    if p.look.get("units") is None:
+        p.look["units"] = dict(LEGACY_UNITS)
+    layers = p.look["layers"]
+    quantities = {n: o["quantity"] for n, o in layers.items() if o.get("quantity") is not None}
+
+    def shift(c, slc):
+        return c if slc else (c[0] + LOG_MSUN_PC2, c[1] + LOG_MSUN_PC2)
+
+    for k, kd in zip(p.keyframes, keys):  # (not sorted yet: in the file's order)
+        st = k.state
+        if "gas" not in quantities and "clim" in kd:  # (without one: the default, in cgs already)
+            st.clim = shift(st.clim, st.slice)
+        for n, kv in st.layers.items():
+            if n not in quantities and "clim" in kv:
+                kv["clim"] = shift(kv["clim"], st.slice)
+    for n, o in layers.items():
+        if n not in quantities and o.get("clim") is not None:
+            o["clim"] = list(shift(o["clim"], False))
+    return quantities
 
 
 def make_orbit(

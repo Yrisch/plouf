@@ -264,7 +264,8 @@ def test_old_files_get_the_new_look_defaults_and_per_key_ease():
     assert q.look["layers"] == {"gas": dict(DEFAULT_LAYER_LOOK, cmap="magma")}  # from before the layers
     assert "cmap" not in q.look and "show_gas" not in q.look
     assert q.look["sinks"] == "cluster"  # from before the sink modes: rendered as they were
-    assert all(q.look[k] == v for k, v in DEFAULT_LOOK.items() if k not in ("layers", "sinks"))
+    assert all(q.look[k] == v for k, v in DEFAULT_LOOK.items() if k not in ("layers", "sinks", "units"))
+    assert q.look["units"]["length"] == "pc" and q.look["units"]["column"] == "M☉/pc²"  # from before the units: as shown then
     assert CameraPath().look["sinks"] == "markers" and CameraPath.from_dict({}).look["sinks"] == "markers"
     assert "ease" not in q.look
     assert [k.state.ease for k in q.keyframes] == [True, False]  # the old global ease eased the first key
@@ -376,3 +377,29 @@ def test_slices_switch_at_keys_with_ranges_of_their_own():
     q = CameraPath.from_dict(json.loads(json.dumps(p.to_dict())))
     assert [k.state.slice for k in q.keyframes] == [False, False, True, True, False]
     assert "slice" not in keys[0].state.to_dict()  # columns: as before
+
+
+def test_old_files_get_their_colour_ranges_in_cgs():
+    """Version 1 files: column ranges were log Msun/pc^2 (slices g/cm^3): in cgs now; version 2 files are read as they are."""
+    from plouf.constants import DEFAULT_CLIM, LOG_MSUN_PC2
+
+    keys = [{"t": 0, "pos": [0, -1, 0], "target": [0, 0, 0], "up": [0, 0, 1], "clim": [0.5, 3.0], "layers": {"dust/0": {"clim": [-1.0, 1.0]}}},
+            {"t": 1, "pos": [0, -2, 0], "target": [0, 0, 0], "up": [0, 0, 1], "clim": [-23.0, -19.0], "slice": True},
+            {"t": 2, "pos": [0, -3, 0], "target": [0, 0, 0], "up": [0, 0, 1]}]  # fmt: skip
+    look = {"layers": {"gas": {}, "dust/0": {"clim": [0.0, 2.0]}}}
+    q = CameraPath.from_dict({"keyframes": keys, "look": look})
+    assert q.keyframes[0].state.clim == pytest.approx((0.5 + LOG_MSUN_PC2, 3.0 + LOG_MSUN_PC2))
+    assert q.keyframes[0].state.layers["dust/0"]["clim"] == pytest.approx((-1.0 + LOG_MSUN_PC2, 1.0 + LOG_MSUN_PC2))
+    assert q.keyframes[1].state.clim == (-23.0, -19.0)  # a slice: g/cm^3, cgs already
+    assert q.keyframes[2].state.clim == DEFAULT_CLIM  # none in the file: the default, not shifted twice
+    assert q.look["layers"]["dust/0"]["clim"] == pytest.approx([LOG_MSUN_PC2, 2.0 + LOG_MSUN_PC2])
+    r = CameraPath.from_dict(json.loads(json.dumps(q.to_dict())))
+    assert r.to_dict() == q.to_dict()  # version 2: as saved
+    # a quantity's range: in the units of its dimensions then, converted once they are known
+    from plouf.data.units import migrate_quantity_ranges
+
+    look = {"layers": {"gas": {"quantity": "vx", "scale": "linear"}}}
+    q = CameraPath.from_dict({"keyframes": keys[:1], "look": look})
+    assert q.legacy_quantities == {"gas": "vx"} and q.keyframes[0].state.clim == (0.5, 3.0)
+    migrate_quantity_ranges(q, lambda layer, name: (1, 0, -1))
+    assert q.keyframes[0].state.clim == pytest.approx((0.5e5, 3.0e5))  # km/s -> cm/s

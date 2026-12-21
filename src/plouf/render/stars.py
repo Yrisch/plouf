@@ -13,10 +13,9 @@ kernels/stars.py. Used both by the render process and by the editor (dots, expos
 
 import numpy as np
 
+from ..constants import C_LIGHT_SI, H_PLANCK_SI, K_BOLTZ_SI, LSUN_W, PC_M, RSUN_M, SIGMA_SB_SI
 from ..kernels import stars as kstars
 from ..path.camera import ZNEAR, project
-
-PC_M = 3.0857e16
 
 
 def _cie_cmf(lam_nm):
@@ -54,9 +53,9 @@ class StarLight:
     three channels together, so the colours are kept; highlights fade to white.
     """
 
-    sigma_sb = 5.670374419e-8
-    Lsun = 3.828e26
-    Rsun = 6.957e8
+    sigma_sb = SIGMA_SB_SI
+    Lsun = LSUN_W
+    Rsun = RSUN_M
 
     # effective wavelengths of the sRGB channels [nm] and A_lambda / A_V there (Cardelli+1989, R_V=3.1)
     LAMBDA_RGB = np.array([610.0, 550.0, 465.0])
@@ -108,7 +107,7 @@ class StarLight:
 
     def _colour_lut(self, T):
         """Linear sRGB per W of bolometric luminosity of a black body at T."""
-        h, c, kb = 6.62607015e-34, 2.99792458e8, 1.380649e-23
+        h, c, kb = H_PLANCK_SI, C_LIGHT_SI, K_BOLTZ_SI
         lam = np.linspace(380.0, 780.0, 401)
         cmf = np.array(_cie_cmf(lam))  # (3, nl)
         lm = lam * 1e-9
