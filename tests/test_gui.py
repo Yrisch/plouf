@@ -1140,6 +1140,12 @@ def test_display_units(qapp, viewer, tmp_path):
     assert "au" in vm.info_text()
     # lengths kept in pc shown in au: the group radius, by default 2% of the distance to the target
     assert ed.group_radius_pc is None and ed.group_radius(vm.live) == pytest.approx(0.02 * vm.live.distance * ed.pc_per_unit())
+    combo = r["quantity"]
+    items = {combo.itemData(i): combo.itemText(i) for i in range(combo.count())}
+    assert items["vx"] == "vx [km/s]"
+    ed.set_units(velocity="au/yr")  # the quantity list follows the units
+    items = {combo.itemData(i): combo.itemText(i) for i in range(combo.count())}
+    assert items["vx"] == "vx [au/yr]"
     ed.set_units(preset="disc")
     assert ed.units["time"] == "yr" and "yr" in vm.panel.dump_label.text()
     ed.set_units(preset="auto")
