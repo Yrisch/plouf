@@ -39,7 +39,7 @@ class WorldView(QtWidgets.QWidget):
         self.ed = ed
         self.view = CamState(pos=[0, -90, 45], target=[0, 0, 0], up=[0, 0, 1], fov=40)
         self.setMinimumSize(300, 240)
-        self.hud_room = (0, 0)  # px at the top left and right under something else (inset.InsetViews)
+        self.hud_room = (0, 0, 0)  # px at the left and right of the top, and from the top, under something else (inset.InsetViews)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
         self._drag = None
@@ -247,11 +247,10 @@ class WorldView(QtWidgets.QWidget):
 
         self._gizmo(p)
         p.setPen(QColor(150, 150, 160))
-        left, right = self.hud_room
+        left, right, top = self.hud_room
         text = "WORLD  ·  drag: orbit  shift: pan  wheel: zoom  F: frame  1/3/7 or click an axis: views"
-        if p.fontMetrics().horizontalAdvance(text) > self.width() - left - right - 16:
-            text = "WORLD"
-        p.drawText(left + 8, 16, text)
+        if p.fontMetrics().horizontalAdvance(text) <= self.width() - left - right - 16:  # (its title bar names it otherwise)
+            p.drawText(left + 8, top + 16, text)
 
     def _sink_rings(self, p):
         ed = self.ed

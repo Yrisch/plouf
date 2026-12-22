@@ -1109,34 +1109,74 @@ def test_movie_tools(qapp, editor):
     assert texts == ["Save path", "Export current frame (full res)…", "Render movie…"]
 
 
+class ViewStub(QtWidgets.QWidget):
+    hud_room = (0, 0, 0)
+
+
 def test_the_world_view_is_an_inset_of_the_camera_view(qapp, editor):
-    """The camera view fills the room, the world view in its corner: swapped, resized, hidden (remembered) and shown again."""
+    """The camera view fills the room, the world view over it: moved, resized, swapped, hidden (remembered) and shown again."""
     from plouf.gui.inset import InsetViews
 
     ed, iv = editor, editor.views
     cam, world = ed.viewfinder, ed.world
-    drag = lambda x, y: iv._resize_to(QPointF(x, y))  # noqa: E731
-    size = iv.fraction
+    before = (iv.fraction, list(iv.spot))
+
+    def drag(w, to):
+        """Drag a handle of the inset with the mouse, to a point of the views."""
+        at = QPointF(9, 9)
+        start = QPointF(w.mapTo(iv, QtCore.QPoint(9, 9)))
+        for kind, p in ((QtCore.QEvent.Type.MouseButtonPress, start), (QtCore.QEvent.Type.MouseMove, QPointF(*to)), (QtCore.QEvent.Type.MouseButtonRelease, QPointF(*to))):
+            local = w.mapFrom(iv, p) if kind != QtCore.QEvent.Type.MouseButtonPress else at
+            QtWidgets.QApplication.sendEvent(w, QtGui.QMouseEvent(kind, local, iv.mapToGlobal(p), Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+
     try:
-        assert cam.size() == iv.size() and world.width() < 0.5 * iv.width() and not world.isHidden()
+        W, H = iv.width(), iv.height()
+        assert cam.size() == iv.size() and world.width() < 0.5 * W and not world.isHidden()
         assert cam.hud_room[0] > world.geometry().right()  # its texts begin after the inset
-        assert iv.childAt(world.geometry().center()) is world and iv.childAt(iv.width() - 20, iv.height() - 20) is cam
-        drag(0.5 * iv.width(), 0)
-        assert abs(world.width() / iv.width() - 0.5) < 0.03 and abs(world.width() / world.height() - 16 / 9) < 0.02
-        drag(10 * iv.width(), 0)
-        assert world.width() < 0.65 * iv.width()  # never over all of it
+        assert iv.childAt(world.geometry().center()) is world and iv.childAt(W - 20, H - 20) is cam
+        # its title bar is over it, seen through: the view is in the whole window
+        assert world.geometry().contains(iv.title_bar.geometry()) and world.hud_room[2] == iv.title_bar.height()
+        world.view.pos, world.view.target = np.array([0.0, -1.0, 0]), np.zeros(3)  # in the gas: bright behind the bar
+        at = iv.title_bar.geometry().center()
+        colour = lambda: iv.grab().toImage().pixelColor(at)  # noqa: E731
+        bright, ed.sample = colour(), ed.sample + 1e6  # nothing in view
+        ed.sample_id += 1
+        assert bright.lightness() > colour().lightness() + 10
+        ed.sample = ed.sample - 1e6
+        ed.sample_id += 1
+        drag(iv.grip, (0.5 * W, 0.3 * H))
+        assert abs(world.width() / W - 0.5) < 0.05 and abs(world.width() / world.height() - 16 / 9) < 0.02
+        drag(iv.grip, (10 * W, 10 * H))
+        assert world.width() < 0.65 * W  # never over all of it
+        drag(iv.grip, (0.35 * W, 0.1 * H))
+        # moved by its title: anywhere, within the view
+        size = world.size()
+        view = ed.world.view.pos.copy()
+        drag(iv.title_bar, (0.4 * W, 0.5 * H))
+        assert (iv.title_bar.x(), iv.title_bar.y()) == pytest.approx((0.4 * W - 9, 0.5 * H - 9), abs=1.5) and world.size() == size
+        np.testing.assert_array_equal(ed.world.view.pos, view)  # the window moved, not its camera
+        drag(iv.title_bar, (10 * W, 10 * H))
+        assert iv.spot == [1.0, 1.0] and iv.rect().contains(iv.plate.geometry()) and cam.hud_room == (0, 0, 0)
+        end = world.geometry().bottomRight()
+        drag(iv.grip, (0.5 * W, 0.6 * H))  # the grip is on its other side now
+        assert world.width() > size.width() and (world.geometry().bottomRight() - end).manhattanLength() <= 2
+        ed.resize(ed.width() + 150, ed.height() + 60)
+        qapp.processEvents()
+        assert iv.width() - world.geometry().right() < 15 and iv.height() - world.geometry().bottom() < 15  # still in its corner
         iv.swap_button.click()
         assert world.size() == iv.size() and cam.width() < world.width() and iv.childAt(cam.geometry().center()) is cam
+        assert iv.title_bar.label.text() == "Camera view"
         iv.swap_button.click()
         iv.hide_button.click()
         assert world.isHidden() and cam.size() == iv.size() and iv.show_button.text() == "World view"
-        other = InsetViews(("a", QtWidgets.QWidget()), ("b", QtWidgets.QWidget()), "movie/inset")
-        assert not other.inset_shown and other.fraction == iv.fraction  # remembered
+        other = InsetViews(("a", ViewStub()), ("b", ViewStub()), "movie/inset")
+        assert not other.inset_shown and other.fraction == iv.fraction and other.spot == iv.spot  # remembered
         iv.show_button.click()
         assert not world.isHidden() and iv.show_button.isHidden()
     finally:
         iv.show_inset(True)
-        iv._settings().setValue("movie/inset/size", size)
+        for k, v in zip(("size", "x", "y"), (before[0], *before[1])):
+            iv._settings().setValue(f"movie/inset/{k}", v)
 
 
 def test_movie_panel_begins_with_what_makes_a_movie(editor):

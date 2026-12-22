@@ -140,13 +140,13 @@ The window is laid out as in the view mode:
 |---|---|
 | **tools** (top) | those of the view mode, on the movie's camera: Front / Side / Top, Recentre, Orthographic, Slice, fov and distance (or frame height). Then the keys: **◆ Key** (lit when the playhead is on a key), **Delete key**, **Orbit…**. *Save*: the path, the current frame at full resolution, the movie. In a narrow window the first buttons only show their pictures. |
 | **camera view** (middle) | what the camera sees. Instant particle proxy while you move, then the real render (shamrock or native; layers + stars + cores, same compositor as the movie) ~0.2 s after you stop. Moving again drops a render in progress, so it never slows the view down. |
-| **world view** (in the corner) | simulation overview (particle splat, stars, cores), the path (coloured by time), every keyframe as a frustum with its number, the live camera in white. Drag the dots to move camera positions, the crosses to move targets (Ctrl: both). |
+| **world view** (small window) | simulation overview (particle splat, stars, cores), the path (coloured by time), every keyframe as a frustum with its number, the live camera in white. Drag the dots to move camera positions, the crosses to move targets (Ctrl: both). |
 | **timeline** | keyframes (drag to retime, Shift+drag to stretch the segment before a key, right-click to delete), simulation dump track, playhead (click / drag to scrub). Stretched segments are drawn in orange with their factor. |
 | **panel** (right) | in sections: the **camera** (position, target, up), the **keyframe** under the playhead (its dump, ease; key it or delete it), the **movie** (duration, fps, output and preview resolution), **tracking**, a section per layer and the sinks', the **overlays**. |
 
-The world view is a small window over the camera view: *Swap* exchanges them (to edit the path in large),
-*Hide* leaves the camera view alone (a *World view* button brings it back), its corner resizes it. Its size and
-whether it is shown are remembered.
+The world view is a small window over the camera view, moved by the see-through bar at its top: *Swap* exchanges them (to edit the path in large),
+*Hide* leaves the camera view alone (a *World view* button brings it back), its corner resizes it. Where it is, its size
+and whether it is shown are remembered.
 
 **◆ marks what keyframes hold.** Beside a value, full and yellow: the key under the playhead sets it (every
 key has its own Σ range, star exposure, camera, dump). Hollow: it is the movie's, for every key that
