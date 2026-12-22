@@ -492,6 +492,30 @@ def test_dumps_without_gas(qapp, tmp_path, monkeypatch):
         close_editor(qapp, ed)
 
 
+def test_a_grid_in_the_window(qapp, tmp_path, monkeypatch):
+    """Data without an instant view (yet): the real render is asked for at once, again if the window is resized meanwhile."""
+    from ramses import octree, write_output
+
+    tree = octree(lambda x, level: x[..., 0] < 0.5, 2, 3)
+    dumps = [write_output(tmp_path, 1, tree, lambda x, level: [1 + x[:, 0], *np.zeros((3, len(x))), x[:, 1]])]
+    ed = make_editor(qapp, types.SimpleNamespace(dumps=dumps), monkeypatch)
+    try:
+        vm, client = ed.viewmode, ed.render_client
+        assert ed.dump_layers() == [("gas", "amr")] and ed.track_methods() == []  # nothing on a grid to follow
+        assert wait(qapp, lambda: dumps[0] in ed.proxy.missing and client.requests)
+        n = len(client.requests)
+        ed.resize(ed.width() + 160, ed.height() + 90)
+        qapp.processEvents()
+        vm.canvas.repaint()
+        assert wait(qapp, lambda: len(client.requests) > n, 3)
+        nx, ny = vm.preview_size()
+        assert (client.requests[-1]["nx"], client.requests[-1]["ny"]) == (nx, ny)
+        quantity = vm.panel.look_panels.rows["gas"]["quantity"]
+        assert "pressure" in [quantity.itemData(i) for i in range(quantity.count())]
+    finally:
+        close_editor(qapp, ed)
+
+
 def test_the_sinks_section_is_there_if_a_dump_has_sinks(qapp, tmp_path, monkeypatch):
     """Those formed and gone between the first and the last dump count too, once the trajectories are read."""
     from phantom import write_dump

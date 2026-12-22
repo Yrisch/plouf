@@ -225,10 +225,10 @@ its kind (`sph` particles, `points`, or `unknown` for what plouf cannot interpre
 its fields, which are only read when needed. For Phantom: one layer per particle type
 (dust types named from the header), the sinks, and any other block as an `unknown` layer. Supporting another code (gadget,
 shamrock dumps, ...) means adding a reader module there. The real renders load each layer
-they draw through a *scene* (`src/plouf/scenes/`) for its kind (`sph` today; AMR or
-moving mesh data would be new kinds, with their own scenes): shamrock's
-(`scenes/shamrock/sph.py`, the gas only), or the native one, which reads the layer with
-the reader (`scenes/native/sph.py`, any SPH layer: the gas without shamrock, the dust).
+they draw through a *scene* (`src/plouf/scenes/`) for its kind (`sph`, `particles`, `amr`; a
+moving mesh would be a new kind, with its own scene): shamrock's
+(`scenes/shamrock/sph.py`, SPH gas only), or the native one, which reads the layer with
+the reader (`scenes/native/sph.py`: SPH gas without shamrock, dust, dark matter, stars; `scenes/native/amr.py`: cells).
 
 **RAMSES** (`data/readers/ramses.py`, 3D runs): a dump is an output's folder, `output_00080`. Give the folders
 (`./plouf run/output_000*`), or the run's (`./plouf run`, or *File → Set simulation dumps from a folder…*); in the dialog
@@ -236,8 +236,11 @@ for files, pick any file of the outputs. Its layers:
 
 * **dark matter** and **stars**, told apart by their family, or by their birth time in older versions. These
   particles have no smoothing length: each is spread over the cell size of its level;
-* **gas**, the leaf cells of the octree: read, *not drawn yet* (the main layer is then the dark matter).
+* **gas**, the leaf cells of the octree, each a uniform cube: see [the native renderer](#rendering-without-shamrock). It is the
+  main layer; without gas, the dark matter is.
 
+Not there yet for the gas cells: the instant views (while the camera moves, a sample of points stands for the gas, and the
+other layers show once the render is done) and following a group of gas.
 The gas variables have the names the run wrote (`hydro_file_descriptor.txt`), else those of the usual hydro and
 MHD layouts (`metallicity` if the particles have one; what is not known: `scalar_1`, ...). A cosmological run is in
 comoving coordinates, its times are ages of the universe. Not read: RAMSES's sinks, gravity files, and 1D / 2D runs.
@@ -510,7 +513,13 @@ star extinction integrates the same kernels between the camera and each star. It
 the CPU, compiled with numba on all the cores: ~1.3 s for 2.5M particles at 1080p (16
 cores), less than 0.1 s for a few 100k particles. Lower the view mode's *render size* or
 the editor's *preview width* for snappier previews of big dumps. Only Phantom dumps are
-rendered through shamrock; the native renderer renders any format with a fast reader (particles so far).
+rendered through shamrock; the native renderer renders any format with a fast reader.
+
+The native AMR renderer (`scenes/native/amr.py`) takes each leaf cell as a uniform cube, as the simulation does: a pixel
+gets the sum of density × length of its ray in each cell, exactly, in perspective too. Cells less than 8 pixels
+wide are averaged over the pixels (many rays per pixel), so small dense ones neither flicker nor vanish between two
+rays. A slice shows the cell at each pixel. Nothing is smoothed: zoomed in, the cells look like the cubes they are. About
+1 to 2 s for 2 to 3M cells at 1080p (12 threads).
 
 The other heavy loops (proxy splat, star PSF and stamps, colour mapping and compositing)
 are numba kernels too (`src/plouf/kernels/`), for any engine.

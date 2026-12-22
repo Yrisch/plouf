@@ -5,7 +5,7 @@ Guidance for AI coding agents (and humans) changing this code. User-facing docs 
 
 plouf explores simulation dumps (view mode, the default) and builds camera paths
 through them in a Qt editor (movie editor), rendered into movies. Today the data are
-Phantom SPH dumps and RAMSES outputs (their gas cells not drawn yet), but **SPH is one paradigm
+Phantom SPH dumps and RAMSES outputs, but **SPH is one paradigm
 of many**: AMR grids or moving meshes must be able to slot in (see "Adding a data paradigm"). Column densities come from a *scene*
 (`scenes/`), rendered by an *engine*: shamrock (python module `shamrock`, from
 `<shamrock build>/pysham`) or plouf's own native renderers (numba). Python: numpy,
@@ -50,7 +50,7 @@ src/plouf/
 | `constants.py` | physical constants (cgs; SI ones `_SI` / `_W` / `_M` for the star photometry), `LEGACY_UNITS` and `DEFAULT_CODE_UNITS`, `DEFAULT_CLIM` (cgs), `SINK_MODES`, `STAR_MAX_RACC_PC` (default star / core threshold of the cluster mode) | — |
 | `path/camera.py` | `CamState`, camera maths (`basis`, orbit/turntable/look/level, `_keep_hint`), `project`, `depth`, `ray`, `unproject_delta`, `window_state` (a window of an orthographic view), `frustum_corners`, `stereo_eyes` | numpy |
 | `path/campath.py` | `SerialHermite`, `Smoothstep`, `Keyframe`, `CameraPath` (keys → state at t, following, `retime_segment`), `make_orbit`, `DEFAULT_LOOK` (`"layers"`: per layer `show` / `cmap` / `clim` / `opacity`), `normalize_look` (old `show_gas` / `cmap` → the gas layer), `layer_look`, `layer_looks` | path |
-| `data/model.py` | what a dump holds, whatever the code: `Dump` (units, time, layers; `main`: the gas, else the first layer of matter, `sinks`; `time`: the one shown, `clock`: the one the velocities go with, both in the dump's code units; `in_look` / `look_name`: the looks call the main layer `MAIN_LAYER`, "gas", whatever it is), `Layer` (name, `kind`: `sph` / `particles` (dark matter, star particles: smoothed, no gas physics) / `amr` (leaf cells; read, not drawn yet: not in `MATTER`) / `points` (sinks) / `unknown`, `n`, `fields`, `meta`, lazy `read(*fields)`, standard quantities `get("pos", "size", "alive", "id", "mass", "vel", "density")`; `read` / `get` take `at=` element indices to read only those), `Field` (dtype, unit dimensions, or the physical `unit` of a field not in code units) | — |
+| `data/model.py` | what a dump holds, whatever the code: `Dump` (units, time, layers; `main`: the gas, else the first layer of matter, `sinks`; `time`: the one shown, `clock`: the one the velocities go with, both in the dump's code units; `in_look` / `look_name`: the looks call the main layer `MAIN_LAYER`, "gas", whatever it is), `Layer` (name, `kind`: `sph` / `particles` (dark matter, star particles: smoothed, no gas physics) / `amr` (leaf cells) / `points` (sinks) / `unknown`, `n`, `fields`, `meta`, lazy `read(*fields)`, standard quantities `get("pos", "size", "alive", "id", "mass", "vel", "density")`; `read` / `get` take `at=` element indices to read only those), `Field` (dtype, unit dimensions, or the physical `unit` of a field not in code units) | — |
 | `data/quantities.py` | what a layer can be drawn as besides its column (`quantities(layer)`: its float fields and `density`), `dims_of` / `plane_dims` / `plane_cgs` (a map's dimensions, cgs value of its code unit), `display` (its display unit label and cgs value), `read_quantity` (stored values), `default_scale`, `label` | numpy, constants, units |
 | `data/units.py` | display units: `CHOICES` per kind (length, mass, time, velocity, density, column), `PRESETS`, `detect(code)` (nearest to the dumps' code units), `normalize`, `unit_cgs`, `unit_label`, `time_label`, `migrate_quantity_ranges` (version-1 paths) | constants |
 | `data/readers/` | dump readers, one module per simulation code: `base.py` (`DumpReader`: `name`, `sniff`, `open` → `Dump`; `read_sinks`, `read_gas` generic, from the standard quantities), `fortran.py` (`FortranFile`), `phantom.py` (`PhantomReader`: layers from the blocks and particle types), `ramses.py` (`RamsesReader`: an output's folder; the leaf cells, kind `amr`, dark matter and stars; the places of the records computed from the octs' counts, checked with the files' sizes); `__init__.py`: `READERS`, `detect`, `find_dumps` (a folder's), `resolve_format`, `get_reader` | numpy, data |
@@ -58,6 +58,7 @@ src/plouf/
 | `data/previews/` | what the instant views draw of a dump, per layer kind (optional): `PREVIEWS` (kind → module), `make_preview(fmt, path, n, layers)` (`None`: the kind has none; the main layer's preview, with those of the other `layers` asked for in its `"layers"`); `sph.py`: `particle_rank`, `preview` (fixed-rank sample with grown smoothing lengths, type `points`) | data, constants |
 | `data/proxycache.py` | `ProxyCache(fmt, ...)`: previews in an LRU (`set_layers`: the other layers they carry, the drawn ones; another set empties the cache), prefetch by reader threads, in worker processes for the editor; `missing` (path → error, or `None` for a kind without preview); does not look inside a preview | data |
 | `kernels/sph.py` | M4 column kernel (`kernel_column`, `F_Q2` table, `stamp_q2`), `deposit_stamps` (any widths, bands of rows in parallel), `deposit_whole`, `slice_deposit` (3D kernel on a plane; parallel bands or serial) | numpy, numba |
+| `kernels/amr.py` | `cell_columns` (length of each pixel's ray in cubic cells: rays at the pixel centres, on finer pixels for small cells, the smallest spread), `columns_between` (segments), `cell_slice`; the view as numbers | numpy, numba |
 | `kernels/splat.py` | the proxy splat's per point pass (`class_grids`: project, size class, bilinear deposit; serial, nogil) | numpy, numba |
 | `kernels/image.py` | `upsample_add` (cubic, as scipy zoom; `interpolate=False`: positive B-spline weights), `weighted_mean` (a quantity's num / den, NaN where nothing is seen), `gas_index`, `gather`, `shade` | numpy, scipy, numba |
 | `kernels/stars.py` | `moffat`, `psf`, `psf_table`, `stamp_stars`, `stretch` | numpy, numba |
@@ -65,6 +66,7 @@ src/plouf/
 | `scenes/shamrock/` | `init_shamrock` (the only `import shamrock`, lazy); `sph.py`: `ShamrockSPHScene` (Phantom dump in a shamrock SPH model) | shamrock, path, scenes |
 | `scenes/native/base.py` | `NativeScene`: what the native scenes share (loading, units, sinks, quantities, `column`); a subclass reads its elements and draws columns, slices and columns to points; `density_weighted` | kernels, data, scenes |
 | `scenes/native/sph.py` | `column_render`, `slice_render`, `column_to_points`, `NativeSPHScene`, `NativeParticlesScene` (kind `particles`, the same kernels) | kernels, path, data, scenes |
+| `scenes/native/amr.py` | `column_render`, `slice_render`, `column_to_points`, `NativeAMRScene` (leaf cells; no preview yet: `gas_sample` gives points that follow the mass) | kernels, path, data, scenes |
 | `render/colormaps.py` | `lut`, `lut8` (colour tables of a colormap or a fade), `quantize` | numpy, matplotlib |
 | `render/legend.py` | `Legend`: what a frame says beside its picture (time, frame height, a `Colorbar` per layer drawn) in the display units, plain data; `make_legend` | path, data |
 | `render/overlays.py` | the marks over the picture: `OVERLAYS` (name → function giving a `Mark`), `patches` (placed RGBA images, for `compose` and the viewfinder), `draw_overlays` | path, data, colormaps, Pillow |
@@ -313,6 +315,12 @@ Imports inside the package are relative. Dependency rules:
    pixel, their texts from the same `Legend` as the overlays. The render process writes them
    (a request with `"save"` and `"figure"`, the options). matplotlib's default style is
    forced: a user's matplotlibrc never changes them.
+25. **Cells are uniform cubes, drawn exactly** (`kernels/amr.py`): density × the length of the ray of each pixel
+   centre in each leaf, no tree, no smoothing (`test_columns_are_the_integral_along_each_ray`). Cells under
+   `RESOLVED` px are averaged on finer rays, the same for every cell of a fineness, so a uniform region has no moire
+   (`test_a_uniform_grid_is_uniform`: spreading every small cell's mass over pixels instead rippled by 2%); only those under
+   `SMALL` px are spread. A cell across the camera's plane is cut there, culled with the sides of the frustum. A
+   quantity is empty only where there is no cell (`empty_below` 0: grids hold real voids).
 
 ## Extending
 
@@ -340,7 +348,7 @@ Imports inside the package are relative. Dependency rules:
   register it in `READERS`. Add a synthetic dump writer next to
   `tests/phantom.py`. If shamrock should render it, teach the shamrock scene of that kind
   to load it.
-* **Adding a data paradigm** (AMR cells, moving mesh cells, ...): a reader with the new
+* **Adding a data paradigm** (moving mesh cells, ...; `amr` is the example): a reader with the new
   `kind` on its layers; a native scene `scenes/native/<kind>.py` (a `NativeScene`, the interface in `scenes/__init__.py`)
   with its kernels in `kernels/<kind>.py`; register it in `scenes.SCENES`; a brute-force
   column test like `test_native_sph.py`. Optionally a preview for the instant views,
@@ -397,7 +405,7 @@ PLOUF_TEST_DUMP=/path/to/dump ./plouf test     # + shamrock tests (render proces
   work with the `wait(app, cond)` helper, never with sleeps.
 * `tests/test_native_sph.py` checks the native SPH renderer against brute-force ray
   integrals (no shamrock needed) and runs the render process and the batch renderer with
-  it; `tests/test_kernels.py` checks each kernel against an independent reference;
+  it; `tests/test_amr.py` the same for the cells; `tests/test_kernels.py` checks each kernel against an independent reference;
   `tests/test_proxy.py` the instant views' helpers; `tests/test_ramses.py` the RAMSES reader (writer:
   `tests/ramses.py`, copies of octs hold wrong values on purpose); `tests/test_particles.py` dumps without gas
   (`tests/collisionless.py`, a made-up format).

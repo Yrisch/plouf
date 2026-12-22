@@ -187,11 +187,11 @@ def test_files_it_cannot_read(tmp_path, tree):
 
 
 def test_the_particles_are_drawn(tmp_path, tree):
-    """The dark matter is the main layer, the stars another one, until the cells are drawn."""
+    """Without gas the dark matter is the main layer, the stars another one."""
     from plouf.data.previews import make_preview
     from plouf.scenes import make_scene
 
-    d = write_output(tmp_path, 1, tree, flow, cells(4000, stars=1000), nstar=1000)
+    d = write_output(tmp_path, 1, tree, None, cells(4000, stars=1000), nstar=1000)
     p = cells(4000, stars=1000)
     sc = make_scene("native")
     sc.load(d, None, ["stars"])

@@ -28,9 +28,9 @@ from ...kernels import image as kimage
 from .. import alive_sinks, scene_meta
 
 
-def density_weighted(num, den):
-    """num / den where the column is seen (NaN elsewhere: nothing to average there, QUANTITY_EMPTY_BELOW)."""
-    return kimage.weighted_mean(num, den, QUANTITY_EMPTY_BELOW)
+def density_weighted(num, den, empty_below=QUANTITY_EMPTY_BELOW):
+    """num / den where the column is seen (NaN elsewhere: nothing to average there; empty_below: kimage.weighted_mean)."""
+    return kimage.weighted_mean(num, den, empty_below)
 
 
 class NativeScene:
@@ -42,6 +42,7 @@ class NativeScene:
     quantities = True  # draws a layer's quantities averaged along the rays (data/quantities.py), not only its column
     slices = True  # draws slices (CamState.slice)
     orthographic = True  # draws orthographic cameras (CamState.ortho)
+    empty_below = QUANTITY_EMPTY_BELOW  # fraction of the bright columns under which a pixel sees nothing of a quantity
 
     def __init__(self, fmt=None):
         self.reader = get_reader(fmt) if fmt else None  # else from the first dump loaded
@@ -120,7 +121,7 @@ class NativeScene:
         if quantity is None:
             return draw(state, nx, ny, check, None)
         den, num = draw(state, nx, ny, check, self.values(quantity))
-        return density_weighted(num, den)
+        return density_weighted(num, den, self.empty_below)
 
     def column_to_points(self, origin, pts, state=None, check=None):
         """Column [Msun/pc^2] between the camera (state, at origin) and each point."""

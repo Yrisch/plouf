@@ -512,11 +512,11 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
 
     def track_methods(self, look=None):
         """
-        The tracking methods offered: those of the kinds of the dumps' layers, and sinks if
+        The tracking methods offered: those of the kind of the main layer (where clicks pick), and sinks if
         there are and the look (default the movie's) draws them (sinks not drawn are not picked).
         """
         look = self.path.look if look is None else look
-        kinds = [k for _, k in self.dump_layers()]
+        kinds = [k for name, k in self.dump_layers() if name == MAIN_LAYER]
         if self.has_sinks() and look.get("show_sinks", True):
             kinds.append("points")
         return methods_for(kinds)
@@ -1276,7 +1276,7 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
             self._use_sample({"pos": msg["sample"], "weight": msg["weight"], "size": None, "code": msg["meta"].get("units")}, msg["meta"]["path"])  # no fast reader for it
         m = self.meta
         self.statusBar().showMessage(
-            f"loaded {os.path.basename(m['path'])}: {m['npart']} particles, {len(self.sinks['id'])} sinks, "
+            f"loaded {os.path.basename(m['path'])}: {m['npart']} {'cells' if m['kind'] == 'amr' else 'particles'}, {len(self.sinks['id'])} sinks, "
             f"{time_label(m['time'], m['units'], self.units)} ({m['load_time']:.1f} s)",
             8000,
         )

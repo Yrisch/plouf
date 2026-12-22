@@ -5,7 +5,7 @@
 
 """
 Scenes: one simulation dump loaded and rendered as column densities. What a scene is
-made of depends on the data paradigm (SPH particles today; AMR cells, moving mesh cells
+made of depends on the data paradigm (SPH particles, AMR cells; moving mesh cells
 later) and on the engine that integrates the columns:
 
     shamrock/<kind>.py   through shamrock (MPI + SYCL), one module per shamrock solver
@@ -18,7 +18,7 @@ extinction). Everything after the scenes (render/: frames, stars, compositing, t
 render process) only sees this interface:
 
     name                  the engine ("shamrock" or "native")
-    kind                  the paradigm ("sph")
+    kind                  the paradigm ("sph", "particles", "amr")
     main_only             True if it can only render the main (gas) layer (shamrock's loader)
     loaded                a dump is loaded
     load(path, fmt, layer)  load a layer of a dump (layer None: the main one; False if it already
@@ -54,6 +54,7 @@ SCENES = {  # (engine, kind) -> (module in this package, class)
     ("shamrock", "sph"): ("shamrock.sph", "ShamrockSPHScene"),
     ("native", "sph"): ("native.sph", "NativeSPHScene"),
     ("native", "particles"): ("native.sph", "NativeParticlesScene"),
+    ("native", "amr"): ("native.amr", "NativeAMRScene"),
 }
 
 
