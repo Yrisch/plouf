@@ -48,7 +48,7 @@ src/plouf/
 | module | role | may import |
 |---|---|---|
 | `constants.py` | physical constants (cgs; SI ones `_SI` / `_W` / `_M` for the star photometry), `LEGACY_UNITS` and `DEFAULT_CODE_UNITS`, `DEFAULT_CLIM` (cgs), `SINK_MODES`, `STAR_MAX_RACC_PC` (default star / core threshold of the cluster mode) | — |
-| `path/camera.py` | `CamState`, camera maths (`basis`, orbit/turntable/look/level, `_keep_hint`), `project`, `unproject_delta`, `frustum_corners`, `stereo_eyes` | numpy |
+| `path/camera.py` | `CamState`, camera maths (`basis`, orbit/turntable/look/level, `_keep_hint`), `project`, `depth`, `ray`, `unproject_delta`, `frustum_corners`, `stereo_eyes` | numpy |
 | `path/campath.py` | `SerialHermite`, `Smoothstep`, `Keyframe`, `CameraPath` (keys → state at t, following, `retime_segment`), `make_orbit`, `DEFAULT_LOOK` (`"layers"`: per layer `show` / `cmap` / `clim` / `opacity`), `normalize_look` (old `show_gas` / `cmap` → the gas layer), `layer_look`, `layer_looks` | path |
 | `data/model.py` | what a dump holds, whatever the code: `Dump` (units, time, layers), `Layer` (name, `kind`: `sph` / `points` / `unknown`, `n`, `fields`, `meta`, lazy `read(*fields)`, standard quantities `get("pos", "size", "alive", "id", "mass", "vel", "density")`; `read` / `get` take `at=` element indices to read only those), `Field` (dtype, unit dimensions, or the physical `unit` of a field not in code units) | — |
 | `data/quantities.py` | what a layer can be drawn as besides its column (`quantities(layer)`: its float fields and `density`), `dims_of` / `plane_dims` / `plane_cgs` (a map's dimensions, cgs value of its code unit), `display` (its display unit label and cgs value), `read_quantity` (stored values), `default_scale`, `label` | numpy, constants, units |
@@ -71,7 +71,7 @@ src/plouf/
 | `render/stars.py` | `StarLight` (photometry, PSF look constants, stretch, dots, auto exposure), `star_exposure` | kernels, path |
 | `render/frame.py` | `FrameRenderer`: scene column + sinks + stars + `compose` | render, data |
 | `render/server.py` | `server_main` (the editor's render process) | scenes, render, data |
-| `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `viewmode` (`ViewMode`, `ViewCanvas`, `ViewPanel`), `worldview`, `viewfinder`, `timeline`, `inspectors` (panels, dialogs; `TrackingPanel`: the method clicks pick targets with, a group's radius, Look at / Ride along / Stop, both modes; `LookPanels`: the Layers box and a panel per ticked layer, the sinks' being `SinkLook`, shared by both modes; `OverlaysBox`: the overlays' options, shared by both modes; `Editor.dump_layers` gives the layer rows), `workers` (render process client `RenderClient`, tracks thread, `LatestWorker` for the proxy), `keymaps`, `qtutil` | everything (of `scenes/`: `ENGINES` and `drawable_kinds` only, never a scene) |
+| `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `viewmode` (`ViewMode`, `ViewCanvas`, `ViewPanel`), `worldview`, `viewfinder`, `timeline`, `inspectors` (panels, dialogs; `CameraModes`: the orthographic and slice boxes, both modes; `TrackingPanel`: the method clicks pick targets with, a group's radius, Look at / Ride along / Stop, both modes; `LookPanels`: the Layers box and a panel per ticked layer, the sinks' being `SinkLook`, shared by both modes; `OverlaysBox`: the overlays' options, shared by both modes; `Editor.dump_layers` gives the layer rows), `workers` (render process client `RenderClient`, tracks thread, `LatestWorker` for the proxy), `keymaps`, `qtutil` | everything (of `scenes/`: `ENGINES` and `drawable_kinds` only, never a scene) |
 | `render_movie.py` | batch renderer | path, data, scenes, render |
 
 Imports inside the package are relative. Dependency rules:
@@ -187,7 +187,8 @@ Imports inside the package are relative. Dependency rules:
    never saved) so the target is centred in both eyes. Everything that maps world to
    pixels goes through `project`, which applies the shift; the shamrock scene's `column`
    renders a centred camera `2|shift|` px wider and crops. A new
-   projection elsewhere must honour `shift` too. Both eyes use the mono star exposure.
+   projection elsewhere must honour `shift` too. (Orthographic eyes are turned around the
+   target instead: invariant 23.) Both eyes use the mono star exposure.
 12. **The native SPH renderer integrates along the real rays.** Each pixel gets
    `m / h^2 F(d / h)` per particle, `d` the distance from the particle to that pixel's
    ray (`kernels/sph.py`), not to the pixel in the image plane (that was 10-20% off near
@@ -284,6 +285,20 @@ Imports inside the package are relative. Dependency rules:
    (`Editor.legend`) must say the same as `FrameRenderer.render`'s. Sizes are in px of a
    `REF_HEIGHT` tall frame. Old looks (`time_label`, `label_size`) are read as the time
    overlay's options (`OLD_OVERLAY_KEYS`).
+23. **Orthographic is a camera mode** (`CamState.ortho`, per key, switched at keys, saved only
+   when set): the limit fov → 0 from infinity with the frame height at the target kept.
+   `project` returns the target's distance as the depth of every point, so whatever scales
+   with it (`pixel_size`, discs, footprints) and `z > ZNEAR` (nothing is behind) hold for both
+   projections: test and scale with `project`'s z, and use `depth()` where the true depth
+   matters (what is in front of a star), `ray()` (origin, direction) for lines of sight.
+   Columns go through everything, behind the camera position too
+   (`test_columns_match_the_kernels_integrated_along_parallel_lines`,
+   `test_columns_are_the_limit_of_perspective_from_infinity`). Scenes without `orthographic`
+   (shamrock) leave it to native, columns and star extinction. Stereo eyes turn around the target.
+   Star fluxes are those at `STAR_ORTHO_DISTANCE_PC`: the zoom does not change them.
+   Only `CamState.frame_height` is seen of fov and distance (degenerate): the GUI shows it in
+   their place (`inspectors.FrameHeight`), `zoom` changes it by the distance (the fov is kept for
+   the perspective), and `evaluate` interpolates it, not the two apart.
 
 ## Extending
 

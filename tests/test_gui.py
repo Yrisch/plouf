@@ -1133,7 +1133,7 @@ def test_slices_in_both_modes(qapp, editor):
     assert wait(qapp, lambda: vm.sample is not None)
     vm.live.pos, vm.live.target = np.array([0.0, -6, 0]), np.zeros(3)
     column = vm.live.clim
-    vm.panel.slice.setChecked(True)
+    vm.panel.modes.slice.setChecked(True)
     assert vm.live.slice and vm.live.clim[1] < column[0] - 5  # log g/cm^3 of a pc-sized ball of ~Msun: far below log Σ
     assert vm.panel.look_panels.rows["gas"]["clim_label"].text() == "log ρ [g/cm³]"
     cv = vm.canvas
@@ -1145,7 +1145,7 @@ def test_slices_in_both_modes(qapp, editor):
     vm.request_refine()
     assert wait(qapp, lambda: ed.render_client.requests)
     assert ed.render_client.requests[-1]["state"].get("slice") is True
-    vm.panel.slice.setChecked(False)
+    vm.panel.modes.slice.setChecked(False)
     assert not vm.live.slice and vm.live.clim[0] > -10
     # the movie: a key made a slice
     ed.set_mode("movie")
@@ -1153,7 +1153,7 @@ def test_slices_in_both_modes(qapp, editor):
     n = len(ed.path.keyframes)
     ed.key_current()
     i = ed.key_index()
-    ed.cam_insp.slice.setChecked(True)
+    ed.cam_insp.modes.slice.setChecked(True)
     k = ed.path.keyframes[i]
     assert k.state.slice and len(ed.path.keyframes) >= n
     assert ed.path.evaluate(k.t).slice
@@ -1194,3 +1194,40 @@ def test_display_units(qapp, viewer, tmp_path):
     from plouf.path.campath import CameraPath
 
     assert CameraPath.load(f).look["units"]["length"] == "kpc"  # saved with the path
+
+
+def test_orthographic_in_both_modes(qapp, editor):
+    """The orthographic box: the view mode's camera, the movie's key; the target keeps its size, picking follows the parallel lines."""
+    from plouf.path.camera import project
+
+    ed, vm = editor, editor.viewmode
+    ed.key_current()
+    ed.cam_insp.modes.ortho.setChecked(True)
+    k = ed.path.keyframes[ed.key_index()]
+    assert k.state.ortho and not vm.live.ortho and ed.path.evaluate(k.t).ortho
+    ed.undo()
+    assert not ed.path.keyframes[0].state.ortho and not ed.cam_insp.modes.ortho.isChecked()
+    ed.viewfinder.grab()
+    ed.set_mode("view")
+    assert wait(qapp, lambda: vm.sample is not None)
+    clim, dist, fov = vm.live.clim, vm.live.distance, vm.live.fov
+    vm.panel.modes.ortho.setChecked(True)
+    assert vm.live.ortho and (vm.live.clim, vm.live.distance, vm.live.fov) == (clim, dist, fov)
+    assert wait(qapp, lambda: vm.canvas.proxy_ready())
+    vm.request_refine()
+    assert ed.render_client.requests[-1]["state"]["ortho"] is True
+    pan = vm.panel  # the frame height replaces fov and distance, in the display unit
+    assert pan.fov.isHidden() and pan.dist.isHidden() and not pan.height.isHidden()
+    assert pan.height.value() == pytest.approx(vm.live.frame_height, rel=1e-3) and pan.height.suffix() == " pc"
+    pan.height.setValue(2.0)
+    assert vm.live.frame_height == pytest.approx(2.0) and vm.live.fov == fov and "frame height 2 pc" in vm.info_text()
+    vm.zoom(0.5)
+    assert vm.live.frame_height == pytest.approx(1.0) and pan.height.value() == pytest.approx(1.0)
+    pan.modes.ortho.setChecked(False)
+    assert not pan.fov.isHidden() and not pan.dist.isHidden() and pan.height.isHidden() and vm.live.fov == fov
+    pan.modes.ortho.setChecked(True)
+    vm.live.pos = vm.live.target + (vm.live.pos - vm.live.target) * 0.05  # inside the gas: a sink behind the camera is still picked
+    vm.live.fov = 150.0
+    ids, pts = ed.sink_points(vm.live.dump)
+    sx, sy, _ = project(vm.live, pts[2:3], 800, 600)
+    assert vm.pick_target(vm.live, 800, 600, sx[0], sy[0]) == ids[2]

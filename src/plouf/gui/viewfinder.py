@@ -398,8 +398,8 @@ class Viewfinder(QtWidgets.QWidget):
         mods = ev.modifiers()
         live = self.ed.live
         if mods & Qt.KeyboardModifier.ControlModifier:
-            live.fov = float(np.clip(live.fov * 0.93**steps, 1.0, 150.0))
-        elif mods & Qt.KeyboardModifier.AltModifier:
+            live.zoom(0.93**steps)
+        elif mods & Qt.KeyboardModifier.AltModifier and not live.ortho:  # (orthographic: nothing to see of it)
             # dolly zoom: keep the target plane the same size on screen
             steps = (ev.angleDelta().x() or ev.angleDelta().y()) / 120
             new_fov = float(np.clip(live.fov * 0.93**steps, 2.0, 140.0))

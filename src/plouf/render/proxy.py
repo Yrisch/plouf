@@ -65,9 +65,12 @@ def splat_sph(pts, h, weights, state, nx, ny, dtype=np.float64):
     culling, classes, deposit) is kernels/splat.py; grids are float32, dtype the result's.
     """
     d, r, u = state.basis()
+    z0 = 0.0
+    if state.ortho:
+        d, z0 = np.zeros(3), state.distance  # the same depth for all (project)
     nlev = max(0, int(math.log2(max(nx, ny) / 8)))
     grids = ksplat.class_grids(
-        pts, h, weights, np.concatenate((d, r, u)), state.pos, 0.5 * nx * (1.0 - state.shift), 0.5 * ny,
+        pts, h, weights, np.concatenate((d, r, u)), state.pos, z0, 0.5 * nx * (1.0 - state.shift), 0.5 * ny,
         ny / (2 * math.tan(math.radians(state.fov) / 2)), ZNEAR, nx, ny, nlev, SPLAT_SIGMA_H, SPLAT_SIGMA_MIN,
     )  # fmt: skip
     acc = None

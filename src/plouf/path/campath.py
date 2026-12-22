@@ -479,9 +479,11 @@ class CameraPath:
 
         fp = SerialHermite(ts, R, ease, tol, stretch=st)
         fd = SerialHermite(ts, logd, ease, 1e-6, monotone=True, stretch=st)
+        # orthographic keys: the frame height is what is seen of fov and distance (evaluate)
+        fh = SerialHermite(ts, np.log([max(k.state.frame_height, 1e-300) for k in ks]), ease, 1e-6, monotone=True, stretch=st)
         fu = SerialHermite(ts, U, ease, 1e-3, stretch=st)
         fs = SerialHermite(ts, S, ease, 1e-9, monotone=True, stretch=st)
-        fs = (fs, ByMode(ts, np.array([k.state.clim for k in ks]), modes, ease, st), modes)  # ranges: per mode (column / slice)
+        fs = (fs, ByMode(ts, np.array([k.state.clim for k in ks]), modes, ease, st), fh)  # ranges: per mode (column / slice)
 
         frames = [None]
         for k in ks:
@@ -566,7 +568,8 @@ class CameraPath:
         if abs(ts[i] - tc) < 1e-9:
             return self.keyframes[i].state.copy()  # exactly the key, up vector as typed
         dd, T, P, W = self._world(np.array([tc]))
-        fs, fclim, modes = fs
+        fs, fclim, fh = fs
+        key = self.keyframes[int(np.clip(np.searchsorted(ts, tc, side="right") - 1, 0, len(ts) - 1))].state  # camera modes: switched at keys
         s, c = fs(tc), fclim(tc)
         st = CamState(
             P[0],
@@ -578,8 +581,11 @@ class CameraPath:
             exposure=float(s[1]),
             extinction=float(s[2]),
             layers={},
-            slice=modes[int(np.clip(np.searchsorted(ts, tc, side="right") - 1, 0, len(ts) - 1))],  # switched at keys
+            slice=key.slice,
+            ortho=key.ortho,
         )
+        if st.ortho:  # keys that look the same stay the same between them, whatever their fov and distance
+            st.frame_height = float(np.exp(fh(tc)).item())
         look = normalize_look(self.look)["layers"]
         for name, (fop, fcl), cmaps, fc in lay:
             kv = {"opacity": float(fop(tc)[0]), "cmap": cmap_spec(dict(zip(cmaps, np.atleast_1d(fc(tc)).tolist())))}

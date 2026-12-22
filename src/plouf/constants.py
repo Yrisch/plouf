@@ -37,6 +37,7 @@ LOG_MSUN_PC2 = math.log10(MSUN_G / PC_CM**2)  # log10 of 1 Msun/pc^2 in g/cm^2 (
 DEFAULT_CLIM = (0.1 + LOG_MSUN_PC2, 3.5 + LOG_MSUN_PC2)
 
 STAR_MAX_RACC_PC = 0.01  # sink mode "cluster": sinks with a smaller accretion radius [pc] are stars, the others cores
+STAR_ORTHO_DISTANCE_PC = 10.0  # an orthographic camera is at infinity: its stars shine as from this distance (that of absolute magnitudes)
 GROUP_RADIUS_FRAC = 0.02  # default radius of the groups of particles a camera follows (path/track/group.py), × the distance to the camera's target
 GROUP_MIN_ALIVE = (0.01, 10)  # a group is gone (held in place) with fewer members alive than this fraction, and this number
 

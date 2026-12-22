@@ -151,12 +151,12 @@ class WorldView(QtWidgets.QWidget):
         cs = frustum_corners(st, aspect, length)
         pen = QPen(color, width)
         p.setPen(pen)
-        for c in cs:
-            self._line3(p, st.pos, c)
+        d, r, u = st.basis()
+        for c in cs:  # edges from the camera; orthographic: parallel, a box
+            self._line3(p, c - d * length if st.ortho else st.pos, c)
         for i in range(4):
             self._line3(p, cs[i], cs[(i + 1) % 4])
         # little triangle on the top edge shows "up" (roll)
-        d, r, u = st.basis()
         top = (cs[0] + cs[1]) / 2
         h = np.linalg.norm(cs[0] - cs[1]) * 0.15
         tri = [cs[0] * 0.7 + cs[1] * 0.3, top + u * h, cs[0] * 0.3 + cs[1] * 0.7]

@@ -994,7 +994,8 @@ class Editor(QtWidgets.QMainWindow):
             r = self.group_radius(state) / self.pc_per_unit()
         else:  # PICK_PIXELS around the ray at the distance of the camera's target
             r = 2 * state.distance * np.tan(np.radians(state.fov) / 2) * PICK_PIXELS / h
-        c = pick_center(pos, weight, state.pos, ray(state, x, y, w, h), r)
+        start = -np.inf if state.ortho else 0.0  # orthographic: nothing is behind the camera
+        c = pick_center(pos, weight, *ray(state, x, y, w, h), r, start=start)
         if c is None:
             return None
         t = make_target(method, self.main_layer(), dump, c, self.group_radius(state))
@@ -1138,6 +1139,12 @@ class Editor(QtWidgets.QMainWindow):
         self.live.slice = bool(on)
         nx, ny = self.preview_size(cap=320)
         refit_ranges(self, self.path.look, self.live, nx, ny)
+        self.live_changed()
+        self.commit()
+
+    def set_ortho(self, on):
+        """The live camera (the key under the playhead) orthographic or in perspective, switched at it."""
+        self.live.ortho = bool(on)
         self.live_changed()
         self.commit()
 

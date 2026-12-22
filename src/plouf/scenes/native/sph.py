@@ -4,8 +4,8 @@
 # plouf is licensed under the CeCILL 2.1 License, see LICENSE for more information
 
 """
-The native SPH renderer: column density maps of SPH particles through the perspective
-camera by kernel splatting, as splash does: each gas particle adds its M4 (cubic spline)
+The native SPH renderer: column density maps of SPH particles through the camera (perspective
+or orthographic) by kernel splatting, as splash does: each gas particle adds its M4 (cubic spline)
 kernel integrated along the line of sight of each pixel, ``m / h^2 F(b / h)``, b being the
 distance from the particle to the pixel's ray (exact in perspective: off the view axis
 the footprint is stretched radially; kernels/sph.py). The dumps are read with the fast
@@ -34,7 +34,7 @@ from ...data.readers import get_reader
 from ...kernels import image as kimage
 from ...kernels import sph as ksph
 from ...kernels.sph import SUPPORT, kernel_column, stamp_q2
-from ...path.camera import ZNEAR, project, slice_feet
+from ...path.camera import ZNEAR, depth, project, slice_feet
 from .. import alive_sinks, scene_meta
 
 STAMP_MAX = 8  # largest footprint radius drawn on a level, px of that level (8: kernels within ~0.2% of exact; 6: 3%)
@@ -44,11 +44,13 @@ NORM_BELOW = 1.5  # particles with h below this many pixels deposit their exact 
 
 def _screen(state, pos, h, nx, ny):
     """
-    Where the particles are on screen. Returns (sx, sy [px], z [depth], a, b [tan coords,
-    x / z and y / z with y up], hp [h in px at the particle depth], R [px], kpix). R bounds
-    the footprint on screen (the support cone seen through the image plane, stretched
-    radially off axis); it is infinite when the camera is inside the support or the
-    footprint reaches 90 degrees off axis.
+    Where the particles are on screen. Returns (sx, sy [px], ps [size of a pixel at the
+    particle depth], a, b [tan coords, x / z and y / z with y up], hp [h in px at the
+    particle depth], R [px], kpix [tan units per pixel]). R bounds the footprint on screen (the
+    support cone seen through the image plane, stretched radially off axis); it is infinite
+    when the camera is inside the support or the footprint reaches 90 degrees off axis.
+    An orthographic camera has parallel rays: a = b = kpix = 0 (the kernels' formulas are
+    then those of the image plane), round footprints of radius SUPPORT h.
     """
     sx, sy, z = project(state, pos, nx, ny)
     kpix = 2 * math.tan(math.radians(state.fov) / 2) / ny  # tan units per pixel
@@ -56,7 +58,11 @@ def _screen(state, pos, h, nx, ny):
     b = (ny / 2 - sy) * kpix
     front = np.isfinite(sx) & (z > ZNEAR)
     zz = np.where(front, z, 1.0)
-    hp = h / (zz * kpix)
+    ps = zz * kpix
+    hp = h / ps
+    if state.ortho:
+        zero = np.zeros(len(sx))
+        return sx, sy, ps, zero, zero, hp, SUPPORT * hp, 0.0
     t = np.hypot(a, b)
     r = zz * np.sqrt(1 + t**2)  # distance to the camera
     with np.errstate(invalid="ignore"):
@@ -64,7 +70,7 @@ def _screen(state, pos, h, nx, ny):
         edge = np.arctan(t) + alpha
         R = np.where((SUPPORT * h < r) & (edge < math.radians(89)), (np.tan(edge) - t) / kpix, np.inf)
     R = np.where(front, np.maximum(R, SUPPORT * hp), np.nan)
-    return sx, sy, z, a, b, hp, R, kpix
+    return sx, sy, ps, a, b, hp, R, kpix
 
 
 def _deposit_points(img, x, y, w):
@@ -84,9 +90,9 @@ def column_render(pos, h, mass, state, nx, ny, check=None, values=None):
     kernels deposited with the weights m and m A (their ratio: A averaged along the rays,
     density weighted, as splash and sarracen do).
     """
-    sx, sy, z, a, b, hp, R, kpix = _screen(state, pos, h, nx, ny)
+    sx, sy, ps, a, b, hp, R, kpix = _screen(state, pos, h, nx, ny)
     vis = np.isfinite(sx) & (sx + R > 0) & (sx - R < nx) & (sy + R > 0) & (sy - R < ny)  # NaN R: behind
-    sx, sy, z, a, b, hp, R = (v[vis] for v in (sx, sy, z, a, b, hp, R))
+    sx, sy, ps, a, b, hp, R = (v[vis] for v in (sx, sy, ps, a, b, hp, R))
     hh = h[vis]
     m = mass[vis] if np.ndim(mass) else np.full(len(sx), float(mass))
     weights = [m] if values is None else [m, m * np.asarray(values, dtype=float)[vis]]
@@ -100,16 +106,16 @@ def column_render(pos, h, mass, state, nx, ny, check=None, values=None):
     # a quantity: both maps upsampled with positive weights (no ringing, kimage.upsample_add), so
     # that their ratio stays an average of the particles' values even where the column is ~0
     interp = values is None
-    outs = [_deposit_levels(sx, sy, z, a, b, hp, R, hh, w, lev, small, nlev, kmax, kpix, nx, ny, check, interp) for w in weights]
+    outs = [_deposit_levels(sx, sy, ps, a, b, hp, R, hh, w, lev, small, nlev, kmax, kpix, nx, ny, check, interp) for w in weights]
     return outs[0] if values is None else tuple(outs)
 
 
-def _deposit_levels(sx, sy, z, a, b, hp, R, hh, m, lev, small, nlev, kmax, kpix, nx, ny, check, interpolate=True):
+def _deposit_levels(sx, sy, ps, a, b, hp, R, hh, m, lev, small, nlev, kmax, kpix, nx, ny, check, interpolate=True):
     """column_render's deposit of the visible particles with weights m (their masses, or masses times a quantity)."""
     amp = m / hh**2  # column through the centre / F(0)
     # mass seen through the image plane, per pixel: m / pixel area, the area of a pixel
-    # projected perpendicular to the line of sight being (z kpix)^2 cos(theta)
-    spread = m / (z * kpix) ** 2 * np.sqrt(1 + a**2 + b**2)
+    # projected perpendicular to the line of sight being ps^2 cos(theta)
+    spread = m / ps**2 * np.sqrt(1 + a**2 + b**2)
     out = np.zeros((ny, nx))
     _deposit_points(out, sx[small], sy[small], spread[small])
     pad = 2 * kmax + 2
@@ -174,8 +180,8 @@ def density_weighted(num, den):
 def column_to_points(pos, h, mass, state, pts, n=1024, check=None):
     """
     Gas column between the camera of state and each point of pts (in front of it), in
-    code units: the particles nearer than the point (in depth) whose kernel the line of
-    sight crosses, as column_render sees them. n only sets the screen grid (n x n) used to
+    code units: the particles nearer than the point (in depth; for an orthographic camera
+    also those behind it) whose kernel the line of sight crosses, as column_render sees them. n only sets the screen grid (n x n) used to
     find the candidates.
     """
     from scipy.spatial import cKDTree
@@ -186,11 +192,13 @@ def column_to_points(pos, h, mass, state, pts, n=1024, check=None):
         return out
     st = state.copy()
     st.shift = 0.0
-    px, py, pz = project(st, pts, n, n)
+    px, py, _ = project(st, pts, n, n)
+    pz = depth(st, pts)
     ok = np.isfinite(px)
     if not ok.any():
         return out
-    sx, sy, z, a, b, hp, R, kpix = _screen(st, pos, h, n, n)
+    sx, sy, _, a, b, hp, R, kpix = _screen(st, pos, h, n, n)
+    z = depth(st, pos)
     front = np.isfinite(sx) & (z < pz[ok].max())
     R = np.where(front, np.minimum(R, 4.0 * n), 0.0)  # an infinite footprint covers the whole (square) screen
     m = np.broadcast_to(mass, z.shape)
@@ -224,6 +232,7 @@ class NativeSPHScene:
     main_only = False  # renders any SPH layer (gas, dust, ...)
     quantities = True  # draws a layer's quantities averaged along the rays (data/quantities.py), not only its column
     slices = True  # draws slices (CamState.slice)
+    orthographic = True  # draws orthographic cameras (CamState.ortho)
 
     def __init__(self, fmt=None):
         self.reader = get_reader(fmt) if fmt else None  # else from the first dump loaded

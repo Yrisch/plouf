@@ -30,7 +30,7 @@ from ..path.camera import CamState, normalize
 from ..path.campath import layer_look, layer_looks, new_look
 from ..data.quantities import default_scale
 from ..render.proxy import sample_cgs, splat_layer
-from .inspectors import LookPanels, OverlaysBox, TrackingPanel, dspin
+from .inspectors import CameraModes, FrameHeight, LookPanels, OverlaysBox, TrackingPanel, dspin
 from .keymaps import keymap_hint, view_shortcuts
 from .qtutil import np_to_qimage
 from .viewfinder import Viewfinder
@@ -45,8 +45,8 @@ HELP = (  # (keys, action) rows of the key help (H); "{fly}" is the layout's fly
     ("Home / End", "first / last dump"),
     ("P", "play through the dumps (rate in the panel)"),
     ("LMB · Shift+LMB / MMB · RMB", "orbit · pan · look around"),
-    ("wheel · Ctrl+wheel · Alt+wheel", "dolly · fov · dolly zoom"),
-    ("+ / -", "zoom in / out (fov)"),
+    ("wheel · Ctrl+wheel · Alt+wheel", "dolly · fov · dolly zoom (orthographic: frame height)"),
+    ("+ / -", "zoom in / out"),
     ("1 / 3 / 7", "front / side / top view"),
     ("{fly}", "fly, roll (Shift ×5)"),
     ("O", "recentre on the gas"),
@@ -274,8 +274,8 @@ class ViewMode(QtWidgets.QWidget):
             ("last", "Last dump", lambda: self.set_dump(self.n_dumps - 1)),
             ("play", "Play / pause through the dumps", self.toggle_play),
             None,
-            ("zoom_in", "Zoom in (narrower fov)", lambda: self.zoom(1 / 1.15)),
-            ("zoom_out", "Zoom out (wider fov)", lambda: self.zoom(1.15)),
+            ("zoom_in", "Zoom in", lambda: self.zoom(1 / 1.15)),
+            ("zoom_out", "Zoom out", lambda: self.zoom(1.15)),
             ("view1", "Front view (from -Y)", lambda: self.axis_view("1")),
             ("view3", "Side view (from +X)", lambda: self.axis_view("3")),
             ("view7", "Top view (from +Z)", lambda: self.axis_view("7")),
@@ -422,6 +422,8 @@ class ViewMode(QtWidgets.QWidget):
         t = self.dump_time_text(i)
         if t is not None:
             txt += f"  ·  {t}"
+        if self.live.ortho:
+            return txt + f"  ·  orthographic, frame height {self.ed.length_text(self.live.frame_height)}"
         return txt + f"  ·  fov {self.live.fov:.1f}°  ·  distance {self.ed.length_text(self.live.distance)}"
 
     def set_dump(self, i):
@@ -549,7 +551,7 @@ class ViewMode(QtWidgets.QWidget):
         self.live_changed()
 
     def zoom(self, factor):
-        self.live.fov = float(np.clip(self.live.fov * factor, 1.0, 150.0))
+        self.live.zoom(factor)
         self.live_changed()
 
     def axis_view(self, digit):
@@ -605,6 +607,11 @@ class ViewMode(QtWidgets.QWidget):
         self.live.slice = bool(on)
         nx, ny = self.preview_size(cap=320)
         refit_ranges(self, self.look, self.live, nx, ny)
+        self.panel.refresh()
+        self.live_changed()
+
+    def set_ortho(self, on):
+        self.live.ortho = bool(on)
         self.panel.refresh()
         self.live_changed()
 
@@ -759,11 +766,9 @@ class ViewPanel(QtWidgets.QWidget):
             b.clicked.connect(fn)
             row.addWidget(b)
         form.addRow(row)
-        self.slice = QtWidgets.QCheckBox("slice: the plane through the target")
-        self.slice.setToolTip("draw the layers on the plane through the target facing the camera (their density, or\n"
-                              "quantity, there), with the sinks near it; the colour ranges are refitted")  # fmt: skip
-        self.slice.toggled.connect(lambda on: None if self._updating else vm.set_slice(on))
-        form.addRow(self.slice)
+        self.height = FrameHeight(vm.ed, vm, form, (self.fov, self.dist))
+        self.modes = CameraModes(vm)
+        form.addRow(self.modes)
         lay.addWidget(g)
 
         # -- tracking: what clicks pick and what the camera follows (as in the movie editor)
@@ -834,7 +839,8 @@ class ViewPanel(QtWidgets.QWidget):
             self.dump_label.setText("no simulation dumps")
         self.buttons["play"].setText("⏸" if vm.playing else "▶")
         self.fov.setValue(st.fov)
-        self.slice.setChecked(st.slice)
+        self.modes.set_state(st)
+        self.height.set_state(st)
         self.dist.setValue(st.distance)
         self.look_panels.set_layers(vm.ed.dump_layers(), vm.ed.dump_quantities())
         self.look_panels.set_look(vm.look, st)

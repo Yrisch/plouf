@@ -15,7 +15,7 @@ import time
 import numpy as np
 
 from ..path.track.sinks import split_sinks
-from ..path.camera import ZNEAR
+from ..path.camera import ZNEAR, project
 from ..path.campath import layer_looks
 from ..data.units import time_label
 from .compose import compose, sinks_in_slice
@@ -96,8 +96,7 @@ class FrameRenderer:
             sig = None
             if state.extinction > 0 and not state.slice:  # a slice shows no gas in front of the stars
                 # only stars in front of the camera matter
-                d = state.basis()[0]
-                front = (pos - state.pos) @ d > ZNEAR
+                front = project(state, pos, nx, ny)[2] > ZNEAR
                 sig = np.zeros(len(pos))
                 sig[front] = sc.column_to_points(state.pos, pos[front], state=state, check=check)
             lum = self.star_lum(sinks["star_mass"])

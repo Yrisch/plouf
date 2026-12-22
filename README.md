@@ -76,7 +76,7 @@ timeline: fly around a dump, step through the dumps, follow a star or the gas, s
 | **P** | play through the dumps (rate in the panel, waits for each dump's gas) |
 | mouse | LMB orbit · Shift+LMB / MMB pan · RMB look around |
 | wheel | dolly · Ctrl+wheel fov · Alt+wheel dolly zoom |
-| + / - | zoom in / out (fov) |
+| + / - | zoom in / out (fov; orthographic: frame height) |
 | 1 / 3 / 7 | front / side / top view (AZERTY: & / " / è) |
 | WASD/RF, Q/E | fly, roll (AZERTY ZQSD/RF, A/E; Shift ×5) |
 | O | recentre on the gas |
@@ -222,6 +222,20 @@ unticking it refits the colour ranges. In a movie a key switches at itself: the 
 before a switch keeps the previous key's ranges, and the ranges of slice keys are
 interpolated among slice keys only (those of column keys among column keys). Slices are
 drawn by plouf's own renderer, even with `--engine shamrock`.
+
+**Orthographic view.** The **orthographic** box (next to *slice*, per key in a movie) draws
+the view from infinity, the limit of a fov going to 0 while the camera moves away: the
+lines of sight are parallel, so an object has the same size at any depth and lengths are
+exact everywhere in the picture. The fov and the distance have no meaning of their own
+there: the panel shows the **frame height** instead, the height of the picture in the display
+length unit, which the wheel (with Ctrl or not) and + / - change too. What is at the target
+keeps its size when the box is ticked or unticked, and the fov is kept for the perspective. Between two
+orthographic keys the frame height is what is interpolated. Nothing is behind such a camera: columns go through the whole
+simulation, whatever the camera position. Stars shine as
+from 10 pc (their absolute magnitude), whatever their depth and the zoom; the star exposure
+adjusts them. In
+a movie it switches at keys, like slices, and it is drawn by plouf's own renderer, even
+with `--engine shamrock`.
 
 **Units.** Every number plouf shows (colour ranges, times, distances, the group radius,
 the star / core threshold, the core radius) is in the *display units*, which only change
@@ -475,6 +489,9 @@ The two eyes are derived from the path's camera at render time:
   the screen, what is in front comes out;
 * the star exposure (auto exposure included) is the mono camera's, the same for both eyes,
   and the time label is at the same place in both.
+
+The eyes of an orthographic key are turned by ±`angle`/2 around the target instead (moving
+sideways shows no depth with parallel lines of sight), without shift.
 
 On a large screen keep the angle moderate: gas far behind the target is up to about
 `angle / horizontal fov` of the image width apart between the eyes. VR stereo

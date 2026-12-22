@@ -627,6 +627,7 @@ class CameraInspector(QtWidgets.QGroupBox):
         for w in (self.fov, self.dump):
             w.valueChanged.connect(self._edited)
         lay.addRow("fov (vertical)", self.fov)
+        self.height = FrameHeight(ed, ed, lay, (self.fov,))
         drow = QtWidgets.QHBoxLayout()
         drow.addWidget(self.dump)
         drow.addWidget(self.dump_label, 1)
@@ -638,14 +639,8 @@ class CameraInspector(QtWidgets.QGroupBox):
         )
         self.ease.toggled.connect(self._edited)
         lay.addRow("motion", self.ease)
-        self.slice = QtWidgets.QCheckBox("slice: the plane through the target")
-        self.slice.setToolTip(
-            "draw the layers on the plane through the target facing the camera (their density, or quantity,\n"
-            "there), with the sinks near it; switched at this key; the colour ranges are refitted"
-        )
-        self.slice.toggled.connect(lambda on: None if self._updating else ed.set_slice(on))
-        lay.addRow("view", self.slice)
-
+        self.modes = CameraModes(ed, "; switched at this key")
+        lay.addRow("view", self.modes)
 
         btns = QtWidgets.QHBoxLayout()
         for text, fn in (
@@ -696,7 +691,8 @@ class CameraInspector(QtWidgets.QGroupBox):
         if ed.path.dumps:
             self.dump_label.setText(os.path.basename(ed.path.dumps[ed.path.dump_index(st)]))
         self.ease.setChecked(st.ease)
-        self.slice.setChecked(st.slice)
+        self.modes.set_state(st)
+        self.height.set_state(st)
         self._updating = False
 
     def _edited(self):
@@ -720,6 +716,71 @@ class CameraInspector(QtWidgets.QGroupBox):
             st.ease = w.isChecked()
         self.ed.live_changed(from_inspector=True)
         self.ed.commit()
+
+
+class FrameHeight(QtWidgets.QDoubleSpinBox):
+    """
+    The scale of an orthographic camera, the height of the frame in the display length unit: a
+    row added to a camera panel's form, in place of the perspective's rows (fov, distance), which
+    mean nothing else then. ed: the Editor (units); owner: the mode, whose live camera it edits.
+    """
+
+    def __init__(self, ed, owner, form, perspective):
+        super().__init__()
+        self._updating = False
+        self.ed, self.owner, self.form, self.perspective = ed, owner, form, perspective
+        self.setKeyboardTracking(False)
+        self.setToolTip("height of the picture (wheel, + / -): the scale of an orthographic view")
+        self.valueChanged.connect(self._edited)
+        form.addRow("frame height", self)
+
+    def set_state(self, state):
+        self._updating = True
+        self.form.setRowVisible(self, state.ortho)
+        for w in self.perspective:
+            self.form.setRowVisible(w, not state.ortho)
+        unit, _, per_code = self.ed.length_factors()
+        h = state.frame_height
+        set_length_spin(self, h, 1e-3 * h, 1e3 * h, unit, per_code)
+        self.setSingleStep(0.05 * h * per_code)
+        self._updating = False
+
+    def _edited(self, value):
+        if self._updating:
+            return
+        self.owner.live.frame_height = value / self.ed.length_factors()[2]
+        self.owner.live_changed()
+        self.owner.commit()
+
+
+class CameraModes(QtWidgets.QWidget):
+    """
+    How the camera draws (shared by the movie editor and the view mode): orthographic or in
+    perspective, a slice or whole columns. owner: the mode (set_ortho, set_slice on its live
+    camera); note: added to the tips.
+    """
+
+    def __init__(self, owner, note=""):
+        super().__init__()
+        self._updating = False
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.ortho = QtWidgets.QCheckBox("orthographic: parallel lines of sight")
+        self.ortho.setToolTip("the view from infinity: an object has the same size at any depth, lengths are exact\n"
+                              f"everywhere; what is at the target keeps its size{note}")  # fmt: skip
+        self.slice = QtWidgets.QCheckBox("slice: the plane through the target")
+        self.slice.setToolTip("draw the layers on the plane through the target facing the camera (their density, or\n"
+                              f"quantity, there), with the sinks near it; the colour ranges are refitted{note}")  # fmt: skip
+        self.ortho.toggled.connect(lambda on: None if self._updating else owner.set_ortho(on))
+        self.slice.toggled.connect(lambda on: None if self._updating else owner.set_slice(on))
+        lay.addWidget(self.ortho)
+        lay.addWidget(self.slice)
+
+    def set_state(self, state):
+        self._updating = True
+        self.ortho.setChecked(state.ortho)
+        self.slice.setChecked(state.slice)
+        self._updating = False
 
 
 class OverlaysBox(QtWidgets.QGroupBox):

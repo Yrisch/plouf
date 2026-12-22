@@ -3,11 +3,6 @@
 * **Documentation**: a proper user and developer documentation beyond the README (editor
   workflow, path file format, rendering pipeline, star photometry and PSF, auto exposure
   strategy, stereo, following sinks, how to extend), with figures and examples.
-* **Orthographic camera**: a projection option of the camera, per key, switched at keys like
-  slices: parallel rays (the limit fov → 0 with the frame height at the target, 2 D tan(fov/2),
-  kept), the whole column along each ray; the native renderer draws it (as slices); stars at
-  the camera-target distance for their brightness. Tests: brute-force columns, and a tiny fov
-  from far away converging to it.
 * **Overlays on the picture** (render/overlays.py): a scale bar (a round length in the display
   units; at the plane through the target in perspective, exact in orthographic and on slices),
   a colorbar per drawn layer (quantity, unit, range, the colormap fade between keys); off by
