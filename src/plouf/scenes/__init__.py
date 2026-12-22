@@ -115,7 +115,7 @@ class LayerScenes:
         if self.structure[0] != path:
             dump = get_reader(fmt or self.fmt, path).open(path)
             if dump.main is None:
-                raise ValueError(f"{path}: no gas or other matter to render (layers: {', '.join(dump.layers)})")
+                raise ValueError(f"{path}: no matter plouf can draw (layers: {', '.join(f'{n} ({lay.kind})' for n, lay in dump.layers.items())})")
             self.structure = (path, dump)
         return self.structure[1]
 

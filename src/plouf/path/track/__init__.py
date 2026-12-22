@@ -226,13 +226,13 @@ def build_target(dumps, target, fmt=None, progress=None, cancelled=None, use_cac
 
 def read_members(dump, layer, slots, ids):
     """
-    Some elements of a layer in one dump, those alive: {"time", "pos" (k, 3), "vel" (k, 3)
+    Some elements of a layer in one dump, those alive: {"time" (its clock), "pos" (k, 3), "vel" (k, 3)
     or None, "mass" (k,)} [code units]. slots: their indices at the dump they were picked
     in; ids: their permanent ids there (None: the dump's slots are trusted). Where the ids
     at the slots are neither those ids nor the slot numbers (a dump without permanent ids
     gives those), the elements moved: they are found by id with a full read of the ids.
     """
-    none = {"time": dump.time, "pos": np.zeros((0, 3)), "vel": None, "mass": np.zeros(0)}
+    none = {"time": dump.clock, "pos": np.zeros((0, 3)), "vel": None, "mass": np.zeros(0)}
     if layer not in dump:
         return none
     lay = dump[layer]
@@ -253,7 +253,7 @@ def read_members(dump, layer, slots, ids):
             q = lay.get(*want, at=at)
     alive = np.asarray(q.get("alive", np.ones(len(at), bool)), bool)
     m = np.broadcast_to(np.asarray(q.get("mass", 1.0), dtype=float), (len(at),))[alive]
-    return {"time": dump.time, "pos": np.asarray(q["pos"], dtype=float)[alive],
+    return {"time": dump.clock, "pos": np.asarray(q["pos"], dtype=float)[alive],
             "vel": np.asarray(q["vel"], dtype=float)[alive] if "vel" in q else None,
             "mass": m if m.sum() > 0 else np.ones(len(m))}  # fmt: skip
 

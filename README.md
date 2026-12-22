@@ -1,4 +1,4 @@
-# plouf — explore Phantom simulations and make movies of them, rendered by shamrock
+# plouf — explore Phantom and RAMSES simulations and make movies of them
 
 ```bash
 ./plouf ../esc_00*                      # view mode: explore the dumps (time order, globs ok)
@@ -217,18 +217,30 @@ off. The real renders (preview, image export, movie) always keep full precision.
 
 The fast readers (gas sample for the proxy, sinks for the trajectories) are pluggable:
 `src/plouf/data/readers/` holds one module per simulation code, each a `DumpReader`
-(`sniff`, `read_gas`, `read_sinks`) registered in `READERS`. `phantom` is the only one so
-far. The format is detected from the dumps (each reader recognises its files); `--format`
+(`sniff`, `read_gas`, `read_sinks`) registered in `READERS`. `phantom` and `ramses` so far.
+The format is detected from the dumps (each reader recognises its files); `--format`
 or a `"format"` in the path file overrides it. A reader describes a dump as *layers*
 (`src/plouf/data/model.py`): gas, dust (one layer per grain size), sinks, ..., each with
 its kind (`sph` particles, `points`, or `unknown` for what plouf cannot interpret yet) and
 its fields, which are only read when needed. For Phantom: one layer per particle type
-(dust types named from the header), the sinks, and any other block as an `unknown` layer. Supporting another code (gadget, RAMSES,
+(dust types named from the header), the sinks, and any other block as an `unknown` layer. Supporting another code (gadget,
 shamrock dumps, ...) means adding a reader module there. The real renders load each layer
 they draw through a *scene* (`src/plouf/scenes/`) for its kind (`sph` today; AMR or
 moving mesh data would be new kinds, with their own scenes): shamrock's
 (`scenes/shamrock/sph.py`, the gas only), or the native one, which reads the layer with
 the reader (`scenes/native/sph.py`, any SPH layer: the gas without shamrock, the dust).
+
+**RAMSES** (`data/readers/ramses.py`, 3D runs): a dump is an output's folder, `output_00080`. Give the folders
+(`./plouf run/output_000*`), or the run's (`./plouf run`, or *File → Set simulation dumps from a folder…*); in the dialog
+for files, pick any file of the outputs. Its layers:
+
+* **dark matter** and **stars**, told apart by their family, or by their birth time in older versions. These
+  particles have no smoothing length: each is spread over the cell size of its level;
+* **gas**, the leaf cells of the octree: read, *not drawn yet* (the main layer is then the dark matter).
+
+The gas variables have the names the run wrote (`hydro_file_descriptor.txt`), else those of the usual hydro and
+MHD layouts (`metallicity` if the particles have one; what is not known: `scalar_1`, ...). A cosmological run is in
+comoving coordinates, its times are ages of the universe. Not read: RAMSES's sinks, gravity files, and 1D / 2D runs.
 
 The layers drawn are in the look (`"layers"` in the path file): by name, bottom first,
 each with `show`, `cmap`, `clim` (`null`: its Σ range is the keys') and `opacity`. The first
@@ -498,7 +510,7 @@ star extinction integrates the same kernels between the camera and each star. It
 the CPU, compiled with numba on all the cores: ~1.3 s for 2.5M particles at 1080p (16
 cores), less than 0.1 s for a few 100k particles. Lower the view mode's *render size* or
 the editor's *preview width* for snappier previews of big dumps. Only Phantom dumps are
-rendered through shamrock; the native renderer renders any format with a fast reader.
+rendered through shamrock; the native renderer renders any format with a fast reader (particles so far).
 
 The other heavy loops (proxy splat, star PSF and stamps, colour mapping and compositing)
 are numba kernels too (`src/plouf/kernels/`), for any engine.
@@ -579,7 +591,7 @@ src/plouf/
   gui/                  app.py (main window, modes), viewmode (view mode), worldview, viewfinder, timeline, inspectors,
                         workers, keymaps, qtutil
   render_movie.py       batch renderer (./plouf render)
-tests/                  pytest suite, with a writer of small synthetic Phantom dumps
+tests/                  pytest suite, with writers of small synthetic Phantom and RAMSES dumps
 ```
 
 ## Tests
@@ -590,7 +602,7 @@ PLOUF_TEST_DUMP=../esc_00500 ./plouf test    # + the shamrock tests on a real du
 ./plouf test -m "not gui"                    # without the (offscreen) editor tests
 ```
 
-The tests run on small synthetic Phantom dumps (`tests/phantom.py`): camera maths, the serial
+The tests run on small synthetic dumps (`tests/phantom.py`, `tests/ramses.py`): camera maths, the serial
 interpolation (adding / editing a key only changes the path next to it, holds, ease,
 no overshoot), following sinks, the dump reader, sink tracks, the proxy sample and cache,
 the star photometry / PSF / stretch / auto exposure, compositing, the numba kernels, the

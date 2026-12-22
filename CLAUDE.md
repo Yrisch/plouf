@@ -5,8 +5,8 @@ Guidance for AI coding agents (and humans) changing this code. User-facing docs 
 
 plouf explores simulation dumps (view mode, the default) and builds camera paths
 through them in a Qt editor (movie editor), rendered into movies. Today the data are
-Phantom SPH dumps, but **SPH is one paradigm of many**: AMR grids or moving meshes must
-be able to slot in (see "Adding a data paradigm"). Column densities come from a *scene*
+Phantom SPH dumps and RAMSES outputs (their gas cells not drawn yet), but **SPH is one paradigm
+of many**: AMR grids or moving meshes must be able to slot in (see "Adding a data paradigm"). Column densities come from a *scene*
 (`scenes/`), rendered by an *engine*: shamrock (python module `shamrock`, from
 `<shamrock build>/pysham`) or plouf's own native renderers (numba). Python: numpy,
 scipy, numba, matplotlib, Pillow, PyQt6, optionally shamrock; pytest for the tests.
@@ -50,10 +50,10 @@ src/plouf/
 | `constants.py` | physical constants (cgs; SI ones `_SI` / `_W` / `_M` for the star photometry), `LEGACY_UNITS` and `DEFAULT_CODE_UNITS`, `DEFAULT_CLIM` (cgs), `SINK_MODES`, `STAR_MAX_RACC_PC` (default star / core threshold of the cluster mode) | — |
 | `path/camera.py` | `CamState`, camera maths (`basis`, orbit/turntable/look/level, `_keep_hint`), `project`, `depth`, `ray`, `unproject_delta`, `window_state` (a window of an orthographic view), `frustum_corners`, `stereo_eyes` | numpy |
 | `path/campath.py` | `SerialHermite`, `Smoothstep`, `Keyframe`, `CameraPath` (keys → state at t, following, `retime_segment`), `make_orbit`, `DEFAULT_LOOK` (`"layers"`: per layer `show` / `cmap` / `clim` / `opacity`), `normalize_look` (old `show_gas` / `cmap` → the gas layer), `layer_look`, `layer_looks` | path |
-| `data/model.py` | what a dump holds, whatever the code: `Dump` (units, time, layers; `main`: the gas, else the first layer of matter, `sinks`; `in_look` / `look_name`: the looks call the main layer `MAIN_LAYER`, "gas", whatever it is), `Layer` (name, `kind`: `sph` / `particles` (dark matter, star particles: smoothed, no gas physics) / `points` (sinks) / `unknown`, `n`, `fields`, `meta`, lazy `read(*fields)`, standard quantities `get("pos", "size", "alive", "id", "mass", "vel", "density")`; `read` / `get` take `at=` element indices to read only those), `Field` (dtype, unit dimensions, or the physical `unit` of a field not in code units) | — |
+| `data/model.py` | what a dump holds, whatever the code: `Dump` (units, time, layers; `main`: the gas, else the first layer of matter, `sinks`; `time`: the one shown, `clock`: the one the velocities go with, both in the dump's code units; `in_look` / `look_name`: the looks call the main layer `MAIN_LAYER`, "gas", whatever it is), `Layer` (name, `kind`: `sph` / `particles` (dark matter, star particles: smoothed, no gas physics) / `amr` (leaf cells; read, not drawn yet: not in `MATTER`) / `points` (sinks) / `unknown`, `n`, `fields`, `meta`, lazy `read(*fields)`, standard quantities `get("pos", "size", "alive", "id", "mass", "vel", "density")`; `read` / `get` take `at=` element indices to read only those), `Field` (dtype, unit dimensions, or the physical `unit` of a field not in code units) | — |
 | `data/quantities.py` | what a layer can be drawn as besides its column (`quantities(layer)`: its float fields and `density`), `dims_of` / `plane_dims` / `plane_cgs` (a map's dimensions, cgs value of its code unit), `display` (its display unit label and cgs value), `read_quantity` (stored values), `default_scale`, `label` | numpy, constants, units |
 | `data/units.py` | display units: `CHOICES` per kind (length, mass, time, velocity, density, column), `PRESETS`, `detect(code)` (nearest to the dumps' code units), `normalize`, `unit_cgs`, `unit_label`, `time_label`, `migrate_quantity_ranges` (version-1 paths) | constants |
-| `data/readers/` | dump readers, one module per simulation code: `base.py` (`DumpReader`: `name`, `sniff`, `open` → `Dump`; `read_sinks`, `read_gas` generic, from the standard quantities), `fortran.py` (`FortranFile`), `phantom.py` (`PhantomReader`: layers from the blocks and particle types); `__init__.py`: `READERS`, `detect`, `find_dumps` (a folder's), `resolve_format`, `get_reader` | numpy, data |
+| `data/readers/` | dump readers, one module per simulation code: `base.py` (`DumpReader`: `name`, `sniff`, `open` → `Dump`; `read_sinks`, `read_gas` generic, from the standard quantities), `fortran.py` (`FortranFile`), `phantom.py` (`PhantomReader`: layers from the blocks and particle types), `ramses.py` (`RamsesReader`: an output's folder; the leaf cells, kind `amr`, dark matter and stars; the places of the records computed from the octs' counts, checked with the files' sizes); `__init__.py`: `READERS`, `detect`, `find_dumps` (a folder's), `resolve_format`, `get_reader` | numpy, data |
 | `path/track/` | what a camera follows (the only part of `path/` that reads dumps, through `data/`): `__init__.py` (targets: `make_target`, `target_key`, `target_method`, `is_sink`; `METHODS`, `KIND_METHODS` / `methods_for` (layer kind → methods), `pick_center` (the point a click picks in a sample), `Track` base, shared `hermite` / `hold_dead`, `read_members` / `pick_elements` (slot reads checked with ids), `build_target`); `sinks.py` (`SinkTracks`: every sink in every dump, `raw_at` / `sinks_at(dump, look)`, `split_sinks` (sink modes), npz cache); `particle.py` (`ParticleTrack`); `group.py` (`GroupTrack`: sequential mean-shift centre, threads) | numpy, data, constants |
 | `data/previews/` | what the instant views draw of a dump, per layer kind (optional): `PREVIEWS` (kind → module), `make_preview(fmt, path, n, layers)` (`None`: the kind has none; the main layer's preview, with those of the other `layers` asked for in its `"layers"`); `sph.py`: `particle_rank`, `preview` (fixed-rank sample with grown smoothing lengths, type `points`) | data, constants |
 | `data/proxycache.py` | `ProxyCache(fmt, ...)`: previews in an LRU (`set_layers`: the other layers they carry, the drawn ones; another set empties the cache), prefetch by reader threads, in worker processes for the editor; `missing` (path → error, or `None` for a kind without preview); does not look inside a preview | data |
@@ -271,7 +271,8 @@ Imports inside the package are relative. Dependency rules:
    renders and proxy); no extinction. Scenes without `slices` leave them to native; the
    instant views use the same kernel, serial (`proxy._slice_layer`, previews carry
    their `code` units).
-21. **Units are for display only.** Scenes and previews give maps in the dump's code units
+21. **Units are for display only.** Scenes and previews give maps in the dump's code units, which
+   change from one dump to the next in a cosmological run (`SinkTracks.code_units(i)`, `Editor.dump_units(i)`)
    (`Dump.units`: cgs `udist`, `umass`, `utime`, from every reader); colour ranges are
    stored in cgs (log10 on a log scale: `CamState.clim` defaults to `DEFAULT_CLIM`, log
    g/cm²) and mapped through `opts["unit"]` (`compose.display_plane`: the cgs value of
@@ -329,7 +330,7 @@ Imports inside the package are relative. Dependency rules:
   law). Vectorised numpy that is already fast enough stays numpy where it is.
 * **New dump format** (same paradigm): a module in `data/readers/` with a `DumpReader`
   subclass: `name`, `sniff(path)` (recognise its files from their first bytes,
-  cheaply, never raising: the format is detected from the dumps, `--format` / the path's
+  cheaply, never raising; `locate(path)` too if a dump is not one file: the format is detected from the dumps, `--format` / the path's
   `"format"` only override it), `open(path)` (the `Dump`: one layer per kind of matter the
   file holds, named `gas`, `dust/<k>`, `sinks`, ... where the code says what they are,
   generic names and kind `unknown` otherwise; `Dump.units` with the cgs values of the
@@ -397,7 +398,8 @@ PLOUF_TEST_DUMP=/path/to/dump ./plouf test     # + shamrock tests (render proces
 * `tests/test_native_sph.py` checks the native SPH renderer against brute-force ray
   integrals (no shamrock needed) and runs the render process and the batch renderer with
   it; `tests/test_kernels.py` checks each kernel against an independent reference;
-  `tests/test_proxy.py` the instant views' helpers; `tests/test_particles.py` dumps without gas
+  `tests/test_proxy.py` the instant views' helpers; `tests/test_ramses.py` the RAMSES reader (writer:
+  `tests/ramses.py`, copies of octs hold wrong values on purpose); `tests/test_particles.py` dumps without gas
   (`tests/collisionless.py`, a made-up format).
 * Each invariant above should have a test; add one with any new behaviour, and run the
   whole suite before finishing. A change that alters rendered pixels on purpose should

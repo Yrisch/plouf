@@ -80,7 +80,7 @@ class GroupTrack(Track):
             d = reader.open(dumps[i])
             side = +1 if i >= k0 else -1
             if gone[side] is not None and (i - gone[side]) * side > 0:  # past its end: the time only
-                return {"time": d.time, "pos": np.zeros((0, 3)), "vel": None, "mass": np.zeros(0)}
+                return {"time": d.clock, "pos": np.zeros((0, 3)), "vel": None, "mass": np.zeros(0)}
             return read_members(d, t["layer"], slots, ids if real_ids else None)
 
         time, pos, vel, count = np.zeros(D), np.full((D, 3), np.nan), np.full((D, 3), np.nan), np.zeros(D, int)

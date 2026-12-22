@@ -491,6 +491,38 @@ def test_dumps_without_gas(qapp, tmp_path, monkeypatch):
         close_editor(qapp, ed)
 
 
+def test_ramses_outputs_in_the_window(qapp, tmp_path, monkeypatch):
+    """Outputs of a cosmological run: picked by a file of theirs, each with its own age and units in the texts of the views."""
+    from ramses import octree, write_output
+
+    tree = octree(lambda x, level: x[..., 0] < 0.5, 2, 3)
+    rng = np.random.default_rng(1)
+    p = [*rng.random((3, 500)), *np.zeros((3, 500)), np.ones(500), np.arange(1, 501, dtype="<i4"), np.full(500, 3, "<i4")]
+    dumps = [write_output(tmp_path, i, tree, particles=p, time=-0.5 / i, units={"unit_l": 1e26 * a, "unit_d": 1e-29 / a**3, "unit_t": 4e17 * a**2},
+                          info={"H0": 70.0, "omega_m": 0.3, "omega_l": 0.7, "aexp": a}) for i, a in ((1, 0.5), (2, 1.0))]  # fmt: skip
+    ed = make_editor(qapp, types.SimpleNamespace(dumps=dumps[:1]), monkeypatch)
+    try:
+        vm = ed.viewmode
+        picked = [os.path.join(d, f) for d in dumps for f in ("info_00001.txt", "amr_00002.out00001") if os.path.exists(os.path.join(d, f))]
+        monkeypatch.setattr(QtWidgets.QFileDialog, "getOpenFileNames", staticmethod(lambda *a, **k: (picked, "")))
+        ed.add_dumps()
+        assert ed.path.dumps == dumps
+        assert wait(qapp, lambda: ed.path.tracks is not None and ed.path.tracks.ndump == 2 and vm.sample is not None)
+        assert vm.panel.look_panels.rows["gas"]["section"].title() == "Dark matter"
+        look = vm.look
+        ages, heights = [], []
+        for i in range(2):
+            vm.set_dump(i)
+            leg = ed.legend(vm.live, look)
+            assert ed.dump_time_text(i) == leg.time
+            ages.append(leg.time)
+            heights.append(leg.height)
+        assert ages == ["t = 5.75 Gyr", "t = 13.47 Gyr"]  # of the universe
+        assert heights[1] == pytest.approx(2 * heights[0])  # the box has grown
+    finally:
+        close_editor(qapp, ed)
+
+
 # ---------------------------------------------------------------------- view / navigate mode
 
 
@@ -1009,11 +1041,11 @@ def test_layer_panels(qapp, monkeypatch, tmp_path):
         assert not dust["show"].isChecked() and dust["section"].body.isHidden() and list(ed.path.look["layers"]) == ["gas"]
         dust["show"].setChecked(True)  # tick: added over the gas, its options shown
         assert not dust["section"].body.isHidden()
-        assert ed.path.look["layers"]["dust/0"] == {"show": True, "cmap": "inferno", "clim": None, "opacity": 1.0, "quantity": None, "scale": "log"}
+        options = lambda: {k: v for k, v in ed.path.look["layers"]["dust/0"].items() if k != "clim"}  # noqa: E731 (clim: fitted when its sample comes, maybe already)
+        assert options() == {"show": True, "cmap": "inferno", "opacity": 1.0, "quantity": None, "scale": "log"}
         dust["cmap"].setCurrentText("viridis")  # the movie's colormap of the layer
         dust["opacity"].setValue(0.5)
-        assert {k: v for k, v in ed.path.look["layers"]["dust/0"].items() if k != "clim"} == {
-            "show": True, "cmap": "viridis", "opacity": 0.5, "quantity": None, "scale": "log"}  # (clim: fitted when its sample comes)
+        assert options() == {"show": True, "cmap": "viridis", "opacity": 0.5, "quantity": None, "scale": "log"}
         dust["lo"].setValue(-1.0)  # its Σ range: per key, on the live camera; shown in M☉/pc² (the sim's units), kept in cgs
         assert ed.live.layers["dust/0"]["clim"][0] == pytest.approx(-1.0 + LOG_MSUN_PC2)
         assert dust["clim_key"].own

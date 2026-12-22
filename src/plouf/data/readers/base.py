@@ -21,6 +21,11 @@ class DumpReader:
         """True if the file at path is a dump of this format (a cheap look at its first bytes, never raises)."""
         return False
 
+    @classmethod
+    def locate(cls, path):
+        """The dump a path picked by the user stands for (None: no dump of this format): itself."""
+        return path if cls.sniff(path) else None
+
     def open(self, path):
         """
         The dump's structure (data/model.py Dump): its layers, their sizes and fields,
@@ -32,7 +37,7 @@ class DumpReader:
 
     def read_sinks(self, path):
         """
-        {"time", "udist", "umass", "utime",
+        {"time", "clock" (Dump), "udist", "umass", "utime",
          "pos" (n,3), "vel" (n,3), "mass" (n,), "racc" (n,)}, in double precision.
 
         Row i is the sink of id i (Layer "id": stable from one dump to the next), so a sink
@@ -40,7 +45,7 @@ class DumpReader:
         accreted, merged) have a mass of 0. Cameras follow sinks by this index.
         """
         d = self.open(path)
-        out = {"time": d.time, **{k: d.units[k] for k in ("udist", "umass", "utime")}}
+        out = {"time": d.time, "clock": d.clock, **{k: d.units[k] for k in ("udist", "umass", "utime")}}
         sk = d.sinks
         if sk is None or not {"pos", "mass", "id"} <= set(sk.provides):
             ns, q = 0, {"id": np.zeros(0, np.int64)}

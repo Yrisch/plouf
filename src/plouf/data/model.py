@@ -11,6 +11,7 @@ of named layers ("gas", "dust/0", "sinks", ...), each a set of elements of one k
     kind "sph"      particles with a smoothing length (positions x, y, z and h)
     kind "particles" particles without gas physics that sample a density (dark matter, the star
                     particles of a galaxy): positions, m, and the length they are smoothed over
+    kind "amr"      the leaf cells of an adaptive grid: cubes, "pos" their centres, "size" their widths
     kind "points"   point masses, each an object of its own, drawn as markers or stars (sinks)
     kind "unknown"  elements the reader lists but cannot interpret (fields still readable)
 
@@ -18,7 +19,7 @@ Beside its own fields (the code's names, what the GUI will list), a layer gives 
 quantities (Layer.get), so the rest of plouf never needs the code's names or conventions:
 
     "pos"    (n, 3) positions [code units]
-    "size"   (n,) the extent of each element [code units]: smoothing length, sink
+    "size"   (n,) the extent of each element [code units]: smoothing length, cell width, sink
              accretion radius (meaningless for dead elements)
     "alive"  (n,) bool: False for slots of dead / accreted elements
     "id"     (n,) int64 permanent ids, stable from one dump to the next (the slot index
@@ -42,8 +43,8 @@ from dataclasses import dataclass, field
 
 from ..constants import MAIN_LAYER
 
-KINDS = ("sph", "particles", "points", "unknown")
-NOT_MATTER = ("points", "unknown")  # kinds that are no distribution of matter: never the main layer
+KINDS = ("sph", "particles", "amr", "points", "unknown")
+MATTER = ("sph", "particles")  # the distributions of matter plouf can draw: the main layer is one ("amr": not yet)
 STANDARD = ("pos", "size", "alive", "id", "mass", "vel", "density")
 
 
@@ -103,8 +104,10 @@ class Layer:
 class Dump:
     """
     A dump's structure. units: the code units in cgs ("udist" [cm], "umass" [g], "utime"
-    [s], and others the code gives, e.g. "umagfd"); time in code units; header: the
-    code's own header values (name -> list of values).
+    [s], and others the code gives, e.g. "umagfd"); time, the one shown, in code units;
+    clock: the time the velocities are the derivatives of the positions with, for what moves between
+    dumps (None: time; a cosmological run has comoving positions and a time of its own); header: the
+    code's own header values (name -> value, or list of values).
     """
 
     path: str
@@ -113,6 +116,11 @@ class Dump:
     units: dict
     layers: dict
     header: dict = field(default_factory=dict, repr=False)
+    clock: float = None
+
+    def __post_init__(self):
+        if self.clock is None:
+            self.clock = self.time
 
     def __getitem__(self, name):
         return self.layers[name]
@@ -126,7 +134,8 @@ class Dump:
         The main layer: "gas", else the first one that is a distribution of matter (a dark
         matter only run); None if there is none. It gives the time, units and sinks of the renders.
         """
-        return self.layers.get("gas") or next((lay for lay in self.layers.values() if lay.kind not in NOT_MATTER), None)
+        matter = [lay for lay in self.layers.values() if lay.kind in MATTER]
+        return next((lay for lay in matter if lay.name == "gas"), matter[0] if matter else None)
 
     @property
     def sinks(self):

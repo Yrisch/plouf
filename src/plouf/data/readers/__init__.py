@@ -24,8 +24,9 @@ import os
 
 from .base import DumpReader
 from .phantom import PhantomReader
+from .ramses import RamsesReader
 
-READERS = {r.name: r for r in (PhantomReader,)}
+READERS = {r.name: r for r in (PhantomReader, RamsesReader)}
 __all__ = ["READERS", "DumpReader", "detect", "find_dumps", "get_reader", "resolve_format"]
 
 
@@ -34,9 +35,13 @@ def _sniff(path):
 
 
 def find_dumps(path):
-    """The dumps at a path: itself if it is one (some codes write a dump as a folder), else those directly in the folder, by name."""
-    if _sniff(path) or not os.path.isdir(path):
-        return [path]
+    """
+    The dumps a path stands for: the one it is, or is a file of (some codes write a dump as a folder),
+    else those directly in the folder, by name; a file of no known format is returned as it is.
+    """
+    dump = next(filter(None, (r.locate(path) for r in READERS.values())), None)
+    if dump or not os.path.isdir(path):
+        return [dump or path]
     return [f for f in sorted(os.path.join(path, n) for n in os.listdir(path)) if _sniff(f)]
 
 

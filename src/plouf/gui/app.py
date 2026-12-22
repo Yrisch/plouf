@@ -682,16 +682,21 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
             return tr.time[i]
         return m["time"] if m and m["path"] == self.path.dumps[i] else None
 
+    def dump_units(self, i):
+        """Dump i's code units (code_units: the first dump's, the same for all but in cosmological runs)."""
+        tr = self.path.tracks
+        return tr.code_units(i) if tr is not None and i is not None and i < tr.ndump and tr.units else self.code_units()
+
     def dump_time_text(self, i, digits=2):
         """ "t = 5.24 Myr": dump i's time in the display units, None if not known yet."""
-        t, code = self.dump_time(i), self.code_units()
+        t, code = self.dump_time(i), self.dump_units(i)
         return None if t is None or code is None else time_label(t, code, self.units, digits)
 
     def legend(self, state, look=None):
         """What the overlays write on the instant views of a camera (as FrameRenderer.render's); look: the mode's (default the movie's)."""
         i = self.path.dump_index(state)
         names = [n for n, _ in self.dump_layers()]
-        return make_legend(state, look or self.path.look, self.code_units(), None if i is None else self.dump_time(i), self.layer_display, names)
+        return make_legend(state, look or self.path.look, self.dump_units(i), None if i is None else self.dump_time(i), self.layer_display, names)
 
     def length_text(self, x, digits=4):
         """ "1.52 pc": a length in code units in the display length unit."""
@@ -1353,7 +1358,7 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
 
     def add_dumps(self):
         files, _ = QtWidgets.QFileDialog.getOpenFileNames(
-            self, "Select Phantom dumps (in time order), or a camera path (.json)", os.getcwd()
+            self, "Select simulation dumps (RAMSES: any file of an output), or a camera path (.json)", os.getcwd()
         )
         if not files:
             return
@@ -1364,7 +1369,7 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
                 return
             self.open_path(paths[0])
             return
-        self.set_dumps(sorted(os.path.abspath(f) for f in files))
+        self.set_dumps(sorted({d for f in files for d in find_dumps(os.path.abspath(f))}))
 
     def add_dump_folder(self):
         """The dumps of a run from its folder (or one dump, for a code that writes it as a folder)."""
@@ -1528,9 +1533,9 @@ def expand_dumps(items):
 
 def main():
     ap = argparse.ArgumentParser(
-        prog="plouf", description="plouf: explore Phantom dumps and make movies of them, rendered with shamrock (or numpy)"
+        prog="plouf", description="plouf: explore simulation dumps (Phantom, RAMSES) and make movies of them"
     )
-    ap.add_argument("dumps", nargs="*", help="Phantom dumps in time order (globs accepted, e.g. 'esc_00*')")
+    ap.add_argument("dumps", nargs="*", help="simulation dumps in time order (globs accepted, e.g. 'esc_00*'), or their folder")
     ap.add_argument("--path", help="camera path JSON to open in the movie editor (created on save if missing)")
     ap.add_argument("--sycl", default="0:0", help="shamrock sycl config (default 0:0)")
     ap.add_argument(
