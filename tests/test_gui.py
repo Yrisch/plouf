@@ -257,11 +257,46 @@ def test_overlays_box_edits_the_look_in_both_modes(qapp, viewer):
     cv.grab()
     assert len(cv._overlays[1]) == 1
     drawn = cv._overlays[1]
-    viewer.live.fov *= 1.1
+    viewer.live.turntable(0.3, 0.1)
     viewer.live_changed()
     cv.grab()
     assert cv._overlays[1] is drawn  # not drawn again for a camera move
     assert ed.legend(viewer.live).time == viewer.dump_time_text(0, 2)
+
+
+def test_the_instant_views_and_the_renders_write_the_same_legend(qapp, viewer, sim, monkeypatch):
+    """Editor.legend against FrameRenderer.render's, for the units, a slice and a quantity."""
+    from plouf.render import frame
+    from plouf.scenes import LayerScenes
+
+    ed, vm = viewer.ed, viewer
+    written = []
+    monkeypatch.setattr(frame, "compose", lambda planes, state, look, sinks, stars, legend, shape: written.append(legend))
+    sc = LayerScenes("native")
+    sc.load(sim.dumps[1])
+    ed.path.look["show_sinks"] = vm.look["show_sinks"] = False
+    vm.live.dump = 1.0
+
+    def same():
+        frame.FrameRenderer(sc).render(vm.live, 32, 18, vm.look)
+        assert vm.legend(vm.live) == written[-1]
+        return written[-1]
+
+    a = same()
+    assert a.time == "t = 0.10 Myr" and a.length_unit == "pc" and a.height == pytest.approx(vm.live.frame_height, rel=1e-6)
+    assert [b.label for b in a.colorbars] == ["log Σ [M☉/pc²]"]
+    ed.set_units(length="au", column="g/cm²")
+    b = same()
+    assert b.length_unit == "au" and b.colorbars[0].label == "log Σ [g/cm²]"
+    assert (b.colorbars[0].lo, b.colorbars[0].hi) == pytest.approx(vm.live.clim)  # stored in cgs
+    vm.live.slice = True
+    assert same().colorbars[0].label == "log ρ [g/cm³]"
+    vm.look["layers"]["gas"].update(quantity="density", scale="linear")
+    vm.live.clim = (0.0, 1e-20)
+    c = same().colorbars[0]
+    assert c.label == "density [g/cm³]" and (c.lo, c.hi) == pytest.approx((0.0, 1e-20))
+    vm.look["layers"]["gas"]["show"] = False
+    assert same().colorbars == ()
 
 
 def test_movie_export_goes_through_the_render_process(editor, tmp_path, monkeypatch):

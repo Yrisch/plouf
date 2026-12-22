@@ -29,7 +29,7 @@ import time
 import numpy as np
 
 from ...constants import MSUN_G, MYR_S, PC_CM, QUANTITY_EMPTY_BELOW
-from ...data.quantities import plane_cgs, read_quantity
+from ...data.quantities import display, plane_cgs, read_quantity
 from ...data.readers import get_reader
 from ...kernels import image as kimage
 from ...kernels import sph as ksph
@@ -295,6 +295,10 @@ class NativeSPHScene:
     def plane_cgs(self, layer=None, quantity=None, slice=False):
         """cgs value of the unit of column()'s map (layer: unused, this scene's layer)."""
         return plane_cgs(self._layer, quantity, self.code_units, slice)
+
+    def display(self, layer=None, quantity=None, units=None, slice=False):
+        """(unit label, cgs value of the display unit) of column()'s map (layer: unused)."""
+        return display(self._layer, quantity, units, self.code_units, slice)
 
     def values(self, quantity):
         """A quantity of the living particles, as stored (data/quantities.py), read once per dump."""

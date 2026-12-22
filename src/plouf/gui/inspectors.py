@@ -790,7 +790,11 @@ class OverlaysBox(QtWidgets.QGroupBox):
     owner may have replaced it since set_look) and call on_edit().
     """
 
-    NAMES = {"time": ("time", "the simulation time")}  # overlay -> (checkbox text, tip)
+    NAMES = {  # overlay -> (checkbox text, tip)
+        "time": ("time", "the simulation time"),
+        "scale_bar": ("scale bar", "a round length in the display unit; in perspective, exact on the plane through the target"),
+        "colorbar": ("colorbars", "the colour range of each layer drawn, in the display units"),
+    }
 
     def __init__(self, on_edit, get_look):
         super().__init__("Overlays")

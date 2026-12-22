@@ -62,7 +62,7 @@ from ..path.track.sinks import cache_path, split_sinks
 from ..path.track import PICK_PIXELS, is_sink, make_target, methods_for, pick_center, target_key, target_method
 from ..path.camera import ZNEAR, CamState, project, ray
 from ..path.campath import CameraPath, layer_look, layer_looks, make_orbit
-from ..render.legend import Legend
+from ..render.legend import make_legend
 from ..render.proxy import splat_column
 from ..render.stars import StarLight, star_exposure
 from ..scenes import ENGINES, drawable_kinds
@@ -700,20 +700,23 @@ class Editor(QtWidgets.QMainWindow):
         """The display units, the path's (shared by both modes): only for showing numbers."""
         return normalize_units(self.path.look.get("units"))
 
+    def dump_time(self, i):
+        """Dump i's time [code units], None if not known yet."""
+        tr, m = self.path.tracks, self.meta
+        if tr is not None and i < tr.ndump:
+            return tr.time[i]
+        return m["time"] if m and m["path"] == self.path.dumps[i] else None
+
     def dump_time_text(self, i, digits=2):
         """ "t = 5.24 Myr": dump i's time in the display units, None if not known yet."""
-        tr, code = self.path.tracks, self.code_units()
-        if tr is not None and i < tr.ndump and code is not None:
-            return time_label(tr.time[i], code, self.units, digits)
-        m, dumps = self.meta, self.path.dumps
-        if m and dumps and m["path"] == dumps[i]:
-            return time_label(m["time"], m["units"], self.units, digits)
-        return None
+        t, code = self.dump_time(i), self.code_units()
+        return None if t is None or code is None else time_label(t, code, self.units, digits)
 
-    def legend(self, state):
-        """What the overlays of the instant views write for a camera (as FrameRenderer.render's)."""
+    def legend(self, state, look=None):
+        """What the overlays write on the instant views of a camera (as FrameRenderer.render's); look: the mode's (default the movie's)."""
         i = self.path.dump_index(state)
-        return Legend(time=None if i is None else self.dump_time_text(i))
+        names = [n for n, _ in self.dump_layers()]
+        return make_legend(state, look or self.path.look, self.code_units(), None if i is None else self.dump_time(i), self.layer_display, names)
 
     def length_text(self, x, digits=4):
         """ "1.52 pc": a length in code units in the display length unit."""

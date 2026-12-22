@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: CECILL-2.1
 # plouf is licensed under the CeCILL 2.1 License, see LICENSE for more information
 
-"""Gas colours, proxy splats, cores (render/compose.py) and the overlays (render/overlays.py)."""
+"""Gas colours, proxy splats, cores (render/compose.py)."""
 
 import numpy as np
 import pytest
@@ -11,14 +11,9 @@ import pytest
 from plouf.path.camera import CamState, pixel_size
 from plouf.render.compose import compose, core_radius, gas_rgb, lut
 from plouf.render.legend import Legend
-from plouf.render.overlays import ANCHORS, draw_overlays, patches
 
 LOOK = {"cmap": "inferno", "show_gas": True, "show_cores": True, "core_radius": None, "core_color": [1.0, 0.27, 0.0],
         "sinks": "cluster"}
-
-
-def time_look(**opts):
-    return {"overlays": {"time": opts}}
 
 
 def view():
@@ -64,42 +59,6 @@ def test_compose_draws_cores_stars_and_overlays():
     assert dark.max() == 0
 
 
-def test_time_label_size_is_a_parameter_scaled_with_the_frame_height():
-    """size px on a 1080 px tall frame: twice the size -> twice as tall, same look in a draft."""
-
-    def text_height(ny, size):
-        img = draw_overlays(np.zeros((ny, 2 * ny, 3), np.uint8), time_look(size=size), Legend(time="t = 1.00 Myr"))
-        rows = np.flatnonzero(img.max(axis=(1, 2)) > 128)
-        return rows[-1] - rows[0] + 1
-
-    h = text_height(1080, 36)
-    assert h > 20  # a scalable font, not the 11 px bitmap fallback
-    assert text_height(1080, 72) == pytest.approx(2 * h, rel=0.1)
-    assert text_height(540, 36) == pytest.approx(h / 2, rel=0.1)
-
-
-def test_overlays_are_placed_at_their_anchor():
-    """The text stays whole inside the frame, in the third of it its anchor names."""
-    nx, ny = 600, 300
-    for anchor in ANCHORS:
-        img = draw_overlays(np.zeros((ny, nx, 3), np.uint8), time_look(size=72, anchor=anchor), Legend(time="t = 1.0"))
-        y, x = np.nonzero(img.max(axis=2))
-        assert 0 < x.min() and x.max() < nx - 1 and 0 < y.min() and y.max() < ny - 1
-        col = "left" if x.mean() < nx / 3 else "right" if x.mean() > 2 * nx / 3 else ""
-        row = "top" if y.mean() < ny / 3 else "bottom" if y.mean() > 2 * ny / 3 else ""
-        assert f"{row} {col}".strip() == anchor
-
-
-def test_overlays_opacity_and_what_is_not_drawn():
-    img = np.full((108, 200, 3), 100, np.uint8)
-    leg = Legend(time="t = 1.0")
-    full, half = (draw_overlays(img, time_look(size=300, opacity=a), leg) for a in (1.0, 0.5))
-    assert full.max() == 255 and abs(int(half.max()) - (100 + 155 / 2)) <= 1  # white over grey, half of it
-    assert (img == 100).all()  # the frame given is not modified
-    for look, legend in ((time_look(show=False), leg), (time_look(), Legend()), (time_look(), None)):
-        assert patches(look, legend, 200, 108) == [] and draw_overlays(img, look, legend) is img
-
-
 def test_markers_have_a_minimum_size_and_their_colour():
     st = view()
     sigma = np.full((108, 192), 1e-6)  # no gas visible
@@ -115,7 +74,8 @@ def test_markers_have_a_minimum_size_and_their_colour():
 
 def test_compose_without_star_layer_is_the_same_frame_as_with_the_float_path():
     """The fast path of the instant views (uint8 colormap, discs blended in their box) changes no pixel."""
-    from plouf.render.compose import _quantize, draw_discs, gas_rgb, sink_discs
+    from plouf.render.colormaps import quantize
+    from plouf.render.compose import draw_discs, gas_rgb, sink_discs
 
     st = view()
     rng = np.random.default_rng(0)
@@ -124,7 +84,7 @@ def test_compose_without_star_layer_is_the_same_frame_as_with_the_float_path():
     for look in (LOOK, dict(LOOK, sinks="markers"), dict(LOOK, show_gas=False)):
         ref = gas_rgb(sigma, st.clim, "inferno").astype(np.float64) if look["show_gas"] else np.zeros((90, 160, 3))
         draw_discs(ref, *sink_discs(st, look, sinks, 160, 90))
-        np.testing.assert_array_equal(compose(sigma, st, look, sinks, None, None), _quantize(ref))
+        np.testing.assert_array_equal(compose(sigma, st, look, sinks, None, None), quantize(ref))
 
 
 def test_disc_cover_with_no_disc_on_the_frame():
@@ -170,7 +130,8 @@ def test_frames_with_the_camera_next_to_cores(cores):
 def test_layers_compose():
     """One layer as a list is the array path, pixel for pixel; several are blended (first opaque, the next by their colormap position)."""
     from plouf.path.campath import DEFAULT_LAYER_LOOK
-    from plouf.render.compose import _quantize, gas_index
+    from plouf.render.colormaps import quantize
+    from plouf.render.compose import gas_index
 
     st = view()
     rng = np.random.default_rng(1)
@@ -185,7 +146,7 @@ def test_layers_compose():
     got = compose([(a, gas), (b, dust)], st, dict(LOOK, show_cores=False), None, None, None)
     alpha = 0.5 * gas_index(b, (0.0, 2.0)).astype(float)[..., None] / 255
     want = gas_rgb(a, st.clim, "inferno") * (1 - alpha) + gas_rgb(b, (0.0, 2.0), "viridis") * alpha
-    np.testing.assert_array_equal(got, _quantize(want))
+    np.testing.assert_array_equal(got, quantize(want))
     black = compose([], st, dict(LOOK, show_cores=False), None, None, None, shape=(90, 160))
     assert black.shape == (90, 160, 3) and not black.any()
 
@@ -193,13 +154,13 @@ def test_layers_compose():
 def test_colormap_fade_mixes_the_colours():
     """A key's colormap fade: the colours of the two colormaps mixed, pixel for pixel, with or without stars."""
     from plouf.path.campath import DEFAULT_LAYER_LOOK
-    from plouf.render.compose import _quantize
+    from plouf.render.colormaps import quantize
     from plouf.render.proxy import proxy_frame
 
     st = view()
     sigma = 10 ** np.random.default_rng(2).uniform(-1, 4, (90, 160))
     fade = (("inferno", 0.3), ("viridis", 0.7))
-    want = _quantize(0.3 * gas_rgb(sigma, st.clim, "inferno").astype(float) + 0.7 * gas_rgb(sigma, st.clim, "viridis").astype(float))
+    want = quantize(0.3 * gas_rgb(sigma, st.clim, "inferno").astype(float) + 0.7 * gas_rgb(sigma, st.clim, "viridis").astype(float))
     look = dict(LOOK, show_cores=False)
     st.layers = {"gas": {"cmap": fade}}  # as CameraPath.evaluate gives it between two keys
     np.testing.assert_array_equal(compose(sigma, st, look, None, None, None), want)

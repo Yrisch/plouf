@@ -412,7 +412,7 @@ class ViewMode(QtWidgets.QWidget):
         return self.ed.dump_time_text(i, digits)
 
     def legend(self, state):
-        return self.ed.legend(state)
+        return self.ed.legend(state, self.look)
 
     def info_text(self):
         if not self.dumps:

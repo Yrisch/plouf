@@ -3,10 +3,6 @@
 * **Documentation**: a proper user and developer documentation beyond the README (editor
   workflow, path file format, rendering pipeline, star photometry and PSF, auto exposure
   strategy, stereo, following sinks, how to extend), with figures and examples.
-* **Overlays on the picture** (render/overlays.py): a scale bar (a round length in the display
-  units; at the plane through the target in perspective, exact in orthographic and on slices),
-  a colorbar per drawn layer (quantity, unit, range, the colormap fade between keys); off by
-  default.
 * **Watermark**: an overlay, on by default (not in older path files): a text or an image,
   ending with ©. Default text: the last one entered, else `git config user.name`, else the OS
   account's name; saved in the path file when it is created. Empty or a missing image: no

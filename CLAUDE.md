@@ -64,9 +64,10 @@ src/plouf/
 | `scenes/__init__.py` | the scene interface (docstring), `ENGINES`, `SCENES` registry (engine, kind) → class, `resolve_engine`, `make_scene` → `LayerScenes` (a scene per layer drawn, by its kind; the gas one is the main scene: time, units, sinks, extinction; `main_only` engines leave other layers to native), `Cancelled`, `alive_sinks` | data |
 | `scenes/shamrock/` | `init_shamrock` (the only `import shamrock`, lazy); `sph.py`: `ShamrockSPHScene` (Phantom dump in a shamrock SPH model) | shamrock, path, scenes |
 | `scenes/native/sph.py` | `column_render`, `column_to_points`, `NativeSPHScene` | kernels, path, data, scenes |
-| `render/legend.py` | `Legend`: what a frame says beside its picture (the time), plain data | — |
-| `render/overlays.py` | the marks over the picture: `OVERLAYS` (name → function giving a `Mark`), `patches` (placed RGBA images, for `compose` and the viewfinder), `draw_overlays` | path, legend, Pillow |
-| `render/compose.py` | colormaps, `gas_index`, sink discs (`disc_cover`, `sink_discs`), `compose` (exact; one layer: the uint8 / `shade` paths, several: `blend_layers` in float64), `save_png` | kernels, path |
+| `render/colormaps.py` | `lut`, `lut8` (colour tables of a colormap or a fade), `quantize` | numpy, matplotlib |
+| `render/legend.py` | `Legend`: what a frame says beside its picture (time, frame height, a `Colorbar` per layer drawn) in the display units, plain data; `make_legend` | path, data |
+| `render/overlays.py` | the marks over the picture: `OVERLAYS` (name → function giving a `Mark`), `patches` (placed RGBA images, for `compose` and the viewfinder), `draw_overlays` | path, data, colormaps, Pillow |
+| `render/compose.py` | `gas_index`, sink discs (`disc_cover`, `sink_discs`), `compose` (exact; one layer: the uint8 / `shade` paths, several: `blend_layers` in float64), `save_png` | kernels, path |
 | `render/proxy.py` | instant views only: `splat_column`, `splat_sph`, float-bits colour tables (`gas_index_fast`, `lut32`), `proxy_frame` | kernels, path, compose |
 | `render/stars.py` | `StarLight` (photometry, PSF look constants, stretch, dots, auto exposure), `star_exposure` | kernels, path |
 | `render/frame.py` | `FrameRenderer`: scene column + sinks + stars + `compose` | render, data |
@@ -282,7 +283,8 @@ Imports inside the package are relative. Dependency rules:
    movies, by the viewfinder on screen (`Viewfinder._paint_overlays`, over the proxy and the
    preview renders, which come without them: `FrameRenderer.render(overlays=False)`), both
    from `overlays.patches`. They write what the `Legend` says, never compute it; the editor's
-   (`Editor.legend`) must say the same as `FrameRenderer.render`'s. Sizes are in px of a
+   (`Editor.legend`) and `FrameRenderer.render`'s both come from `make_legend` and are the same
+   (`test_the_instant_views_and_the_renders_write_the_same_legend`). Sizes are in px of a
    `REF_HEIGHT` tall frame. Old looks (`time_label`, `label_size`) are read as the time
    overlay's options (`OLD_OVERLAY_KEYS`).
 23. **Orthographic is a camera mode** (`CamState.ortho`, per key, switched at keys, saved only
@@ -305,7 +307,7 @@ Imports inside the package are relative. Dependency rules:
 * **New overlay**: a function in `render/overlays.py` returning a `Mark` (its box and how to
   paint it), registered in `OVERLAYS`; its default options in `campath.DEFAULT_OVERLAYS`; its
   name in `inspectors.OverlaysBox.NAMES`. What it writes goes in `Legend`, filled by
-  `FrameRenderer.render` and `Editor.legend`. Placing, opacity, blending, the instant views
+  `make_legend`. Placing, the dark outline, opacity, blending, the instant views
   and the panel need nothing more.
 * **Heavy loop**: a per particle / pixel / star loop goes in `kernels/<domain>.py` as an
   `@njit(nogil=True, cache=True)` function (`parallel=True` only for render-sized work

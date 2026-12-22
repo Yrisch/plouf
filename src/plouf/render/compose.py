@@ -17,39 +17,8 @@ from ..constants import REF_HEIGHT
 from ..kernels import image as kimage
 from ..path.camera import ZNEAR, near_slice, pixel_size, project
 from ..path.campath import DEFAULT_LAYER_LOOK, DEFAULT_LOOK, layer_at, normalize_look
+from .colormaps import lut, lut8, quantize
 from .overlays import draw_overlays
-
-_LUTS = {}
-_LUTS8 = {}
-
-
-def lut(spec):
-    """
-    (256, 3) colour table of a colormap spec: a name (float32, cached), or [(name, weight),
-    ...], a fade between colormaps (float64, the weighted mean of their tables: the same
-    as fading the colours of the pixels, which are looked up at the same index).
-    """
-    if not isinstance(spec, str):
-        return sum(w * lut(name).astype(np.float64) for name, w in spec)
-    if spec not in _LUTS:
-        import matplotlib
-
-        _LUTS[spec] = (matplotlib.colormaps[spec](np.linspace(0, 1, 256))[:, :3]).astype(np.float32)
-    return _LUTS[spec]
-
-
-def lut8(spec):
-    """The colormap as the uint8 pixels compose() makes of it (same rounding)."""
-    if not isinstance(spec, str):
-        return _quantize(lut(spec))  # a fade: a new table every frame, not kept
-    if spec not in _LUTS8:
-        _LUTS8[spec] = _quantize(lut(spec).astype(np.float64))
-    return _LUTS8[spec]
-
-
-def _quantize(img):
-    return (np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8)
-
 
 def gas_index(sigma, clim):
     """Colormap index (uint8) of each pixel of a column density map [Msun/pc^2], log scale between 10**clim."""
@@ -271,7 +240,7 @@ def compose(sigma, state, look, sinks=None, star_layer=None, legend=None, shape=
                 pix, T = disc_cover(ny, nx, sx, sy, rad)
                 bg = lut(cmap)[idx.reshape(-1)[pix]].astype(np.float64) if show_gas else np.zeros((len(pix), 3))
                 col = np.asarray(col, dtype=float)
-                out.reshape(-1, 3)[pix] = _quantize(col + (bg - col) * T[:, None])
+                out.reshape(-1, 3)[pix] = quantize(col + (bg - col) * T[:, None])
         else:
             # every pixel shaded in one pass (gas colour, star layer: RGBA dots over the gas,
             # RGB glow screen-blended), then the pixels under the discs redone in float: the disc
@@ -285,7 +254,7 @@ def compose(sigma, state, look, sinks=None, star_layer=None, legend=None, shape=
                 v = col + (bg - col) * T[:, None]
                 st = star_layer.reshape(-1, star_layer.shape[-1])[pix]
                 v = v * (1 - st[:, 3:]) + st[:, :3] if st.shape[1] == 4 else screen_blend(v, st)
-                out.reshape(-1, 3)[pix] = _quantize(v)
+                out.reshape(-1, 3)[pix] = quantize(v)
     return draw_overlays(out, look, legend)
 
 
@@ -302,7 +271,7 @@ def _compose_rgb(bg, discs, star_layer):
     if star_layer is not None:
         st = np.asarray(star_layer, dtype=np.float64)
         v = v * (1 - st[..., 3:]) + st[..., :3] if st.shape[-1] == 4 else screen_blend(v, st)
-    return _quantize(v)
+    return quantize(v)
 
 
 def save_png(img, filename):

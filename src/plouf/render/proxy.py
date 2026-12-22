@@ -25,7 +25,8 @@ from ..kernels import splat as ksplat
 from ..kernels.sph import SUPPORT
 from ..path.camera import ZNEAR, pixel_size, project, slice_feet
 from ..path.campath import DEFAULT_LAYER_LOOK, layer_at, layer_looks, normalize_look
-from .compose import _quantize, disc_cover, display_plane, empty_pixels, gas_index, lut, lut8, sink_discs
+from .colormaps import lut, lut8, quantize
+from .compose import disc_cover, display_plane, empty_pixels, gas_index, sink_discs
 
 
 
@@ -246,7 +247,7 @@ def _blended_frame(sigma, state, look, sinks, layers, shown):
         flat = out.reshape(-1, 3)
         col = np.asarray(col, dtype=np.float32)
         flat[pix] = col + (flat[pix] - col) * T[:, None].astype(np.float32)
-    c = _quantize(out).astype(np.uint32)
+    c = quantize(out).astype(np.uint32)
     return np.uint32(0xFF000000) | (c[..., 0] << 16) | (c[..., 1] << 8) | c[..., 2]
 
 
@@ -291,6 +292,6 @@ def proxy_frame(sigma, state, look, sinks=None, layers=None, units=None):
             bg = lut(cmap)[_index_table(clim)[bits.reshape(-1)[pix]]].astype(np.float64)
         else:
             bg = np.zeros((len(pix), 3))
-        c = _quantize(np.asarray(col, dtype=float) + (bg - np.asarray(col, dtype=float)) * T[:, None]).astype(np.uint32)
+        c = quantize(np.asarray(col, dtype=float) + (bg - np.asarray(col, dtype=float)) * T[:, None]).astype(np.uint32)
         out.reshape(-1)[pix] = np.uint32(0xFF000000) | (c[:, 0] << 16) | (c[:, 1] << 8) | c[:, 2]
     return out

@@ -31,6 +31,7 @@ render process) only sees this interface:
                                                row first, lens shift honoured (camera.project)
     plane_cgs(layer, quantity, slice)          cgs value of the code unit of what column draws
                                                (the colour ranges are in cgs: data/units.py)
+    display(layer, quantity, units, slice)     (unit label, cgs value of the display unit) of it
     column_to_points(origin, pts, state, check)  gas column [Msun/pc^2] between the camera
                                                and each point (star extinction)
     quantities, slices, orthographic           True if column also draws a layer's quantities, slice
@@ -43,7 +44,7 @@ import importlib
 
 import numpy as np
 
-from ..data.quantities import plane_cgs
+from ..data.quantities import display, plane_cgs
 from ..data.readers import get_reader
 
 ENGINES = ("auto", "shamrock", "native")
@@ -191,6 +192,11 @@ class LayerScenes:
         """cgs value of the unit of a layer's map from column() (code units, data/quantities.py)."""
         dump, main = self.structure[1], self.structure[2]
         return plane_cgs(dump[main if layer is None else layer], quantity, dump.units, slice)
+
+    def display(self, layer=None, quantity=None, units=None, slice=False):
+        """(unit label, cgs value of the display unit) of a layer's map from column() (data/quantities.py)."""
+        dump, main = self.structure[1], self.structure[2]
+        return display(dump[main if layer is None else layer], quantity, units, dump.units, slice)
 
     def _quantity_scene(self, name):
         """A native scene of the layer, for its quantities, slices and orthographic views (the layer's own engine draws columns in perspective only), loaded with the same dump."""

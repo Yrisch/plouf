@@ -179,6 +179,8 @@ DEFAULT_LAYER_LOOK = {
 DEFAULT_OVERLAYS = {
     # size: height in px on a 1080 px tall frame (scaled with the frame height); anchor: overlays.ANCHORS
     "time": {"show": True, "size": 36.0, "anchor": "bottom right", "opacity": 1.0},
+    "scale_bar": {"show": False, "size": 30.0, "anchor": "bottom left", "opacity": 1.0},
+    "colorbar": {"show": False, "size": 26.0, "anchor": "right", "opacity": 1.0},
 }
 # keys of looks from before the overlays -> (overlay, option)
 OLD_OVERLAY_KEYS = {"time_label": ("time", "show"), "label_size": ("time", "size")}

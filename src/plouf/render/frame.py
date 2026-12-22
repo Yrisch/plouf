@@ -17,9 +17,8 @@ import numpy as np
 from ..path.track.sinks import split_sinks
 from ..path.camera import ZNEAR, project
 from ..path.campath import layer_looks
-from ..data.units import time_label
 from .compose import compose, sinks_in_slice
-from .legend import Legend
+from .legend import make_legend
 from .stars import StarLight
 
 
@@ -67,7 +66,7 @@ class FrameRenderer:
         timings = {} if timings is None else timings
         sc = self.scene
         t0 = time.perf_counter()
-        planes = []
+        planes, names = [], []
         for name, opts in layer_looks(look, state):  # with the key's values (Σ ranges, opacities, colormap fades)
             if hasattr(sc, "has"):  # LayerScenes: any layer loaded for this dump
                 if not sc.has(name):
@@ -82,6 +81,7 @@ class FrameRenderer:
             if hasattr(sc, "plane_cgs"):  # the map is in code units: its colour range (cgs) is converted
                 opts = dict(opts, unit=sc.plane_cgs(name, q, state.slice))
             planes.append((sigma, opts))
+            names.append(name)
             if check:
                 check()
         timings["gas"] = time.perf_counter() - t0
@@ -103,5 +103,7 @@ class FrameRenderer:
             star_layer = self.starlight.render(state, pos, lum, sig, nx, ny, look, sc.pc_per_unit, exposure)
             timings["stars"] = time.perf_counter() - t0
 
-        legend = Legend(time=time_label(sc.time, sc.code_units, look.get("units"))) if overlays else None
+        legend = None
+        if overlays:
+            legend = make_legend(state, look, sc.code_units, sc.time, lambda n, q, s: sc.display(n, q, look.get("units"), s), names)
         return compose(planes, state, look, sinks, star_layer, legend, shape=(ny, nx))
