@@ -104,7 +104,9 @@ the instant particle proxy while you move, then the real render when you stop.
 
 The sections of the panels (both modes) fold: click their header. Folded, it says the essential (what
 the camera follows, which overlays are shown, ...); its checkbox draws the layer, the sinks or the overlay;
-**⋯** shows the rarer options. What you leave open is remembered, for each mode.
+**⋯** shows the rarer options. The edge of the panel resizes it when dragged, and hides it or shows it again when
+clicked (the small arrow). What you leave open, the width of the panel and whether it is shown are remembered, for
+each mode.
 
 The view mode has its own camera and look, independent from the movie editor's (switching
 mode does not carry the view over); both share the dumps, the proxy cache and the sink

@@ -283,6 +283,12 @@ class Viewfinder(QtWidgets.QWidget):
         left, right, top = self.hud_room
         return max(rect.left(), left) + 8, min(rect.right(), self.width() - right) - 8, max(rect.top(), top)
 
+    def _bottom_room(self, rect):
+        """Width for the line written at the bottom left of the picture: to its end, or to the overlays on its right."""
+        dpr = self.devicePixelRatioF()
+        over = [x / dpr for x, y, img in self._overlays[1] if (y + img.height()) / dpr > rect.height() - 24 and x / dpr > rect.width() / 3]
+        return min([rect.width(), *over]) - 16
+
     def _paint_hud(self, p, rect, mode):
         ed = self.ed
         left, right, top = self._hud_ends(rect)
@@ -297,13 +303,16 @@ class Viewfinder(QtWidgets.QWidget):
             p.setPen(QColor(220, 220, 220))
         meta = ed.meta
         frame = int(round(ed.t * ed.path.fps))
-        info = f"t = {ed.t:6.2f} s  ·  frame {frame}"
+        info = [f"t = {ed.t:6.2f} s", f"frame {frame}"]
         if ed.path.dumps:
             di = ed.path.dump_index(ed.live)
-            info += f"  ·  dump {di} {os.path.basename(ed.path.dumps[di])}"
+            info.append(f"dump {di} {os.path.basename(ed.path.dumps[di])}")
         if meta:
-            info += f"  ·  {time_label(meta['time'], meta['units'], self.look().get('units'))[4:]}"
-        p.drawText(QPointF(rect.left() + 8, rect.bottom() - 8), info)
+            info.append(time_label(meta["time"], meta["units"], self.look().get("units"))[4:])
+        room, sep = self._bottom_room(rect), "  ·  "
+        while len(info) > 1 and p.fontMetrics().horizontalAdvance(sep.join(info)) > room:
+            info.pop()
+        p.drawText(QPointF(rect.left() + 8, rect.bottom() - 8), sep.join(info))
         on = ed.key_index()
         if on is not None:
             p.setPen(QColor(255, 210, 60))

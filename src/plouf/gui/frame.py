@@ -5,7 +5,7 @@
 
 """
 The frame of a mode's page: tools on top, the view, a bar for the time under it, and the side
-panel (sections, gui/section.py) at the full height on the right.
+panel (sections, gui/section.py) at the full height on the right, which can be resized and hidden.
 """
 
 from PyQt6 import QtCore, QtGui, QtWidgets
@@ -80,26 +80,125 @@ def band(widget):
     widget.setBackgroundRole(QtGui.QPalette.ColorRole.Button)
 
 
-def build_frame(page, tools, view, bar, panel):
-    """Lay out a mode's page; returns the scroll area of its panel (as wide as the panel needs)."""
-    scroll = QtWidgets.QScrollArea()
-    scroll.setWidget(panel)
-    scroll.setWidgetResizable(True)
-    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-    scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
-    scroll.setFixedWidth(panel.sizeHint().width() + 24)
+def build_frame(page, tools, view, bar, panel, key):
+    """Lay out a mode's page; returns its SideSplit (the panel's width and whether it is shown, remembered under key)."""
     band(tools)
     band(bar)
-    grid = QtWidgets.QGridLayout(page)
-    grid.setContentsMargins(0, 0, 0, 0)
-    grid.setSpacing(0)
-    grid.addWidget(tools, 0, 0, 1, 2)
-    grid.addWidget(view, 1, 0)
-    grid.addWidget(bar, 2, 0)
-    grid.addWidget(scroll, 1, 1, 2, 1)
-    grid.setColumnStretch(0, 1)
-    grid.setRowStretch(1, 1)
-    return scroll
+    left = QtWidgets.QWidget()
+    col = QtWidgets.QVBoxLayout(left)
+    col.setContentsMargins(0, 0, 0, 0)
+    col.setSpacing(0)
+    col.addWidget(view, 1)
+    col.addWidget(bar)
+    side = SideSplit(left, panel, key)
+    lay = QtWidgets.QVBoxLayout(page)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(0)
+    lay.addWidget(tools)
+    lay.addWidget(side, 1)
+    return side
+
+
+class SideHandle(QtWidgets.QSplitterHandle):
+    """The edge of the side panel: dragged, it resizes it; clicked, it hides or shows it."""
+
+    def __init__(self, split):
+        super().__init__(Qt.Orientation.Horizontal, split)
+        self._from = None  # where it was pressed, None once dragged
+        self.setToolTip("click: hide or show the panel; drag: resize it")
+
+    def mousePressEvent(self, ev):
+        self._from = ev.globalPosition()
+        self.splitter().drag_started()
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev):
+        if self._from is not None and (ev.globalPosition() - self._from).manhattanLength() < 4:
+            return  # maybe a click
+        self._from = None
+        super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        super().mouseReleaseEvent(ev)
+        if self._from is not None:
+            self.splitter().show_panel(not self.splitter().panel_shown)
+
+    def enterEvent(self, ev):
+        self.update()
+        super().enterEvent(ev)
+
+    def leaveEvent(self, ev):
+        self.update()
+        super().leaveEvent(ev)
+
+    def paintEvent(self, ev):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        hot = self.underMouse()
+        p.fillRect(self.rect(), QtGui.QColor(70, 72, 84) if hot else self.palette().button().color())
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QtGui.QColor(235, 235, 240) if hot else QtGui.QColor(200, 200, 212))
+        x, y, d = self.width() / 2, self.height() / 2, 3 if self.splitter().panel_shown else -3  # the way the panel goes
+        p.drawPolygon(QtGui.QPolygonF([QPointF(x - d, y - 7), QPointF(x + d, y), QPointF(x - d, y + 7)]))
+
+
+class SideSplit(QtWidgets.QSplitter):
+    """A mode's view and its side panel, scrolled, on the right: resized and hidden by its edge (SideHandle)."""
+
+    WIDEST = 800  # px of the panel
+
+    def __init__(self, left, panel, key):
+        super().__init__(Qt.Orientation.Horizontal)
+        self._key = f"panel/{key}"
+        self.setHandleWidth(10)
+        self.scroll = QtWidgets.QScrollArea()
+        self.scroll.setWidget(panel)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        narrowest = panel.sizeHint().width() + 24  # all of it, with the scroll bar
+        self.scroll.setMinimumWidth(narrowest)
+        self.scroll.setMaximumWidth(self.WIDEST)
+        self.addWidget(left)
+        self.addWidget(self.scroll)
+        self.setCollapsible(0, False)
+        settings = self._settings()
+        self.panel_width = min(max(settings.value(f"{self._key}/width", narrowest, type=int), narrowest), self.WIDEST)
+        self._width_before = self.panel_width  # when its edge was taken
+        self.panel_shown = settings.value(f"{self._key}/shown", True, type=bool)
+        self.splitterMoved.connect(self._dragged)
+
+    @staticmethod
+    def _settings():
+        return QtCore.QSettings("plouf", "plouf")
+
+    def createHandle(self):
+        return SideHandle(self)
+
+    def show_panel(self, on=True):
+        self.panel_shown = bool(on)
+        self._settings().setValue(f"{self._key}/shown", self.panel_shown)
+        self._apply()
+
+    def _apply(self):
+        w = self.panel_width if self.panel_shown else 0
+        self.setSizes([max(self.width() - self.handleWidth() - w, 1), w])
+        self.handle(1).update()
+
+    def drag_started(self):
+        self._width_before = self.panel_width
+
+    def _dragged(self, *_):
+        w = self.sizes()[1]
+        self.panel_shown = w > 0  # (dragged to the edge of the window: hidden, to come back as wide as it was)
+        self.panel_width = w if w > 0 else self._width_before
+        self._settings().setValue(f"{self._key}/shown", self.panel_shown)
+        self._settings().setValue(f"{self._key}/width", self.panel_width)
+        self.handle(1).update()
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._apply()  # the view takes the change, not the panel
 
 
 class BarButton(QtWidgets.QPushButton):

@@ -54,7 +54,7 @@ import time
 
 import numpy as np
 from PyQt6 import QtCore, QtGui, QtWidgets
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import QTimer
 from PyQt6.QtGui import QColor
 
 from ..constants import DEFAULT_CODE_UNITS, GROUP_RADIUS_FRAC, PC_CM
@@ -235,7 +235,7 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
         self.panel = MoviePanel(self)
         self.views = InsetViews(("Camera view", self.viewfinder), ("World view", self.world), "movie/inset")
         self.movie_page = QtWidgets.QWidget()
-        build_frame(self.movie_page, self.tools, self.views, self.time_bar, self.panel)
+        self.side = build_frame(self.movie_page, self.tools, self.views, self.time_bar, self.panel, "movie")
         self.viewmode = ViewMode(self)
         self.stack = QtWidgets.QStackedWidget()
         self.stack.addWidget(self.viewmode)
@@ -342,6 +342,10 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
         self.mode = mode
         movie = mode == "movie"
         self.mode_actions[mode].setChecked(True)
+        fixed, free = QtWidgets.QSizePolicy.Policy.Preferred, QtWidgets.QSizePolicy.Policy.Ignored
+        for page, shown in ((self.movie_page, movie), (self.viewmode, not movie)):
+            policy = fixed if shown else free  # the smallest window is that of the mode shown, not of both
+            page.setSizePolicy(policy, policy)
         self.stack.setCurrentWidget(self.movie_page if movie else self.viewmode)
         for a in self.movie_actions:
             a.setEnabled(movie)

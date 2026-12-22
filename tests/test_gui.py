@@ -848,6 +848,7 @@ def test_proxy_stars_are_drawn_with_the_gas_not_ahead_of_it(qapp, viewer):
     viewer.live.turntable(0.6, 0.0)  # a new view; its proxy is not drawn yet
     cv._worker.close()  # (and will not be: the screen keeps showing the previous image)
     viewer.live_changed()
+    viewer.ed.statusBar().clearMessage()
     shot = cv.grab().toImage().convertToFormat(QtGui.QImage.Format.Format_RGB32)
     from plouf.gui.qtutil import fit_rect
 
@@ -864,10 +865,10 @@ def test_proxy_stars_are_drawn_with_the_gas_not_ahead_of_it(qapp, viewer):
 
 def test_sink_mode_in_the_panels(viewer):
     panel = viewer.panel
-    assert viewer.look["sinks"] == "markers" and panel.star_racc.isHidden()
-    panel.sinks.setCurrentIndex(panel.sinks.findData("cluster"))
-    assert viewer.look["sinks"] == "cluster" and not panel.star_racc.isHidden()
-    panel.star_racc.setValue(0.05)
+    assert viewer.look["sinks"] == "markers" and panel.sink_look.thr.isHidden()
+    panel.sink_look.mode.setCurrentIndex(panel.sink_look.mode.findData("cluster"))
+    assert viewer.look["sinks"] == "cluster" and not panel.sink_look.thr.isHidden()
+    panel.sink_look.thr.setValue(0.05)
     assert viewer.look["star_max_racc_pc"] == 0.05
     sk = viewer.display_sinks()
     assert sorted(sk["star_id"]) == [0, 1, 2]  # the 0.02 pc core is now under the threshold
@@ -885,7 +886,7 @@ def test_sink_mode_in_the_panels(viewer):
 def test_sink_panels_show_only_the_controls_of_the_mode(viewer, mode, stars, discs, threshold, markers):
     ed = viewer.ed
     ed.set_mode("movie")
-    for panel, sl, expo in ((viewer.panel, viewer.panel.sink_look, viewer.panel.expo),
+    for panel, sl, expo in ((viewer.panel, viewer.panel.sink_look, viewer.panel.look_panels.expo),
                             (ed.panel, ed.panel.sink_look, ed.panel.look_panels.expo)):  # fmt: skip
         sl.mode.setCurrentIndex(sl.mode.findData(mode))
         ed.panel.refresh()
@@ -982,7 +983,7 @@ def test_layer_panels(qapp, monkeypatch, tmp_path):
         assert ed.path.look["layers"]["dust/0"]["show"] is False and dust["section"].body.isHidden()
         # the view mode has its own look, with the same rows
         ed.set_mode("view")
-        vl = ed.viewmode.panel.layer_look
+        vl = ed.viewmode.panel.look_panels
         assert vl.names == ["gas", "dust/0"] and not vl.rows["dust/0"]["show"].isChecked()
         vl.rows["dust/0"]["show"].setChecked(True)
         assert ed.viewmode.look["layers"]["dust/0"]["show"] and not ed.path.look["layers"]["dust/0"]["show"]
@@ -1069,6 +1070,12 @@ def test_view_mode_tools_and_dump_bar(qapp, viewer):
     assert viewer.dump_index() == 1 == bar.slider.value() and "sim_00001" in bar.label.text() and "t = " in bar.label.text()
     bar.slider.setValue(3)
     assert viewer.dump_index() == 3
+    viewer.ed.resize(1000, 700)  # narrow: the name of the dump leaves its room to the slider
+    qapp.processEvents()
+    assert "sim_00003" not in bar.label.text() and "t = " in bar.label.text() and bar.slider.width() > 60
+    viewer.ed.resize(1500, 800)
+    qapp.processEvents()
+    assert "sim_00003" in bar.label.text()
 
     viewer.panel.export_width.setValue(1234)
     assert viewer.export_width == 1234 == viewer.panel.figure.picture_width.value()
@@ -1179,6 +1186,84 @@ def test_the_world_view_is_an_inset_of_the_camera_view(qapp, editor):
             iv._settings().setValue(f"movie/inset/{k}", v)
 
 
+def test_side_panel_is_resized_and_hidden(qapp, editor):
+    """By its edge: dragged, clicked; remembered for each mode; the view takes the room."""
+    ed = editor
+
+    def mouse(w, *xs):
+        """Press on the middle of w, go through the xs (from there), release."""
+        c = QPointF(w.rect().center())
+        steps = [("Press", 0), *(("Move", x) for x in xs), ("Release", xs[-1] if xs else 0)]
+        glob = QPointF(w.mapToGlobal(c))
+        for kind, x in steps:
+            at = QPointF(w.mapFromGlobal(glob + QPointF(x, 0)))
+            kind = getattr(QtCore.QEvent.Type, "MouseMove" if kind == "Move" else f"MouseButton{kind}")
+            QtWidgets.QApplication.sendEvent(w, QtGui.QMouseEvent(kind, at, glob + QPointF(x, 0), Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+
+    side, other = ed.side, ed.viewmode.side
+    ed.resize(1600, 900)
+    qapp.processEvents()
+    first, view = side.scroll.width(), ed.viewfinder.width()
+    assert side.panel_shown and first >= ed.panel.sizeHint().width()  # nothing of it is cut
+    try:
+        mouse(side.handle(1), -50, -100)
+        assert side.scroll.width() == pytest.approx(first + 100, abs=2) and ed.viewfinder.width() == pytest.approx(view - 100, abs=2)
+        wide = side.scroll.width()
+        mouse(side.handle(1))  # a click
+        assert not side.panel_shown and side.sizes()[1] == 0 and ed.viewfinder.width() > view + first - 20
+        assert side.handle(1).isVisible() and side.handle(1).geometry().right() < side.width()  # its edge stays, to bring it back
+        ed.resize(1500, 900)
+        qapp.processEvents()
+        assert side.sizes()[1] == 0
+        mouse(side.handle(1))
+        assert side.panel_shown and side.scroll.width() == wide
+        ed.resize(1700, 900)
+        qapp.processEvents()
+        assert side.scroll.width() == wide  # the view takes the change
+        mouse(side.handle(1), 200, 450)  # dragged to the edge of the window
+        assert not side.panel_shown
+        assert other.panel_shown and other.panel_width == other.scroll.minimumWidth()  # the view mode has its own
+        again = type(side)(QtWidgets.QWidget(), QtWidgets.QWidget(), "movie")
+        assert not again.panel_shown and again.panel_width == wide  # remembered
+        # a scientific figure has its options in the panel: it is shown
+        ed.set_mode("view")
+        assert wait(qapp, lambda: ed.viewmode.sample is not None)
+        other.show_panel(False)
+        ed.viewmode.open_figure()
+        assert other.panel_shown
+        ed.viewmode.panel.figure.close_figure()
+    finally:
+        other.show_panel(True)
+        side.show_panel(True)
+        side._settings().remove("panel/movie/width")
+
+
+def test_smallest_window_is_that_of_the_mode_shown(qapp, viewer):
+    ed = viewer.ed
+    small = ed.minimumSizeHint().width()
+    ed.set_mode("movie")
+    qapp.processEvents()
+    assert small < 1000 < ed.minimumSizeHint().width() < 1280
+    ed.resize(300, 300)
+    qapp.processEvents()
+    ed.set_mode("view")
+    qapp.processEvents()
+    ed.resize(300, 300)
+    qapp.processEvents()
+    assert ed.width() < 1000
+
+
+def test_bottom_line_leaves_the_overlays_alone(qapp, editor):
+    """The camera view's line at the bottom is cut to whole parts, before the overlays on its right."""
+    vf = editor.viewfinder
+    rect = QtCore.QRectF(0, 0, 400, 225)
+    img = QtGui.QImage(100, 20, QtGui.QImage.Format.Format_RGB32)
+    vf._overlays = (None, [(280, 200, img), (200, 20, img), (5, 200, img)])  # at the bottom right, higher, under the line
+    assert vf._bottom_room(rect) == 280 - 16
+    vf._overlays = (None, [])
+    assert vf._bottom_room(rect) == 400 - 16
+
+
 def test_movie_panel_begins_with_what_makes_a_movie(editor):
     from plouf.gui.section import Section
 
@@ -1249,7 +1334,7 @@ def test_messages_are_on_the_view_without_a_status_bar(qapp, viewer):
 
     def image():
         img = cv.grab().toImage().convertToFormat(QtGui.QImage.Format.Format_RGB888)
-        return img.copy(0, 0, img.width(), 45)
+        return img.copy(0, 0, img.width(), 80)
 
     bar.clearMessage()
     viewer.preview_key = None
@@ -1352,7 +1437,7 @@ def test_sinks_are_a_layer_with_their_panel(viewer):
     assert viewer.look["show_sinks"] is False and lp.sink_look.body.isHidden() and viewer.look["sinks"] == "cluster"
     sk = viewer.display_sinks()
     assert len(sk["star_id"]) == len(sk["core_id"]) == 0
-    assert viewer.panel.expo.isHidden()  # no star exposure without stars
+    assert lp.expo.isHidden()  # no star exposure without stars
     lp.sinks_check.setChecked(True)
     assert not lp.sink_look.body.isHidden() and viewer.look["sinks"] == "cluster"
     gas = lp.rows["gas"]

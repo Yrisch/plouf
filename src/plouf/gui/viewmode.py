@@ -65,8 +65,6 @@ HELP = (  # (keys, action) rows of the key help (H); "{fly}" is the layout's fly
 class ViewCanvas(Viewfinder):
     """The view of the view mode: a Viewfinder filling the widget, with its own HUD."""
 
-    MESSAGE_TOP = 10
-
     def __init__(self, ed):
         super().__init__(ed)
         self._fps_text = ""
@@ -206,7 +204,7 @@ class ViewMode(LiveCamera, QtWidgets.QWidget):
         self.panel = ViewPanel(self)
         self.tools = ViewTools(self.ed, self, keys=True)
         self.player = DumpBar(self)
-        self.panel_scroll = build_frame(self, self.tools, self.canvas, self.player, self.panel)
+        self.side = build_frame(self, self.tools, self.canvas, self.player, self.panel, "view")
 
         self.refine_timer = QTimer(self, singleShot=True, interval=250)
         self.refine_timer.timeout.connect(self.request_refine)
@@ -617,7 +615,8 @@ class ViewMode(LiveCamera, QtWidgets.QWidget):
     def open_figure(self):
         """Prepare a scientific figure: its window on the view, its options on top of the panel."""
         self.panel.figure.open_figure()
-        QTimer.singleShot(0, lambda: self.panel_scroll.verticalScrollBar().setValue(0))  # (once it is laid out)
+        self.side.show_panel()  # (its options are there)
+        QTimer.singleShot(0, lambda: self.side.scroll.verticalScrollBar().setValue(0))  # (once it is laid out)
 
     def escape(self):
         """Esc: close the figure being prepared, else deselect."""
@@ -683,11 +682,23 @@ class DumpBar(QtWidgets.QWidget):
         text = "no simulation dumps"
         if n:
             t = vm.dump_time_text(i)
-            text = f"{i} / {n - 1}  ·  {os.path.basename(vm.dumps[i])}" + (f"  ·  {t}" if t is not None else "")
+            parts = [f"{i} / {n - 1}", None if self._narrow() else os.path.basename(vm.dumps[i]), t]
+            text = "  ·  ".join(p for p in parts if p is not None)
         self.label.setText(text)
         self.label.setMinimumWidth(max(self.label.minimumWidth(), self.label.sizeHint().width()))  # the slider keeps its length while playing
         self.buttons["play"].show_symbols("⏸" if vm.playing else "▶")
         self._updating = False
+
+    NARROW = 700  # px: without the name of the dump, the slider needs the room
+
+    def _narrow(self):
+        return self.width() < self.NARROW
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        if (ev.oldSize().width() < self.NARROW) != self._narrow():
+            self.label.setMinimumWidth(0)
+            self.refresh()
 
 
 class ViewPanel(QtWidgets.QWidget):
@@ -703,13 +714,11 @@ class ViewPanel(QtWidgets.QWidget):
 
         # -- what is drawn: a section per layer and the sinks' (inspectors.LookPanels, as in the
         # movie editor, without keys): Σ ranges and star exposure on the view's camera
-        self.look_panels = self.layer_look = LookPanels(self._panel_edited, lambda: vm.look, lambda: vm.live,
-                                                        auto_clim=vm.auto_clim, first_shown=vm.first_shown,
-                                                        set_quantity=vm.set_quantity, display=vm.ed.layer_display,
-                                                        lengths=vm.ed.length_factors, place="view")  # fmt: skip
-        self.sink_look = sl = self.look_panels.sink_look
-        self.sinks, self.star_racc = sl.mode, sl.thr
-        self.expo = self.look_panels.expo
+        self.look_panels = LookPanels(self._panel_edited, lambda: vm.look, lambda: vm.live,
+                                      auto_clim=vm.auto_clim, first_shown=vm.first_shown,
+                                      set_quantity=vm.set_quantity, display=vm.ed.layer_display,
+                                      lengths=vm.ed.length_factors, place="view")  # fmt: skip
+        self.sink_look = self.look_panels.sink_look
 
         # -- camera (its fov and distance, or frame height, are in the tools: frame.ViewTools)
         self.camera = CameraPanel(vm.ed, vm, "view")
