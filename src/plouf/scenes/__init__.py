@@ -21,10 +21,10 @@ render process) only sees this interface:
     kind                  the paradigm ("sph")
     main_only             True if it can only render the main (gas) layer (shamrock's loader)
     loaded                a dump is loaded
-    load(path, fmt, layer)  load a layer of a dump (layer None: the gas; False if it already
+    load(path, fmt, layer)  load a layer of a dump (layer None: the main one; False if it already
                           is); sets path, time, time_myr, code_units ({"udist", "umass",
                           "utime"} in cgs), pc_per_unit, msun_per_unit, npart, sinks (alive_sinks)
-    gas_sample(n)         (pos float32 (n, 3) [code units], weight [code mass per particle]):
+    gas_sample(n)         (pos float32 (n, 3) [code units], weight [code mass per point, or one each]):
                           a random sample for the editor's first proxy
     meta()                dict of the above, for the GUI
     column(state, nx, ny, check)               column density [code units], (ny, nx), top
@@ -44,6 +44,7 @@ import importlib
 
 import numpy as np
 
+from ..constants import MAIN_LAYER
 from ..data.quantities import display, plane_cgs
 from ..data.readers import get_reader
 
@@ -52,6 +53,7 @@ ENGINES = ("auto", "shamrock", "native")
 SCENES = {  # (engine, kind) -> (module in this package, class)
     ("shamrock", "sph"): ("shamrock.sph", "ShamrockSPHScene"),
     ("native", "sph"): ("native.sph", "NativeSPHScene"),
+    ("native", "particles"): ("native.sph", "NativeParticlesScene"),
 }
 
 
@@ -106,18 +108,20 @@ class LayerScenes:
         self.name = engine  # the engine asked for (the main scene's when it can)
         self.fmt = fmt
         self.scenes = {}  # layer name -> scene
-        self.main = None  # name of the main (gas) layer of the loaded dump
-        self.structure = (None, None, None)  # (path, data.model.Dump, its gas layer name) of the last dump opened
+        self.main = None  # name of the main (gas) layer of the loaded dump (the looks call it MAIN_LAYER)
+        self.structure = (None, None)  # (path, data.model.Dump) of the last dump opened
 
     def _open(self, path, fmt):
         if self.structure[0] != path:
-            reader = get_reader(fmt or self.fmt, path)
-            dump = reader.open(path)
-            gas = reader.gas_layer(dump)
-            if gas is None:
-                raise ValueError(f"{path}: no gas layer to render (layers: {', '.join(dump.layers)})")
-            self.structure = (path, dump, gas.name)
-        return self.structure[1], self.structure[2]
+            dump = get_reader(fmt or self.fmt, path).open(path)
+            if dump.main is None:
+                raise ValueError(f"{path}: no gas or other matter to render (layers: {', '.join(dump.layers)})")
+            self.structure = (path, dump)
+        return self.structure[1]
+
+    def _name(self, layer):
+        """The dump's name of a layer as the looks name it (None: the main one)."""
+        return self.main if layer in (None, MAIN_LAYER) else layer
 
     def _scene(self, name, kind, main):
         sc = self.scenes.get(name)
@@ -136,11 +140,11 @@ class LayerScenes:
         Load the main (gas) layer of a dump, and these other layers (names; those the dump
         does not have are left out). True if the main layer was loaded now.
         """
-        dump, main = self._open(path, fmt)
-        self.main = main
+        dump = self._open(path, fmt)
+        self.main = main = dump.main.name
         changed = self._scene(main, dump[main].kind, True).load(path, fmt or self.fmt, main)
         for name in layers:
-            if name != main and name in dump:
+            if name not in (main, MAIN_LAYER) and name in dump:
                 self._scene(name, dump[name].kind, False).load(path, fmt or self.fmt, name)
         return changed
 
@@ -150,7 +154,7 @@ class LayerScenes:
 
     def has(self, layer):
         """The layer is loaded for the current dump (can be drawn)."""
-        sc = self.scenes.get(layer)
+        sc = self.scenes.get(self._name(layer))
         return sc is not None and sc.loaded and sc.path == self.path
 
     @property
@@ -170,7 +174,7 @@ class LayerScenes:
         density [g/cm³] or the quantity on its plane. An engine that only draws columns
         leaves quantities, slices and orthographic cameras to a native scene of the layer.
         """
-        name = self.main if layer is None else layer
+        name = self._name(layer)
         sc = self.scenes[name]
         if (quantity is not None and not getattr(sc, "quantities", False)) or not self._draws(sc, state):
             sc = self._quantity_scene(name)
@@ -190,13 +194,13 @@ class LayerScenes:
 
     def plane_cgs(self, layer=None, quantity=None, slice=False):
         """cgs value of the unit of a layer's map from column() (code units, data/quantities.py)."""
-        dump, main = self.structure[1], self.structure[2]
-        return plane_cgs(dump[main if layer is None else layer], quantity, dump.units, slice)
+        dump = self.structure[1]
+        return plane_cgs(dump[self._name(layer)], quantity, dump.units, slice)
 
     def display(self, layer=None, quantity=None, units=None, slice=False):
         """(unit label, cgs value of the display unit) of a layer's map from column() (data/quantities.py)."""
-        dump, main = self.structure[1], self.structure[2]
-        return display(dump[main if layer is None else layer], quantity, units, dump.units, slice)
+        dump = self.structure[1]
+        return display(dump[self._name(layer)], quantity, units, dump.units, slice)
 
     def _quantity_scene(self, name):
         """A native scene of the layer, for its quantities, slices and orthographic views (the layer's own engine draws columns in perspective only), loaded with the same dump."""

@@ -9,14 +9,16 @@ of named layers ("gas", "dust/0", "sinks", ...), each a set of elements of one k
 (how they represent matter) carrying named fields.
 
     kind "sph"      particles with a smoothing length (positions x, y, z and h)
-    kind "points"   point masses (sinks, stars: positions and m)
+    kind "particles" particles without gas physics that sample a density (dark matter, the star
+                    particles of a galaxy): positions, m, and the length they are smoothed over
+    kind "points"   point masses, each an object of its own, drawn as markers or stars (sinks)
     kind "unknown"  elements the reader lists but cannot interpret (fields still readable)
 
 Beside its own fields (the code's names, what the GUI will list), a layer gives standard
 quantities (Layer.get), so the rest of plouf never needs the code's names or conventions:
 
     "pos"    (n, 3) positions [code units]
-    "size"   (n,) the extent of each element [code units]: SPH smoothing length, sink
+    "size"   (n,) the extent of each element [code units]: smoothing length, sink
              accretion radius (meaningless for dead elements)
     "alive"  (n,) bool: False for slots of dead / accreted elements
     "id"     (n,) int64 permanent ids, stable from one dump to the next (the slot index
@@ -38,7 +40,10 @@ names, types and units of their fields. Field values are read when asked for
 
 from dataclasses import dataclass, field
 
-KINDS = ("sph", "points", "unknown")
+from ..constants import MAIN_LAYER
+
+KINDS = ("sph", "particles", "points", "unknown")
+NOT_MATTER = ("points", "unknown")  # kinds that are no distribution of matter: never the main layer
 STANDARD = ("pos", "size", "alive", "id", "mass", "vel", "density")
 
 
@@ -114,6 +119,27 @@ class Dump:
 
     def __contains__(self, name):
         return name in self.layers
+
+    @property
+    def main(self):
+        """
+        The main layer: "gas", else the first one that is a distribution of matter (a dark
+        matter only run); None if there is none. It gives the time, units and sinks of the renders.
+        """
+        return self.layers.get("gas") or next((lay for lay in self.layers.values() if lay.kind not in NOT_MATTER), None)
+
+    @property
+    def sinks(self):
+        """The sinks: "sinks", else the first layer of point masses (None if none)."""
+        return self.layers.get("sinks") or next(iter(self.of_kind("points")), None)
+
+    def look_name(self, layer):
+        """The name of a layer in the looks: its own, or MAIN_LAYER for the main one."""
+        return MAIN_LAYER if layer is self.main else layer.name
+
+    def in_look(self, name):
+        """The layer a look names (None if this dump does not have it)."""
+        return self.main if name == MAIN_LAYER else self.layers.get(name)
 
     def of_kind(self, kind):
         """The layers of a kind, in the dump's order."""

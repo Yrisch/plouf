@@ -27,6 +27,8 @@ H_PLANCK_SI = 6.62607015e-34  # Planck [J s]
 C_LIGHT_SI = 2.99792458e8  # speed of light [m/s]
 K_BOLTZ_SI = 1.380649e-23  # Boltzmann [J/K]
 
+MAIN_LAYER = "gas"  # the looks' name of the main layer of a dump, whatever the dump calls it (data/model.py Dump.main)
+
 # the display units of plouf before they could be chosen (data/units.py: the "cloud" preset):
 # what path files from then were shown in, and the units of their colour ranges
 LEGACY_UNITS = {"length": "pc", "mass": "M☉", "time": "Myr", "velocity": "km/s", "density": "g/cm³", "column": "M☉/pc²"}

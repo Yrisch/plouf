@@ -164,8 +164,9 @@ class SinkLook(Section):
 
 
 def layer_title(name):
-    """Panel title of a layer: "gas" -> "Gas", "dust/0" -> "Dust 0"."""
-    return name.replace("/", " ")[:1].upper() + name.replace("/", " ")[1:]
+    """Panel title of a layer: "gas" -> "Gas", "dust/0" -> "Dust 0", "dark_matter" -> "Dark matter"."""
+    name = name.replace("/", " ").replace("_", " ")
+    return name[:1].upper() + name[1:]
 
 
 class KeyMark(QtWidgets.QAbstractButton):
@@ -281,7 +282,7 @@ class LookPanels(QtWidgets.QWidget):
     # -- building
 
     def _row(self, name, kind):
-        tip = f"draw the {name} layer ({kind} data): its column density, or one of its quantities"
+        tip = f"draw this layer ({kind} data): its column density, or one of its quantities"
         section = Section(layer_title(name), f"{self.place}/layers/{name.replace('/', ' ')}", tip, opened=True, checkable=True)
         show = section.check
         form, more = QtWidgets.QFormLayout(section.body), QtWidgets.QFormLayout(section.more)
@@ -300,7 +301,7 @@ class LookPanels(QtWidgets.QWidget):
         if self.auto_clim is not None:
             b = QtWidgets.QPushButton("Auto")
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            b.setToolTip(f"colour range from the {name} in view" + (" (C)" if name == "gas" else ""))
+            b.setToolTip("colour range from what is in view of this layer" + (" (C)" if name == "gas" else ""))
             b.clicked.connect(lambda _=False, n=name: self.auto_clim(n))
             rr.addWidget(b)
         clim_label = QtWidgets.QLabel(range_label(None, "", "log"))
@@ -342,10 +343,11 @@ class LookPanels(QtWidgets.QWidget):
         else:
             self._look_edit(lambda look: layer_look(look, name).__setitem__("quantity", q))
 
-    def set_layers(self, layers, quantities=None):
+    def set_layers(self, layers, quantities=None, titles=None):
         """
         The column layers offered (another set of dumps): rows kept by name, new ones made,
-        gone ones removed; quantities: {name: [(quantity, unit)]} each can be drawn as.
+        gone ones removed; quantities: {name: [(quantity, unit)]} each can be drawn as;
+        titles: {name: what its section is called} (default its name).
         """
         names = [name for name, _ in layers]
         if quantities is not None and quantities != self.quantities:
@@ -355,6 +357,7 @@ class LookPanels(QtWidgets.QWidget):
             if self.look is not None:
                 self.set_look(self.look, self.state)
         if names == self.names:
+            self._show_titles(titles)
             return
         for name in set(self.rows) - set(names):
             w = self.rows.pop(name)["section"]
@@ -365,8 +368,15 @@ class LookPanels(QtWidgets.QWidget):
             if name not in self.rows:
                 self.rows[name] = self._row(name, kind)
         self.names = names
+        self._show_titles(titles)
         for name in names:
             self.panels.addWidget(self.rows[name]["section"])  # in the layers' order, before the sinks
+
+    def _show_titles(self, titles):
+        for name, r in self.rows.items():
+            title = layer_title((titles or {}).get(name, name))
+            if title != r["section"].title():
+                r["section"].set_title(title)
 
     # -- showing
 

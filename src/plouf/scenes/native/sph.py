@@ -20,22 +20,18 @@ pixels, so nothing visible is lost. Particles smaller than a few pixels spread e
 their mass over the pixels they touch (normalised stamps; point sampling would alias
 them), larger ones are sampled at the pixel centres like shamrock's rays.
 
-NativeSPHScene is a scene (interface in scenes/).
+NativeSPHScene is a scene (interface in scenes/); what the native scenes share is in base.py.
 """
 
 import math
-import time
 
 import numpy as np
 
-from ...constants import MSUN_G, MYR_S, PC_CM, QUANTITY_EMPTY_BELOW
-from ...data.quantities import display, plane_cgs, read_quantity
-from ...data.readers import get_reader
 from ...kernels import image as kimage
 from ...kernels import sph as ksph
 from ...kernels.sph import SUPPORT, kernel_column, stamp_q2
 from ...path.camera import ZNEAR, depth, project, slice_feet
-from .. import alive_sinks, scene_meta
+from .base import NativeScene
 
 STAMP_MAX = 8  # largest footprint radius drawn on a level, px of that level (8: kernels within ~0.2% of exact; 6: 3%)
 STRETCH_MAX = 3  # off axis, footprints stretched radially up to this factor still use stamps (half width <= 3 STAMP_MAX)
@@ -172,11 +168,6 @@ def slice_render(pos, h, mass, state, nx, ny, check=None, values=None, parallel=
     return out[0] if values is None else (out[0], out[1])
 
 
-def density_weighted(num, den):
-    """num / den where the column is seen (NaN elsewhere: nothing to average there, QUANTITY_EMPTY_BELOW)."""
-    return kimage.weighted_mean(num, den, QUANTITY_EMPTY_BELOW)
-
-
 def column_to_points(pos, h, mass, state, pts, n=1024, check=None):
     """
     Gas column between the camera of state and each point of pts (in front of it), in
@@ -224,109 +215,34 @@ def column_to_points(pos, h, mass, state, pts, n=1024, check=None):
     return out
 
 
-class NativeSPHScene:
-    """One dump of SPH particles read with the fast reader, rendered by column_render (interface: scenes/)."""
+class NativeSPHScene(NativeScene):
+    """A layer of SPH particles, rendered by column_render and slice_render."""
 
-    name = "native"
     kind = "sph"
-    main_only = False  # renders any SPH layer (gas, dust, ...)
-    quantities = True  # draws a layer's quantities averaged along the rays (data/quantities.py), not only its column
-    slices = True  # draws slices (CamState.slice)
-    orthographic = True  # draws orthographic cameras (CamState.ortho)
 
-    def __init__(self, fmt=None):
-        self.reader = get_reader(fmt) if fmt else None  # else from the first dump loaded
-        self.path = None
-        self.layer = None
-        self.gas = None
-        self._layer = None  # the data.model.Layer loaded (its quantities are read when first drawn)
-        self._values = {}  # quantity -> values of the living particles [physical units]
-
-    @property
-    def loaded(self):
-        return self.gas is not None
-
-    def load(self, path, fmt=None, layer=None):
-        """fmt: the dump format, or None: as before, detected from the first dump. layer: its name, None: the gas."""
-        if (fmt and (self.reader is None or fmt != self.reader.name)) or self.reader is None:
-            self.reader = get_reader(fmt, path)
-            self.path = None
-        if path == self.path and layer == self.layer:
-            return False
-        t0 = time.perf_counter()
-        self.gas = None
-        self._values = {}
-        dump = self.reader.open(path)
-        lay = dump[layer] if layer is not None else self.reader.gas_layer(dump)
-        g = lay.get("pos", "size", "alive", "mass")
-        alive = g["alive"]
-        m = g["mass"]
-        self.gas = {  # the particles of the layer (gas or not: "gas" is the name of the arrays rendered)
+    def read_elements(self, layer):
+        g = layer.get("pos", "size", "alive", "mass")
+        alive, m = g["alive"], g["mass"]
+        return {
             "pos": np.ascontiguousarray(g["pos"][alive], dtype=float),
             "h": np.asarray(g["size"][alive], dtype=float),
             "mass": m[alive].astype(float) if np.ndim(m) else float(m),
-        }
-        self.path, self.layer = path, layer
-        self._layer, self._alive, self._units = lay, alive, dump.units
-        u = dump.units
-        self.pc_per_unit = u["udist"] / PC_CM
-        self.msun_per_unit = u["umass"] / MSUN_G
-        self.sigma_unit = self.msun_per_unit / self.pc_per_unit**2  # code column -> Msun/pc^2
-        self.code_units = {k: u[k] for k in ("udist", "umass", "utime")}  # cgs values of the code units
-        self.time = dump.time
-        self.time_myr = dump.time * u["utime"] / MYR_S
-        self.npart = int(alive.sum())
-        self.particle_mass = float(np.mean(m[alive])) if np.ndim(m) else float(m)
-        self.sinks = alive_sinks(self.reader.read_sinks(path), self.msun_per_unit)
-        self.load_time = time.perf_counter() - t0
-        return True
+        }, alive
 
-    def gas_sample(self, n=400_000, seed=0):
-        xyz = self.gas["pos"]
-        N = len(xyz)
-        if N > n:
-            xyz = xyz[np.random.default_rng(seed).choice(N, n, replace=False)]
-        w = self.particle_mass * N / max(len(xyz), 1)  # code mass per point: splats give code columns
-        return xyz.astype(np.float32), w
+    def draw_column(self, state, nx, ny, check, values):
+        g = self.elements
+        return column_render(g["pos"], g["h"], g["mass"], state, nx, ny, check, values=values)
 
-    def meta(self):
-        return scene_meta(self)
+    def draw_slice(self, state, nx, ny, check, values):
+        g = self.elements
+        return slice_render(g["pos"], g["h"], g["mass"], state, nx, ny, check, values=values)
 
-    def plane_cgs(self, layer=None, quantity=None, slice=False):
-        """cgs value of the unit of column()'s map (layer: unused, this scene's layer)."""
-        return plane_cgs(self._layer, quantity, self.code_units, slice)
+    def draw_to_points(self, state, pts, check):
+        g = self.elements
+        return column_to_points(g["pos"], g["h"], g["mass"], state, pts, check=check)
 
-    def display(self, layer=None, quantity=None, units=None, slice=False):
-        """(unit label, cgs value of the display unit) of column()'s map (layer: unused)."""
-        return display(self._layer, quantity, units, self.code_units, slice)
 
-    def values(self, quantity):
-        """A quantity of the living particles, as stored (data/quantities.py), read once per dump."""
-        if quantity not in self._values:
-            self._values = {quantity: read_quantity(self._layer, quantity)[self._alive]}
-        return self._values[quantity]
+class NativeParticlesScene(NativeSPHScene):
+    """Dark matter, star particles, ...: each spread over its size with the SPH kernel."""
 
-    def column(self, state, nx, ny, check=None, quantity=None):
-        """
-        Column density seen by the camera [code units], (ny, nx), top row first; with a
-        quantity, that quantity averaged along each ray, density weighted [as stored], NaN
-        where no particle is seen. A slice camera (state.slice): the density on its plane
-        [code units], or the quantity there, density weighted (slice_render). The unit of
-        each: data/quantities.py plane_cgs.
-        """
-        g = self.gas
-        if getattr(state, "slice", False):  # on the slice plane: density, or the quantity density weighted
-            if quantity is None:
-                return slice_render(g["pos"], g["h"], g["mass"], state, nx, ny, check)
-            den, num = slice_render(g["pos"], g["h"], g["mass"], state, nx, ny, check, values=self.values(quantity))
-            return density_weighted(num, den)
-        if quantity is None:
-            return column_render(g["pos"], g["h"], g["mass"], state, nx, ny, check)
-        den, num = column_render(g["pos"], g["h"], g["mass"], state, nx, ny, check, values=self.values(quantity))
-        return density_weighted(num, den)
-
-    def column_to_points(self, origin, pts, state=None, check=None):
-        """Gas column [Msun/pc^2] between the camera (state, at origin) and each point."""
-        g = self.gas
-        return column_to_points(g["pos"], g["h"], g["mass"], state, pts, check=check) * self.sigma_unit
-
+    kind = "particles"

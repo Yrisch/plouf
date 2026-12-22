@@ -100,6 +100,11 @@ def sample_cgs(s, quantity=None, slice=False):
     return 1.0 if code is None else code_cgs(DENSITY_DIMS if slice else COLUMN_DIMS, code)
 
 
+def thinned(weight, k):
+    """The weights of every k-th point of a sample (one weight for all, or one each), k times heavier."""
+    return (weight[::k] if np.ndim(weight) else weight) * k
+
+
 def splat_layer(s, state, nx, ny, k=1, quantity=None, dtype=np.float32):
     """
     A layer's map in the instant views from its sample s ({"pos", "weight", "size" or None,
@@ -108,7 +113,7 @@ def splat_layer(s, state, nx, ny, k=1, quantity=None, dtype=np.float32):
     density weighted like the real render (sum w A / sum w, NaN where empty). None when the
     sample does not carry that quantity (read again: nothing to show of it yet).
     """
-    pos, size, w = s["pos"][::k], s.get("size"), s["weight"] * k
+    pos, size, w = s["pos"][::k], s.get("size"), thinned(s["weight"], k)
     if quantity is not None and s.get("quantity") != quantity:
         return None
     if getattr(state, "slice", False):
@@ -140,7 +145,8 @@ def _slice_layer(s, state, nx, ny, k, quantity, dtype):
     if cut is None:
         return np.zeros((ny, nx), dtype)
     idx, sx, sy, dz, ps = cut
-    w = np.full(len(idx), s["weight"] * k)
+    w = thinned(s["weight"], k)
+    w = w[idx].astype(np.float64) if np.ndim(w) else np.full(len(idx), w)
     ws = [w] if quantity is None else [w, w * s["values"][::k][idx]]
     out = ksph.slice_deposit(sx, sy, dz, h[idx], np.array(ws), ps, nx, ny, parallel=False)
     if quantity is None:

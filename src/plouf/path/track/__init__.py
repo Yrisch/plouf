@@ -36,7 +36,7 @@ import os
 import numpy as np
 
 METHODS = {"sink": "Sink", "particle": "Particle", "group": "Group"}  # method -> UI name
-KIND_METHODS = {"points": ("sink",), "sph": ("particle", "group")}  # layer kind -> methods it offers
+KIND_METHODS = {"points": ("sink",), "sph": ("particle", "group"), "particles": ("particle", "group")}  # layer kind -> methods it offers
 PICK_PIXELS = 8.0  # a particle is picked within this many pixels of the click (at the camera's target distance)
 
 

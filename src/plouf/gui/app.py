@@ -57,9 +57,9 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 from PyQt6.QtCore import QTimer
 from PyQt6.QtGui import QColor
 
-from ..constants import DEFAULT_CODE_UNITS, GROUP_RADIUS_FRAC, PC_CM
+from ..constants import DEFAULT_CODE_UNITS, GROUP_RADIUS_FRAC, MAIN_LAYER, PC_CM
 from ..data.proxycache import ProxyCache
-from ..data.readers import READERS, get_reader, resolve_format
+from ..data.readers import READERS, find_dumps, get_reader, resolve_format
 from ..path.track.sinks import cache_path, split_sinks
 from ..path.track import PICK_PIXELS, is_sink, make_target, methods_for, pick_center, target_key, target_method
 from ..path.camera import ZNEAR, CamState, project, ray
@@ -300,6 +300,7 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
         act(fm, "Save path as…", self.save_path_as, "Ctrl+Shift+S")
         fm.addSeparator()
         act(fm, "Set simulation dumps…", self.add_dumps, movie=False)
+        act(fm, "Set simulation dumps from a folder…", self.add_dump_folder, movie=False)
         fm.addSeparator()
         act(fm, "Quit", self.close, "Ctrl+Q", movie=False)
         act(em, "Undo", self.undo, "Ctrl+Z")
@@ -604,14 +605,15 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
         self.viewmode.refresh()
 
     def main_layer(self):
-        """The layer of the instant views' sample (the gas), where particles and groups are picked."""
-        names = [n for n, _ in self.dump_layers()]
-        return "gas" if "gas" in names or not names else names[0]
+        """The dumps' name of their main layer, that of the instant views' sample, where particles and groups are picked."""
+        lay = self._layer_obj(MAIN_LAYER)
+        return MAIN_LAYER if lay is None else lay.name
 
     def dump_layers(self):
         """
         [(name, kind)] of the layers plouf can draw that the first and the last dump have
-        (only their structure is read, cached): the rows of the layer panels.
+        (only their structure is read, cached): the rows of the layer panels, named as in
+        the looks (the main one MAIN_LAYER, whatever it is: layer_titles).
         """
         dumps = list(self.path.dumps)
         ends = list(dict.fromkeys(dumps[:1] + dumps[-1:]))
@@ -626,13 +628,14 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
                     for d in ends:
                         dump = reader.open(d)
                         code = code or {k: dump.units[k] for k in ("udist", "umass", "utime")}
-                        for name, layer in dump.layers.items():
+                        for layer in dump.layers.values():
                             if layer.kind in kinds:
+                                name = dump.look_name(layer)
                                 found.setdefault(name, layer.kind)
                                 objs.setdefault(name, layer)  # its structure: fields, dimensions
                 except (OSError, ValueError) as e:
                     self.statusBar().showMessage(f"layers: {e}", 10000)
-            self._layers = (key, list(found.items()) or [("gas", "sph")], objs, code)
+            self._layers = (key, list(found.items()) or [(MAIN_LAYER, "sph")], objs, code)
         return self._layers[1]
 
     def code_units(self):
@@ -641,8 +644,14 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
         return self._layers[3]
 
     def _layer_obj(self, name):
-        objs = self._layers[2]
-        return objs.get(self.main_layer() if name == "gas" and name not in objs else name)
+        """The data.model.Layer of a row of dump_layers (None: no dumps)."""
+        self.dump_layers()
+        return self._layers[2].get(name)
+
+    def layer_titles(self):
+        """{name of a row of dump_layers: its name in the dumps}."""
+        self.dump_layers()
+        return {name: lay.name for name, lay in self._layers[2].items()}
 
     def dump_quantities(self):
         """{layer name: [(quantity, its display unit)]}: what each layer of dump_layers can be drawn as, beside its column (data/quantities.py)."""
@@ -802,9 +811,9 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
         look = self.viewmode.look if self.mode == "view" else self.path.look
         main = self.main_layer()
         names = {n for n, _ in self.dump_layers()}
-        shown = [(n, o) for n, o in layer_looks(look) if n in names or n == "gas"]
-        quantities = {(main if n == "gas" else n): o["quantity"] for n, o in shown if o["quantity"] is not None}
-        return [n for n, _ in shown if n not in (main, "gas")], quantities
+        shown = [(n, o) for n, o in layer_looks(look) if n in names]
+        quantities = {(main if n == MAIN_LAYER else n): o["quantity"] for n, o in shown if o["quantity"] is not None}
+        return [n for n, _ in shown if n != MAIN_LAYER], quantities
 
     def update_proxy(self):
         """Show the cached sample of the current dump, and plan the prefetching."""
@@ -1355,7 +1364,22 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
                 return
             self.open_path(paths[0])
             return
-        self.path.dumps = sorted(os.path.abspath(f) for f in files)
+        self.set_dumps(sorted(os.path.abspath(f) for f in files))
+
+    def add_dump_folder(self):
+        """The dumps of a run from its folder (or one dump, for a code that writes it as a folder)."""
+        folder = QtWidgets.QFileDialog.getExistingDirectory(self, "The folder of the simulation dumps", os.getcwd())
+        if not folder:
+            return
+        dumps = find_dumps(os.path.abspath(folder))
+        if not dumps:
+            QtWidgets.QMessageBox.warning(self, "plouf", f"No simulation dump plouf can read in {folder}.")
+            return
+        self.set_dumps(dumps)
+
+    def set_dumps(self, dumps):
+        """Explore these dumps, in this order (time)."""
+        self.path.dumps = dumps
         self.ensure_tracks()
         self.ensure_proxy()
         self.commit()
@@ -1494,10 +1518,11 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
 
 
 def expand_dumps(items):
+    """The dumps of the command line: files, globs, folders of dumps."""
     out = []
     for it in items or []:
-        g = sorted(glob.glob(it))
-        out += g if g else [it]
+        for f in sorted(glob.glob(it)) or [it]:
+            out += find_dumps(f) or [f]  # (a folder without dumps: the error is about it)
     return [os.path.abspath(f) for f in out]
 
 

@@ -76,10 +76,8 @@ def main():
 
     fmt = resolve_format(args.format or path.format, path.dumps)
     if path.legacy_quantities:  # an old file: its quantities' ranges to cgs, once their dimensions are known
-        reader = get_reader(fmt, path.dumps[0])
-        dump = reader.open(path.dumps[0])
-        main = reader.gas_layer(dump).name
-        migrate_quantity_ranges(path, lambda n, q: dims_of(dump[main if n == "gas" else n], q) if (n == "gas" or n in dump) else None)
+        dump = get_reader(fmt, path.dumps[0]).open(path.dumps[0])
+        migrate_quantity_ranges(path, lambda n, q: None if dump.in_look(n) is None else dims_of(dump.in_look(n), q))
     scene = make_scene(args.engine, args.sycl, fmt)
     print(f"renderer: {scene.name}", flush=True)
     renderer = FrameRenderer(scene)

@@ -15,7 +15,7 @@ from PyQt6.QtGui import QColor, QPainter, QPen, QPolygonF
 
 from ..path.camera import ZNEAR, CamState, frustum_corners, normalize, project, rotate, unproject_delta
 from ..render.compose import gas_rgb
-from ..render.proxy import splat_column
+from ..render.proxy import splat_column, thinned
 from .keymaps import KEYMAPS
 from .qtutil import AXIS_COLORS, draw_dots, np_to_qimage
 
@@ -106,7 +106,7 @@ class WorldView(QtWidgets.QWidget):
         img = None
         if ed.sample is not None:
             # overview at half resolution: half of the sample is plenty (twice the weight)
-            sig = splat_column(ed.sample[::2], ed.weight * 2, self.view, W, H, smooth=0.8)
+            sig = splat_column(ed.sample[::2], thinned(ed.weight, 2), self.view, W, H, smooth=0.8)
             nz = sig[sig > 0]
             if nz.size:
                 lo, hi = np.log10(np.percentile(nz, [30, 99.8]))

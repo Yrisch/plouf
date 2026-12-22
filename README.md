@@ -2,6 +2,7 @@
 
 ```bash
 ./plouf ../esc_00*                      # view mode: explore the dumps (time order, globs ok)
+./plouf ../run                          # the same with every dump of a folder
 ./plouf ../esc_00* --path orbit.json    # movie editor: open / create a camera path file
 ./plouf render orbit.json --scale 0.5   # batch render (draft at half res)
 ./plouf render orbit.json --frames 0:150 --sycl 0:0 --mp4 movie.mp4

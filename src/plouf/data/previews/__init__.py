@@ -15,8 +15,8 @@ with preview(dump, layer, n) -> dict or None. The dict has "type" (what the inst
 views draw), "time", "load_time" (filled here) and:
 
     type "points"   "pos" (m, 3) float32 [code units], "size" (m,) float32 [code units]
-                    or None (then a plain splat), "weight" [Msun/pc^2 per point per code
-                    area], "nalive": elements the sample stands for
+                    or None (then a plain splat), "weight" [code mass per point, or (m,) one each],
+                    "nalive": elements the sample stands for
 
 SPH particles make one (previews/sph.py); moving mesh cells could make points too; AMR
 grids would rather give their coarse levels, a type of their own.
@@ -30,9 +30,23 @@ in its preview's "values" (physical unit), "quantity" naming it.
 import importlib
 import time
 
+import numpy as np
+
 PREVIEWS = {  # layer kind -> module in this package
     "sph": "sph",
+    "particles": "sph",
 }
+
+
+def point_weights(mass, n, total):
+    """
+    What each of the n points of a sample weighs, so that together they weigh total [code mass]
+    (the splats, render/proxy.py, then give code columns and densities): one number for all, or
+    one each (float32) in proportion to their masses if those differ (dark matter of several resolutions).
+    """
+    if np.ndim(mass) and n and np.ptp(mass) > 0:
+        return (mass * (total / np.sum(mass, dtype=float))).astype(np.float32)
+    return total / max(n, 1)
 
 
 def preview_function(kind):
@@ -43,7 +57,7 @@ def preview_function(kind):
 
 def make_preview(fmt, path, n, layers=(), quantities=None):
     """
-    The preview of the gas layer of a dump (None: its kind has no preview), with those of
+    The preview of the main (gas) layer of a dump (None: its kind has no preview), with those of
     the layers named in layers in its "layers"; quantities: {layer name: quantity} of the
     layers drawn as a quantity, whose values the previews carry. Runs in worker processes.
     """
@@ -52,9 +66,8 @@ def make_preview(fmt, path, n, layers=(), quantities=None):
     from ..readers import get_reader
 
     t0 = time.perf_counter()
-    reader = get_reader(fmt, path)
-    dump = reader.open(path)
-    layer = reader.gas_layer(dump)
+    dump = get_reader(fmt, path).open(path)
+    layer = dump.main
     fn = None if layer is None else preview_function(layer.kind)
     if fn is None:
         return None

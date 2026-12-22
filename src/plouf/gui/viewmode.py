@@ -770,7 +770,7 @@ class ViewPanel(QtWidgets.QWidget):
         st = vm.live
         self._updating = True
         self.camera.set_state(st)
-        self.look_panels.set_layers(vm.ed.dump_layers(), vm.ed.dump_quantities())
+        self.look_panels.set_layers(vm.ed.dump_layers(), vm.ed.dump_quantities(), vm.ed.layer_titles())
         self.look_panels.set_look(vm.look, st)
         self.overlays.set_look(vm.look)
         self.sink_look.radius.setSpecialValueText(vm.ed.disc_radius_hint(vm.look))

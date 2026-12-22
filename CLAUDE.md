@@ -50,10 +50,10 @@ src/plouf/
 | `constants.py` | physical constants (cgs; SI ones `_SI` / `_W` / `_M` for the star photometry), `LEGACY_UNITS` and `DEFAULT_CODE_UNITS`, `DEFAULT_CLIM` (cgs), `SINK_MODES`, `STAR_MAX_RACC_PC` (default star / core threshold of the cluster mode) | — |
 | `path/camera.py` | `CamState`, camera maths (`basis`, orbit/turntable/look/level, `_keep_hint`), `project`, `depth`, `ray`, `unproject_delta`, `window_state` (a window of an orthographic view), `frustum_corners`, `stereo_eyes` | numpy |
 | `path/campath.py` | `SerialHermite`, `Smoothstep`, `Keyframe`, `CameraPath` (keys → state at t, following, `retime_segment`), `make_orbit`, `DEFAULT_LOOK` (`"layers"`: per layer `show` / `cmap` / `clim` / `opacity`), `normalize_look` (old `show_gas` / `cmap` → the gas layer), `layer_look`, `layer_looks` | path |
-| `data/model.py` | what a dump holds, whatever the code: `Dump` (units, time, layers), `Layer` (name, `kind`: `sph` / `points` / `unknown`, `n`, `fields`, `meta`, lazy `read(*fields)`, standard quantities `get("pos", "size", "alive", "id", "mass", "vel", "density")`; `read` / `get` take `at=` element indices to read only those), `Field` (dtype, unit dimensions, or the physical `unit` of a field not in code units) | — |
+| `data/model.py` | what a dump holds, whatever the code: `Dump` (units, time, layers; `main`: the gas, else the first layer of matter, `sinks`; `in_look` / `look_name`: the looks call the main layer `MAIN_LAYER`, "gas", whatever it is), `Layer` (name, `kind`: `sph` / `particles` (dark matter, star particles: smoothed, no gas physics) / `points` (sinks) / `unknown`, `n`, `fields`, `meta`, lazy `read(*fields)`, standard quantities `get("pos", "size", "alive", "id", "mass", "vel", "density")`; `read` / `get` take `at=` element indices to read only those), `Field` (dtype, unit dimensions, or the physical `unit` of a field not in code units) | — |
 | `data/quantities.py` | what a layer can be drawn as besides its column (`quantities(layer)`: its float fields and `density`), `dims_of` / `plane_dims` / `plane_cgs` (a map's dimensions, cgs value of its code unit), `display` (its display unit label and cgs value), `read_quantity` (stored values), `default_scale`, `label` | numpy, constants, units |
 | `data/units.py` | display units: `CHOICES` per kind (length, mass, time, velocity, density, column), `PRESETS`, `detect(code)` (nearest to the dumps' code units), `normalize`, `unit_cgs`, `unit_label`, `time_label`, `migrate_quantity_ranges` (version-1 paths) | constants |
-| `data/readers/` | dump readers, one module per simulation code: `base.py` (`DumpReader`: `name`, `sniff`, `open` → `Dump`; `read_sinks`, `read_gas` generic, from the standard quantities), `fortran.py` (`FortranFile`), `phantom.py` (`PhantomReader`: layers from the blocks and particle types); `__init__.py`: `READERS`, `detect`, `resolve_format`, `get_reader` | numpy, data |
+| `data/readers/` | dump readers, one module per simulation code: `base.py` (`DumpReader`: `name`, `sniff`, `open` → `Dump`; `read_sinks`, `read_gas` generic, from the standard quantities), `fortran.py` (`FortranFile`), `phantom.py` (`PhantomReader`: layers from the blocks and particle types); `__init__.py`: `READERS`, `detect`, `find_dumps` (a folder's), `resolve_format`, `get_reader` | numpy, data |
 | `path/track/` | what a camera follows (the only part of `path/` that reads dumps, through `data/`): `__init__.py` (targets: `make_target`, `target_key`, `target_method`, `is_sink`; `METHODS`, `KIND_METHODS` / `methods_for` (layer kind → methods), `pick_center` (the point a click picks in a sample), `Track` base, shared `hermite` / `hold_dead`, `read_members` / `pick_elements` (slot reads checked with ids), `build_target`); `sinks.py` (`SinkTracks`: every sink in every dump, `raw_at` / `sinks_at(dump, look)`, `split_sinks` (sink modes), npz cache); `particle.py` (`ParticleTrack`); `group.py` (`GroupTrack`: sequential mean-shift centre, threads) | numpy, data, constants |
 | `data/previews/` | what the instant views draw of a dump, per layer kind (optional): `PREVIEWS` (kind → module), `make_preview(fmt, path, n, layers)` (`None`: the kind has none; the main layer's preview, with those of the other `layers` asked for in its `"layers"`); `sph.py`: `particle_rank`, `preview` (fixed-rank sample with grown smoothing lengths, type `points`) | data, constants |
 | `data/proxycache.py` | `ProxyCache(fmt, ...)`: previews in an LRU (`set_layers`: the other layers they carry, the drawn ones; another set empties the cache), prefetch by reader threads, in worker processes for the editor; `missing` (path → error, or `None` for a kind without preview); does not look inside a preview | data |
@@ -63,7 +63,8 @@ src/plouf/
 | `kernels/stars.py` | `moffat`, `psf`, `psf_table`, `stamp_stars`, `stretch` | numpy, numba |
 | `scenes/__init__.py` | the scene interface (docstring), `ENGINES`, `SCENES` registry (engine, kind) → class, `resolve_engine`, `make_scene` → `LayerScenes` (a scene per layer drawn, by its kind; the gas one is the main scene: time, units, sinks, extinction; `main_only` engines leave other layers to native), `Cancelled`, `alive_sinks` | data |
 | `scenes/shamrock/` | `init_shamrock` (the only `import shamrock`, lazy); `sph.py`: `ShamrockSPHScene` (Phantom dump in a shamrock SPH model) | shamrock, path, scenes |
-| `scenes/native/sph.py` | `column_render`, `column_to_points`, `NativeSPHScene` | kernels, path, data, scenes |
+| `scenes/native/base.py` | `NativeScene`: what the native scenes share (loading, units, sinks, quantities, `column`); a subclass reads its elements and draws columns, slices and columns to points; `density_weighted` | kernels, data, scenes |
+| `scenes/native/sph.py` | `column_render`, `slice_render`, `column_to_points`, `NativeSPHScene`, `NativeParticlesScene` (kind `particles`, the same kernels) | kernels, path, data, scenes |
 | `render/colormaps.py` | `lut`, `lut8` (colour tables of a colormap or a fade), `quantize` | numpy, matplotlib |
 | `render/legend.py` | `Legend`: what a frame says beside its picture (time, frame height, a `Colorbar` per layer drawn) in the display units, plain data; `make_legend` | path, data |
 | `render/overlays.py` | the marks over the picture: `OVERLAYS` (name → function giving a `Mark`), `patches` (placed RGBA images, for `compose` and the viewfinder), `draw_overlays` | path, data, colormaps, Pillow |
@@ -174,7 +175,8 @@ Imports inside the package are relative. Dependency rules:
 7. **SPH preview stability** (`previews/sph.py`): the living particles with the lowest
    `particle_rank(id)` (the layer's permanent ids, `iorig` in Phantom);
    accreted particles are replaced by the next ranked ones so the sample keeps *n*
-   particles and does not flicker. Weight = living gas mass / n (in M☉/pc² splat units).
+   particles and does not flicker. Weight = living gas mass / n (code mass), or one per point where the masses differ
+   (`point_weights`; `render/proxy.py thinned` takes every k-th of either).
 8. **Resolution independence of stars**: PSF sizes are defined on a 1920 px frame and
    scaled by `nx / REF_WIDTH`, so drafts (`--scale`) look like the final movie.
 9. **Stars without PSF look like the proxy**: `StarLight.dots` gives brightness, colour,
@@ -338,7 +340,7 @@ Imports inside the package are relative. Dependency rules:
   `tests/phantom.py`. If shamrock should render it, teach the shamrock scene of that kind
   to load it.
 * **Adding a data paradigm** (AMR cells, moving mesh cells, ...): a reader with the new
-  `kind` on its layers; a native scene `scenes/native/<kind>.py` (the interface in `scenes/__init__.py`)
+  `kind` on its layers; a native scene `scenes/native/<kind>.py` (a `NativeScene`, the interface in `scenes/__init__.py`)
   with its kernels in `kernels/<kind>.py`; register it in `scenes.SCENES`; a brute-force
   column test like `test_native_sph.py`. Optionally a preview for the instant views,
   `data/previews/<kind>.py` registered in `PREVIEWS`: points with a size (type `points`,
@@ -395,7 +397,8 @@ PLOUF_TEST_DUMP=/path/to/dump ./plouf test     # + shamrock tests (render proces
 * `tests/test_native_sph.py` checks the native SPH renderer against brute-force ray
   integrals (no shamrock needed) and runs the render process and the batch renderer with
   it; `tests/test_kernels.py` checks each kernel against an independent reference;
-  `tests/test_proxy.py` the instant views' helpers.
+  `tests/test_proxy.py` the instant views' helpers; `tests/test_particles.py` dumps without gas
+  (`tests/collisionless.py`, a made-up format).
 * Each invariant above should have a test; add one with any new behaviour, and run the
   whole suite before finishing. A change that alters rendered pixels on purpose should
   say so; otherwise compare before/after images.

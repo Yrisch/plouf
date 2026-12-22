@@ -30,16 +30,6 @@ class DumpReader:
 
     # -- what the rest of plouf reads today, from the standard quantities of the layers
 
-    @staticmethod
-    def gas_layer(dump):
-        """The layer rendered as the gas: "gas", else the first SPH layer (None if none)."""
-        return dump["gas"] if "gas" in dump else next(iter(dump.of_kind("sph")), None)
-
-    @staticmethod
-    def sink_layer(dump):
-        """The sinks: "sinks", else the first layer of point masses (None if none)."""
-        return dump["sinks"] if "sinks" in dump else next(iter(dump.of_kind("points")), None)
-
     def read_sinks(self, path):
         """
         {"time", "udist", "umass", "utime",
@@ -51,7 +41,7 @@ class DumpReader:
         """
         d = self.open(path)
         out = {"time": d.time, **{k: d.units[k] for k in ("udist", "umass", "utime")}}
-        sk = self.sink_layer(d)
+        sk = d.sinks
         if sk is None or not {"pos", "mass", "id"} <= set(sk.provides):
             ns, q = 0, {"id": np.zeros(0, np.int64)}
         else:
@@ -77,7 +67,7 @@ class DumpReader:
          "mass" particle mass (scalar or (n,) array)}
         """
         d = self.open(path)
-        gas = self.gas_layer(d)
+        gas = d.main
         if gas is None:
             raise ValueError(f"{path}: no gas layer (layers: {', '.join(d.layers)})")
         q = gas.get("pos", "size", "alive", "id", "mass")

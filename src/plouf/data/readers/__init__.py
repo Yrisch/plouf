@@ -20,18 +20,31 @@ overrides it. To support another code: a module here, a DumpReader subclass with
 read_sinks and read_gas, registered below.
 """
 
+import os
+
 from .base import DumpReader
 from .phantom import PhantomReader
 
 READERS = {r.name: r for r in (PhantomReader,)}
-__all__ = ["READERS", "DumpReader", "detect", "get_reader", "resolve_format"]
+__all__ = ["READERS", "DumpReader", "detect", "find_dumps", "get_reader", "resolve_format"]
+
+
+def _sniff(path):
+    return next((name for name, r in READERS.items() if r.sniff(path)), None)
+
+
+def find_dumps(path):
+    """The dumps at a path: itself if it is one (some codes write a dump as a folder), else those directly in the folder, by name."""
+    if _sniff(path) or not os.path.isdir(path):
+        return [path]
+    return [f for f in sorted(os.path.join(path, n) for n in os.listdir(path)) if _sniff(f)]
 
 
 def detect(path):
     """The format name of the dump at path (ValueError if no reader recognises it)."""
-    for name, r in READERS.items():
-        if r.sniff(path):
-            return name
+    name = _sniff(path)
+    if name:
+        return name
     raise ValueError(f"{path}: not a dump plouf can read (known formats: {', '.join(READERS)}; or set --format)")
 
 

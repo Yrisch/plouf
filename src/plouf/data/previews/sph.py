@@ -18,6 +18,7 @@ import numpy as np
 
 
 from ..quantities import plane_cgs, read_quantity
+from . import point_weights
 
 
 def particle_rank(ids, seed=0x5EED):
@@ -32,7 +33,7 @@ def particle_rank(ids, seed=0x5EED):
 def preview(dump, layer, n, quantity=None):
     """
     {"type": "points", "pos", "size", "weight", "time", "nalive"} (previews/__init__.py) of
-    an SPH layer; with a quantity, its "values" for the sampled particles and "quantity".
+    a layer of particles (SPH, dark matter, ...); with a quantity, its "values" for the sampled particles and "quantity".
     """
     q = layer.get("pos", "size", "alive", "id", "mass")
     alive = np.flatnonzero(q["alive"])
@@ -42,7 +43,7 @@ def preview(dump, layer, n, quantity=None):
     else:
         sel = alive
     m = q["mass"]
-    total = float(np.sum(m[alive])) if np.ndim(m) else float(m) * len(alive)
+    total = float(np.sum(m[alive], dtype=float)) if np.ndim(m) else float(m) * len(alive)
     extra = {}
     if quantity is not None:
         extra = {"quantity": quantity, "values": read_quantity(layer, quantity)[sel].astype(np.float32),
@@ -52,8 +53,7 @@ def preview(dump, layer, n, quantity=None):
         "type": "points",
         "pos": q["pos"][sel].astype(np.float32),
         "size": (q["size"][sel] * (len(alive) / max(len(sel), 1)) ** (1 / 3)).astype(np.float32),
-        # splat weight: code mass per point (render/proxy.py splats give code columns and densities)
-        "weight": total / max(len(sel), 1),
+        "weight": point_weights(m[sel] if np.ndim(m) else m, len(sel), total),
         "code": {k: dump.units[k] for k in ("udist", "umass", "utime")},  # cgs values of the code units
         "time": dump.time,
         "nalive": len(alive),

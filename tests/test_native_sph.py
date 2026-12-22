@@ -19,6 +19,7 @@ from plouf.constants import LOG_MSUN_PC2
 from plouf.path.camera import CamState, pixel_size, project
 from plouf.kernels.sph import SUPPORT, kernel_column
 from plouf.scenes.native import sph
+from plouf.scenes.native.base import density_weighted
 
 CAM = CamState(pos=[0, -20, 0], target=[0, 0, 0], up=[0, 0, 1], fov=20)
 
@@ -422,17 +423,17 @@ def test_density_weighted_quantity_matches_brute_force():
     F = np.stack([kernel_column(ray_distance((pos - CAM.pos)[i : i + 1], rays)[0] / h[i]) / h[i] ** 2 for i in range(len(pos))])
     ref_den, ref_num = np.tensordot(m, F, 1), np.tensordot(m * A, F, 1)
     seen = ref_den > 0.05 * ref_den.max()
-    got = sph.density_weighted(num, den)
+    got = density_weighted(num, den)
     ref = ref_num / np.where(ref_den > 0, ref_den, 1)
     assert np.abs(got - ref)[seen].max() < 0.02 * np.abs(A).max()
     assert np.all(np.isnan(got[den == 0]))  # nothing to average: NaN (drawn at the bottom of the colormap)
     d2, n2 = sph.column_render(pos, h, m, CAM, 160, 90, values=np.full(800, 7.0))
-    r7 = sph.density_weighted(n2, d2)
+    r7 = density_weighted(n2, d2)
     assert np.isfinite(r7[d2 > 1e-6 * d2.max()]).all()
     np.testing.assert_allclose(r7[np.isfinite(r7)], 7.0, rtol=1e-5)  # a constant stays, even where faint (float32 stamp tables)
     big = rng.normal(scale=1.0, size=(50, 3)), np.full(50, 4.0)  # kernels on the coarse levels only: their maps upsampled
     d3, n3 = sph.column_render(big[0], big[1], 1.0, CAM, 160, 90, values=np.where(big[0][:, 0] > 0, 5.0, -5.0))
-    r = sph.density_weighted(n3, d3)
+    r = density_weighted(n3, d3)
     assert np.nanmin(r) >= -5 - 1e-9 and np.nanmax(r) <= 5 + 1e-9  # never out of the values' range (ringing near empty pixels)
 
 
@@ -519,7 +520,7 @@ def test_scene_slices_and_their_sinks(scene, sim, monkeypatch):
 
     st = CamState(pos=[0, -30, 0], target=[0, 0, 0], up=[0, 0, 1], fov=20, slice=True)
     rho = scene.column(st, 64, 64)
-    g = scene.gas
+    g = scene.elements
     ref = sph.slice_render(g["pos"], g["h"], g["mass"], st, 64, 64)
     assert scene.plane_cgs(slice=True) == pytest.approx(MSUN_G / PC_CM**3)
     np.testing.assert_allclose(rho, ref, rtol=1e-12)

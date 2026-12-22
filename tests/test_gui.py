@@ -11,6 +11,7 @@ neither shamrock nor a GPU: they cover the GUI logic on the synthetic dumps.
 import argparse
 import os
 import time
+import types
 
 import numpy as np
 import pytest
@@ -439,6 +440,55 @@ def test_a_camera_path_picked_in_the_dumps_dialog_is_opened(qapp, editor, sim, t
     monkeypatch.setattr(QtWidgets.QFileDialog, "getOpenFileNames", staticmethod(lambda *a, **k: ([f, sim.dumps[0]], "")))
     editor.add_dumps()
     assert warned and editor.path.dumps == sim.dumps[:3]  # mixed selection: nothing changes
+
+
+def test_dumps_from_a_folder(qapp, editor, sim, tmp_path, monkeypatch):
+    from plouf.gui.app import expand_dumps
+
+    editor.path.dumps = sim.dumps[:1]
+    pick = lambda folder: monkeypatch.setattr(QtWidgets.QFileDialog, "getExistingDirectory", staticmethod(lambda *a, **k: str(folder)))  # noqa: E731
+    warned = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "warning", staticmethod(lambda *a, **k: warned.append(a)))
+    pick("")
+    editor.add_dump_folder()  # cancelled
+    pick(tmp_path)
+    editor.add_dump_folder()  # none there
+    assert len(warned) == 1 and editor.path.dumps == sim.dumps[:1]
+    pick(sim.dir)
+    editor.add_dump_folder()
+    assert editor.path.dumps == sim.dumps
+    assert wait(qapp, lambda: editor.path.tracks is not None and editor.path.tracks.ndump == len(sim.dumps))
+    assert expand_dumps([str(sim.dir)]) == sim.dumps and expand_dumps([sim.dumps[2]]) == [sim.dumps[2]]
+
+
+def test_dumps_without_gas(qapp, tmp_path, monkeypatch):
+    """The main layer is what there is (here dark matter), under its own name; the stars are a layer to tick."""
+    from collisionless import CollisionlessReader, write_run
+
+    from plouf.data.readers import READERS
+    from plouf.gui import app as gui_app
+
+    monkeypatch.setitem(READERS, "collisionless", CollisionlessReader)
+    cache = gui_app.ProxyCache  # read by threads: the worker processes do not know this format
+    monkeypatch.setattr(gui_app, "ProxyCache", lambda *a, **k: cache(*a, **{**k, "processes": False}))
+    dumps = [write_run(tmp_path / f"run_{i}.npz", time=1.0 + i) for i in range(2)]
+    ed = make_editor(qapp, types.SimpleNamespace(dumps=dumps), monkeypatch)
+    try:
+        vm = ed.viewmode
+        assert wait(qapp, lambda: ed.path.tracks is not None and vm.sample is not None)
+        assert ed.dump_layers() == [("gas", "particles"), ("stars", "particles")] and ed.main_layer() == "dark_matter"
+        rows = vm.panel.look_panels.rows
+        assert rows["gas"]["section"].title() == "Dark matter" and rows["stars"]["section"].title() == "Stars"
+        assert ed.path.tracks.nsink == 0 and "sink" not in ed.track_methods() and "group" in ed.track_methods()
+        assert not vm.layer_samples
+        rows["stars"]["show"].setChecked(True)
+        assert wait(qapp, lambda: "stars" in vm.layer_samples)
+        assert ed.proxy_layers() == (["stars"], {})
+        ed.path.dumps = []
+        vm.panel.refresh()
+        assert rows["gas"]["section"].title() == "Gas"  # nothing loaded
+    finally:
+        close_editor(qapp, ed)
 
 
 # ---------------------------------------------------------------------- view / navigate mode
@@ -945,8 +995,6 @@ def test_a_render_for_a_view_that_changed_is_cancelled(qapp, viewer):
 
 def test_layer_panels(qapp, monkeypatch, tmp_path):
     """A checkbox per layer the dumps have; ticking one adds it to the look, with its options, and the renders ask for it."""
-    import types
-
     from phantom import write_dusty
 
     dumps = [write_dusty(str(tmp_path / f"d{i}"), time=0.1 * i) for i in range(2)]
@@ -1658,8 +1706,6 @@ def test_sinks_not_drawn_are_not_picked(qapp, editor):
 
 def test_instant_views_draw_the_layers_ticked(qapp, tmp_path, monkeypatch):
     """Ticking a layer: its previews are read with the gas's (both modes), and the proxy shows it where it is."""
-    import types
-
 
 
     from phantom import write_dusty
@@ -1697,8 +1743,6 @@ def test_instant_views_draw_the_layers_ticked(qapp, tmp_path, monkeypatch):
 
 def test_layers_get_their_own_colour_range(qapp, tmp_path, monkeypatch):
     """A layer ticked for the first time gets a default Σ range fitted on its own sample; Auto fits it at the key."""
-    import types
-
     from phantom import write_dusty
 
     dumps = [write_dusty(str(tmp_path / f"d{i}"), time=0.1 * i) for i in range(2)]
@@ -1727,8 +1771,6 @@ def test_layers_get_their_own_colour_range(qapp, tmp_path, monkeypatch):
 
 def test_layers_drawn_as_a_quantity(qapp, tmp_path, monkeypatch):
     """The quantity list of a layer: choosing one draws it averaged along the rays, its scale and range refitted (every key in a movie)."""
-    import types
-
     from phantom import write_warm
 
     dumps = [write_warm(str(tmp_path / f"w{i}"), time=0.1 * i) for i in range(2)]
