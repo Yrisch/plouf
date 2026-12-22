@@ -642,10 +642,13 @@ class ViewMode(LiveCamera, QtWidgets.QWidget):
 class DumpBar(QtWidgets.QWidget):
     """The dumps, under the view: step, play, the slider, which one is shown and its time."""
 
+    SLIDER_WIDTH = 100  # px, at least
+
     def __init__(self, vm):
         super().__init__()
         self.vm = vm
         self._updating = False
+        self._widths = [0]  # px of each of the label's texts (_write)
         row = QtWidgets.QHBoxLayout(self)
         row.setContentsMargins(8, 7, 8, 7)
         row.setSpacing(6)
@@ -660,6 +663,7 @@ class DumpBar(QtWidgets.QWidget):
             self.buttons[name] = bar_button(row, symbols, fn, tip)
         self.slider = QtWidgets.QSlider(Qt.Orientation.Horizontal)
         self.slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # Left / Right stay dump steps
+        self.slider.setMinimumWidth(self.SLIDER_WIDTH)
         self.slider.valueChanged.connect(lambda i: None if self._updating else vm.set_dump(i))
         row.addSpacing(8)
         row.addWidget(self.slider, 1)
@@ -679,26 +683,39 @@ class DumpBar(QtWidgets.QWidget):
         self.slider.setRange(0, max(n - 1, 0))
         self.slider.setValue(i)
         self.slider.setEnabled(n > 1)
-        text = "no simulation dumps"
-        if n:
-            t = vm.dump_time_text(i)
-            parts = [f"{i} / {n - 1}", None if self._narrow() else os.path.basename(vm.dumps[i]), t]
-            text = "  ·  ".join(p for p in parts if p is not None)
-        self.label.setText(text)
-        self.label.setMinimumWidth(max(self.label.minimumWidth(), self.label.sizeHint().width()))  # the slider keeps its length while playing
+        self._write(self._texts(i, n))
         self.buttons["play"].show_symbols("⏸" if vm.playing else "▶")
         self._updating = False
 
-    NARROW = 700  # px: without the name of the dump, the slider needs the room
+    def _texts(self, i, n):
+        """What the label can say of dump i, the fullest first: the name leaves its room first, then the time."""
+        if not n:
+            return ["no simulation dumps"]
+        index, name, t = f"{i} / {n - 1}", os.path.basename(self.vm.dumps[i]), self.vm.dump_time_text(i)
+        return ["  ·  ".join(p for p in parts if p is not None) for parts in ((index, name, t), (index, t), (index,))]
 
-    def _narrow(self):
-        return self.width() < self.NARROW
+    def _others(self):
+        """The least width of all but the label [px]."""
+        return self.layout().minimumSize().width() - self.label.minimumWidth()
+
+    def _write(self, texts):
+        """The fullest of the texts that fits."""
+        width = self.label.fontMetrics().horizontalAdvance
+        seen = self._widths if len(self._widths) == len(texts) else [0] * len(texts)
+        self._widths = [max(w, width(t) + 2) for w, t in zip(seen, texts)]  # the widest: the slider keeps its length while playing
+        room = self.width() - self._others()
+        k = next((k for k, w in enumerate(self._widths) if w <= room), len(texts) - 1)
+        self.label.setText(texts[k])
+        self.label.setFixedWidth(self._widths[k])
+
+    def minimumSizeHint(self):
+        """With the shortest text, whatever is written now: the window can always be made that small."""
+        return QtCore.QSize(self._others() + self._widths[-1], super().minimumSizeHint().height())
 
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
-        if (ev.oldSize().width() < self.NARROW) != self._narrow():
-            self.label.setMinimumWidth(0)
-            self.refresh()
+        self._widths = []
+        self.refresh()
 
 
 class ViewPanel(QtWidgets.QWidget):

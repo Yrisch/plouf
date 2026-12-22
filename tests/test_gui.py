@@ -1070,9 +1070,16 @@ def test_view_mode_tools_and_dump_bar(qapp, viewer):
     assert viewer.dump_index() == 1 == bar.slider.value() and "sim_00001" in bar.label.text() and "t = " in bar.label.text()
     bar.slider.setValue(3)
     assert viewer.dump_index() == 3
-    viewer.ed.resize(1000, 700)  # narrow: the name of the dump leaves its room to the slider
-    qapp.processEvents()
-    assert "sim_00003" not in bar.label.text() and "t = " in bar.label.text() and bar.slider.width() > 60
+    # narrower and narrower (whatever the font): the name of the dump leaves its room to the slider, then the time
+    seen = []
+    for width in range(1500, 300, -20):
+        viewer.ed.resize(width, 700)
+        qapp.processEvents()
+        text = bar.label.text()
+        assert bar.slider.width() >= bar.SLIDER_WIDTH and bar.rate.geometry().right() < bar.width()
+        assert bar.label.fontMetrics().horizontalAdvance(text) <= bar.label.width()  # whole
+        seen.append(("sim_00003" in text, "t = " in text))
+    assert seen[0] == (True, True) and seen == sorted(seen, reverse=True) and seen[-1][0] is False
     viewer.ed.resize(1500, 800)
     qapp.processEvents()
     assert "sim_00003" in bar.label.text()
@@ -1240,17 +1247,17 @@ def test_side_panel_is_resized_and_hidden(qapp, editor):
 
 def test_smallest_window_is_that_of_the_mode_shown(qapp, viewer):
     ed = viewer.ed
-    small = ed.minimumSizeHint().width()
     ed.set_mode("movie")
     qapp.processEvents()
-    assert small < 1000 < ed.minimumSizeHint().width() < 1280
+    movie = ed.minimumSizeHint().width()
+    assert movie < 1280
     ed.resize(300, 300)
     qapp.processEvents()
     ed.set_mode("view")
     qapp.processEvents()
-    ed.resize(300, 300)
+    ed.resize(300, 300)  # at once, from a wide one
     qapp.processEvents()
-    assert ed.width() < 1000
+    assert ed.width() == ed.minimumSizeHint().width() < movie - 100
 
 
 def test_bottom_line_leaves_the_overlays_alone(qapp, editor):
