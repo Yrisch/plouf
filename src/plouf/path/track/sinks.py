@@ -76,8 +76,11 @@ def cache_path(dumps, fmt=None):
 class SinkTracks:
     """Every sink in every dump. Arrays are (ndump, nsink, ...) with NaN where a sink does not exist yet."""
 
-    def __init__(self, time, pos, vel, mass, racc, units=None):
+    def __init__(self, time, pos, vel, mass, racc, units=None, clock=None, codes=None):
+        """time, clock: the dumps' (data/model.py Dump); units: the first dump's code units; codes {name: (ndump,)}: every dump's (None: the same)."""
         self.time = time
+        self.clock = time if clock is None else clock
+        self.codes = codes or {}
         self.pos = pos
         self.vel = vel
         self.mass = mass
@@ -99,7 +102,8 @@ class SinkTracks:
         z = np.load(cp)
         units = {k: float(z[k]) for k in ("udist", "umass", "utime") if k in z}
         f8 = [z[k].astype(float) for k in ("pos", "vel", "mass", "racc")]
-        return cls(z["time"], *f8, units)
+        more = {k: z[k] for k in ("clock",) if k in z}
+        return cls(z["time"], *f8, units, **more, codes={k[4:]: z[k] for k in z.files if k.startswith("all_")})
 
     @classmethod
     def build(cls, dumps, progress=None, use_cache=True, fmt=None):
@@ -119,7 +123,8 @@ class SinkTracks:
                 progress(i + 1, len(dumps))
         S = max((len(r["mass"]) for r in recs), default=0)
         D = len(recs)
-        time = np.array([r["time"] for r in recs])
+        time, clock = (np.array([r[k] for r in recs]) for k in ("time", "clock"))
+        codes = {k: np.array([r[k] for r in recs]) for k in ("udist", "umass", "utime")}
         pos = np.full((D, S, 3), np.nan)
         vel = np.full((D, S, 3), np.nan)
         mass = np.full((D, S), np.nan)
@@ -132,13 +137,17 @@ class SinkTracks:
             try:
                 os.makedirs(os.path.dirname(cp), exist_ok=True)
                 f4 = {k: v.astype(np.float32) for k, v in (("pos", pos), ("vel", vel), ("mass", mass), ("racc", racc))}
-                np.savez_compressed(cp + ".tmp.npz", time=time, **f4, **units)
+                np.savez_compressed(cp + ".tmp.npz", time=time, clock=clock, **f4, **units, **{f"all_{k}": v for k, v in codes.items()})
                 os.replace(cp + ".tmp.npz", cp)
             except OSError:
                 pass
-        return cls(time, pos, vel, mass, racc, units)
+        return cls(time, pos, vel, mass, racc, units, clock, codes)
 
     # -- units
+
+    def code_units(self, i):
+        """Dump i's code units in cgs (they change along a cosmological run)."""
+        return {**self.units, **{k: float(v[i]) for k, v in self.codes.items()}}
 
     @property
     def pc_per_unit(self):
@@ -155,7 +164,7 @@ class SinkTracks:
 
     def track(self, sink, dumps):
         """Smooth positions (m, 3) of one sink at fractional dump indices (exact at integers)."""
-        return hermite(self.time, self._pos[:, sink], self._vel[:, sink], dumps)
+        return hermite(self.clock, self._pos[:, sink], self._vel[:, sink], dumps)
 
     def position(self, sink, dump):
         """Smooth position of one sink (index) at a fractional dump index, None if unknown."""
@@ -170,7 +179,7 @@ class SinkTracks:
         i = min(int(np.floor(f)), max(self.ndump - 2, 0))
         if self.ndump == 1 or f == i:
             return self._pos[i, sinks].copy()
-        return hermite(self.time, self._pos[:, sinks], self._vel[:, sinks], [f])[0]
+        return hermite(self.clock, self._pos[:, sinks], self._vel[:, sinks], [f])[0]
 
     def raw_at(self, dump):
         """

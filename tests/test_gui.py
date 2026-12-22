@@ -11,6 +11,7 @@ neither shamrock nor a GPU: they cover the GUI logic on the synthetic dumps.
 import argparse
 import os
 import time
+import types
 
 import numpy as np
 import pytest
@@ -439,6 +440,175 @@ def test_a_camera_path_picked_in_the_dumps_dialog_is_opened(qapp, editor, sim, t
     monkeypatch.setattr(QtWidgets.QFileDialog, "getOpenFileNames", staticmethod(lambda *a, **k: ([f, sim.dumps[0]], "")))
     editor.add_dumps()
     assert warned and editor.path.dumps == sim.dumps[:3]  # mixed selection: nothing changes
+
+
+def test_dumps_from_a_folder(qapp, editor, sim, tmp_path, monkeypatch):
+    from plouf.gui.app import expand_dumps
+
+    editor.path.dumps = sim.dumps[:1]
+    pick = lambda folder: monkeypatch.setattr(QtWidgets.QFileDialog, "getExistingDirectory", staticmethod(lambda *a, **k: str(folder)))  # noqa: E731
+    warned = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "warning", staticmethod(lambda *a, **k: warned.append(a)))
+    pick("")
+    editor.add_dump_folder()  # cancelled
+    pick(tmp_path)
+    editor.add_dump_folder()  # none there
+    assert len(warned) == 1 and editor.path.dumps == sim.dumps[:1]
+    pick(sim.dir)
+    editor.add_dump_folder()
+    assert editor.path.dumps == sim.dumps
+    assert wait(qapp, lambda: editor.path.tracks is not None and editor.path.tracks.ndump == len(sim.dumps))
+    assert expand_dumps([str(sim.dir)]) == sim.dumps and expand_dumps([sim.dumps[2]]) == [sim.dumps[2]]
+
+
+def test_dumps_without_gas(qapp, tmp_path, monkeypatch):
+    """The main layer is what there is (here dark matter), under its own name; the stars are a layer to tick."""
+    from collisionless import CollisionlessReader, write_run
+
+    from plouf.data.readers import READERS
+    from plouf.gui import app as gui_app
+
+    monkeypatch.setitem(READERS, "collisionless", CollisionlessReader)
+    cache = gui_app.ProxyCache  # read by threads: the worker processes do not know this format
+    monkeypatch.setattr(gui_app, "ProxyCache", lambda *a, **k: cache(*a, **{**k, "processes": False}))
+    dumps = [write_run(tmp_path / f"run_{i}.npz", time=1.0 + i) for i in range(2)]
+    ed = make_editor(qapp, types.SimpleNamespace(dumps=dumps), monkeypatch)
+    try:
+        vm = ed.viewmode
+        assert wait(qapp, lambda: ed.path.tracks is not None and vm.sample is not None)
+        assert ed.dump_layers() == [("gas", "particles"), ("stars", "particles")] and ed.main_layer() == "dark_matter"
+        rows = vm.panel.look_panels.rows
+        assert rows["gas"]["section"].title() == "Dark matter" and rows["stars"]["section"].title() == "Stars"
+        assert ed.path.tracks.nsink == 0 and "sink" not in ed.track_methods() and "group" in ed.track_methods()
+        assert vm.panel.sink_look.isHidden() and ed.panel.sink_look.isHidden()  # nothing to say about sinks
+        assert not vm.layer_samples
+        rows["stars"]["show"].setChecked(True)
+        assert wait(qapp, lambda: "stars" in vm.layer_samples)
+        assert ed.proxy_layers() == (["stars"], {})
+        ed.path.dumps = []
+        vm.panel.refresh()
+        assert rows["gas"]["section"].title() == "Gas"  # nothing loaded
+    finally:
+        close_editor(qapp, ed)
+
+
+def test_a_grid_in_the_window(qapp, tmp_path, monkeypatch):
+    """
+    Gas cells, dark matter and stars: framed, with an instant view and ranges of their own; what is not on a grid can be followed
+    once drawn. Without an instant view (a new kind of data), the real render is asked for at once, again if the window is resized meanwhile.
+    """
+    from ramses import octree, write_output
+
+    from plouf.data import previews
+    from plouf.gui import app as gui_app
+    from plouf.path.camera import project
+
+    tree = octree(lambda x, level: x[..., 0] < 0.5, 2, 3)
+    rng = np.random.default_rng(4)
+    clump = 0.5 + 0.02 * rng.normal(size=(3, 300))
+    p = [*clump, *np.zeros((3, 300)), np.full(300, 1e-3), np.arange(1, 301, dtype="<i4"), np.full(300, 3, "<i4"), np.where(np.arange(300) < 100, -1.0, 0.0), np.zeros(300)]
+    dumps = [write_output(tmp_path, i, tree, lambda x, level: [1 + x[:, 0], *np.zeros((3, len(x))), x[:, 1]], p, nstar=100, time=0.1 * i) for i in (1, 2)]
+    ed = make_editor(qapp, types.SimpleNamespace(dumps=dumps), monkeypatch)
+    try:
+        vm, rows = ed.viewmode, ed.viewmode.panel.look_panels.rows
+        assert ed.dump_layers() == [("gas", "amr"), ("dark_matter", "particles"), ("stars", "particles")]
+        assert wait(qapp, lambda: vm.sample is not None and ed.path.tracks is not None)
+        np.testing.assert_allclose(vm.live.target, [0.5, 0.5, 0.5], atol=0.13)  # (cells of 1/4 and 1/8)
+        assert vm.sample_values["whole"] and ed.track_methods(vm.look) == []  # nothing on a grid to follow
+        vm.panel.refresh()
+        assert "draw the dark matter or stars" in vm.panel.tracking.label.text()
+        rows["dark_matter"]["show"].setChecked(True)
+        assert wait(qapp, lambda: "dark_matter" in vm.layer_samples and vm.look["layers"]["dark_matter"]["clim"] is not None)
+        assert vm.look["layers"]["dark_matter"]["clim"] != list(vm.live.clim)  # fitted on it
+        assert ed.track_methods(vm.look) == ["particle", "group"] and ed.pick_layer(vm.look) == "dark_matter"
+        assert "click the dark matter for" in vm.panel.tracking.label.text()
+        sx, sy, _ = project(vm.live, np.full((1, 3), 0.5), 320, 180)
+        key = vm.pick_target(vm.live, 320, 180, sx[0], sy[0])
+        assert ed.targets[key]["layer"] == "dark_matter"
+        np.testing.assert_allclose(ed.targets[key]["center"], 0.5, atol=0.05)
+        vm.select_target(key)
+        assert wait(qapp, lambda: ed.path.has(key))
+        rows["stars"]["show"].setChecked(True)
+        assert ed.pick_layer(vm.look) == "stars"  # the uppermost
+        ed.set_mode("movie")  # its first range fitted too (the brightest columns: the frames differ)
+        assert wait(qapp, lambda: ed.sample is not None)
+        assert ed.live.clim[1] == pytest.approx(vm.live.clim[1], abs=0.3)
+    finally:
+        close_editor(qapp, ed)
+
+    monkeypatch.delitem(previews.PREVIEWS, "amr")
+    cache = gui_app.ProxyCache  # read by threads: the worker processes have their own list
+    monkeypatch.setattr(gui_app, "ProxyCache", lambda *a, **k: cache(*a, **{**k, "processes": False}))
+    ed = make_editor(qapp, types.SimpleNamespace(dumps=dumps), monkeypatch)
+    try:
+        vm, client = ed.viewmode, ed.render_client
+        assert wait(qapp, lambda: dumps[0] in ed.proxy.missing and client.requests)
+        n = len(client.requests)
+        ed.resize(ed.width() + 160, ed.height() + 90)
+        qapp.processEvents()
+        vm.canvas.repaint()
+        assert wait(qapp, lambda: len(client.requests) > n, 3)
+        nx, ny = vm.preview_size()
+        assert (client.requests[-1]["nx"], client.requests[-1]["ny"]) == (nx, ny)
+        quantity = vm.panel.look_panels.rows["gas"]["quantity"]
+        assert "pressure" in [quantity.itemData(i) for i in range(quantity.count())]
+    finally:
+        close_editor(qapp, ed)
+
+
+def test_the_sinks_section_is_there_if_a_dump_has_sinks(qapp, tmp_path, monkeypatch):
+    """Those formed and gone between the first and the last dump count too, once the trajectories are read."""
+    from phantom import write_dump
+
+    x = np.random.default_rng(0).normal(size=(4, 200))
+    gas = {"x": x[0], "y": x[1], "z": x[2], "h": np.full(200, 0.3)}
+    sink = {"x": np.zeros(1), "y": np.zeros(1), "z": np.zeros(1), "m": np.ones(1), "h": np.full(1, 0.01)}
+    dumps = [str(tmp_path / f"d_{i}") for i in range(3)]
+    for i, d in enumerate(dumps):
+        write_dump(d, float(i), gas, sink if i == 1 else None)
+    ed = make_editor(qapp, types.SimpleNamespace(dumps=dumps[::2]), monkeypatch)
+    try:
+        sections = [ed.viewmode.panel.sink_look, ed.panel.sink_look]
+        assert sections[0].isHidden()  # the first and the last dump have none
+        assert wait(qapp, lambda: ed.path.tracks is not None)
+        assert all(s.isHidden() for s in sections) and "sink" not in ed.track_methods()
+        ed.set_dumps(dumps)
+        assert wait(qapp, lambda: ed.path.tracks is not None and ed.path.tracks.ndump == 3)
+        assert not any(s.isHidden() for s in sections) and "sink" in ed.track_methods()
+    finally:
+        close_editor(qapp, ed)
+
+
+def test_ramses_outputs_in_the_window(qapp, tmp_path, monkeypatch):
+    """Outputs of a cosmological run: picked by a file of theirs, each with its own age and units in the texts of the views."""
+    from ramses import octree, write_output
+
+    tree = octree(lambda x, level: x[..., 0] < 0.5, 2, 3)
+    rng = np.random.default_rng(1)
+    p = [*rng.random((3, 500)), *np.zeros((3, 500)), np.ones(500), np.arange(1, 501, dtype="<i4"), np.full(500, 3, "<i4")]
+    dumps = [write_output(tmp_path, i, tree, particles=p, time=-0.5 / i, units={"unit_l": 1e26 * a, "unit_d": 1e-29 / a**3, "unit_t": 4e17 * a**2},
+                          info={"H0": 70.0, "omega_m": 0.3, "omega_l": 0.7, "aexp": a}) for i, a in ((1, 0.5), (2, 1.0))]  # fmt: skip
+    ed = make_editor(qapp, types.SimpleNamespace(dumps=dumps[:1]), monkeypatch)
+    try:
+        vm = ed.viewmode
+        picked = [os.path.join(d, f) for d in dumps for f in ("info_00001.txt", "amr_00002.out00001") if os.path.exists(os.path.join(d, f))]
+        monkeypatch.setattr(QtWidgets.QFileDialog, "getOpenFileNames", staticmethod(lambda *a, **k: (picked, "")))
+        ed.add_dumps()
+        assert ed.path.dumps == dumps
+        assert wait(qapp, lambda: ed.path.tracks is not None and ed.path.tracks.ndump == 2 and vm.sample is not None)
+        assert vm.panel.look_panels.rows["gas"]["section"].title() == "Dark matter"
+        look = vm.look
+        ages, heights = [], []
+        for i in range(2):
+            vm.set_dump(i)
+            leg = ed.legend(vm.live, look)
+            assert ed.dump_time_text(i) == leg.time
+            ages.append(leg.time)
+            heights.append(leg.height)
+        assert ages == ["t = 5.75 Gyr", "t = 13.47 Gyr"]  # of the universe
+        assert heights[1] == pytest.approx(2 * heights[0])  # the box has grown
+    finally:
+        close_editor(qapp, ed)
 
 
 # ---------------------------------------------------------------------- view / navigate mode
@@ -945,8 +1115,6 @@ def test_a_render_for_a_view_that_changed_is_cancelled(qapp, viewer):
 
 def test_layer_panels(qapp, monkeypatch, tmp_path):
     """A checkbox per layer the dumps have; ticking one adds it to the look, with its options, and the renders ask for it."""
-    import types
-
     from phantom import write_dusty
 
     dumps = [write_dusty(str(tmp_path / f"d{i}"), time=0.1 * i) for i in range(2)]
@@ -961,11 +1129,11 @@ def test_layer_panels(qapp, monkeypatch, tmp_path):
         assert not dust["show"].isChecked() and dust["section"].body.isHidden() and list(ed.path.look["layers"]) == ["gas"]
         dust["show"].setChecked(True)  # tick: added over the gas, its options shown
         assert not dust["section"].body.isHidden()
-        assert ed.path.look["layers"]["dust/0"] == {"show": True, "cmap": "inferno", "clim": None, "opacity": 1.0, "quantity": None, "scale": "log"}
+        options = lambda: {k: v for k, v in ed.path.look["layers"]["dust/0"].items() if k != "clim"}  # noqa: E731 (clim: fitted when its sample comes, maybe already)
+        assert options() == {"show": True, "cmap": "inferno", "opacity": 1.0, "quantity": None, "scale": "log"}
         dust["cmap"].setCurrentText("viridis")  # the movie's colormap of the layer
         dust["opacity"].setValue(0.5)
-        assert {k: v for k, v in ed.path.look["layers"]["dust/0"].items() if k != "clim"} == {
-            "show": True, "cmap": "viridis", "opacity": 0.5, "quantity": None, "scale": "log"}  # (clim: fitted when its sample comes)
+        assert options() == {"show": True, "cmap": "viridis", "opacity": 0.5, "quantity": None, "scale": "log"}
         dust["lo"].setValue(-1.0)  # its Σ range: per key, on the live camera; shown in M☉/pc² (the sim's units), kept in cgs
         assert ed.live.layers["dust/0"]["clim"][0] == pytest.approx(-1.0 + LOG_MSUN_PC2)
         assert dust["clim_key"].own
@@ -1658,8 +1826,6 @@ def test_sinks_not_drawn_are_not_picked(qapp, editor):
 
 def test_instant_views_draw_the_layers_ticked(qapp, tmp_path, monkeypatch):
     """Ticking a layer: its previews are read with the gas's (both modes), and the proxy shows it where it is."""
-    import types
-
 
 
     from phantom import write_dusty
@@ -1697,8 +1863,6 @@ def test_instant_views_draw_the_layers_ticked(qapp, tmp_path, monkeypatch):
 
 def test_layers_get_their_own_colour_range(qapp, tmp_path, monkeypatch):
     """A layer ticked for the first time gets a default Σ range fitted on its own sample; Auto fits it at the key."""
-    import types
-
     from phantom import write_dusty
 
     dumps = [write_dusty(str(tmp_path / f"d{i}"), time=0.1 * i) for i in range(2)]
@@ -1727,8 +1891,6 @@ def test_layers_get_their_own_colour_range(qapp, tmp_path, monkeypatch):
 
 def test_layers_drawn_as_a_quantity(qapp, tmp_path, monkeypatch):
     """The quantity list of a layer: choosing one draws it averaged along the rays, its scale and range refitted (every key in a movie)."""
-    import types
-
     from phantom import write_warm
 
     dumps = [write_warm(str(tmp_path / f"w{i}"), time=0.1 * i) for i in range(2)]

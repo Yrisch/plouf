@@ -3,4 +3,4 @@
 # SPDX-License-Identifier: CECILL-2.1
 # plouf is licensed under the CeCILL 2.1 License, see LICENSE for more information
 
-"""plouf: camera paths through SPH simulations, rendered with shamrock."""
+"""plouf: explore simulation dumps and make movies of them."""

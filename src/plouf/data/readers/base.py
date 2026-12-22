@@ -21,6 +21,11 @@ class DumpReader:
         """True if the file at path is a dump of this format (a cheap look at its first bytes, never raises)."""
         return False
 
+    @classmethod
+    def locate(cls, path):
+        """The dump a path picked by the user stands for (None: no dump of this format): itself."""
+        return path if cls.sniff(path) else None
+
     def open(self, path):
         """
         The dump's structure (data/model.py Dump): its layers, their sizes and fields,
@@ -30,19 +35,9 @@ class DumpReader:
 
     # -- what the rest of plouf reads today, from the standard quantities of the layers
 
-    @staticmethod
-    def gas_layer(dump):
-        """The layer rendered as the gas: "gas", else the first SPH layer (None if none)."""
-        return dump["gas"] if "gas" in dump else next(iter(dump.of_kind("sph")), None)
-
-    @staticmethod
-    def sink_layer(dump):
-        """The sinks: "sinks", else the first layer of point masses (None if none)."""
-        return dump["sinks"] if "sinks" in dump else next(iter(dump.of_kind("points")), None)
-
     def read_sinks(self, path):
         """
-        {"time", "udist", "umass", "utime",
+        {"time", "clock" (Dump), "udist", "umass", "utime",
          "pos" (n,3), "vel" (n,3), "mass" (n,), "racc" (n,)}, in double precision.
 
         Row i is the sink of id i (Layer "id": stable from one dump to the next), so a sink
@@ -50,8 +45,8 @@ class DumpReader:
         accreted, merged) have a mass of 0. Cameras follow sinks by this index.
         """
         d = self.open(path)
-        out = {"time": d.time, **{k: d.units[k] for k in ("udist", "umass", "utime")}}
-        sk = self.sink_layer(d)
+        out = {"time": d.time, "clock": d.clock, **{k: d.units[k] for k in ("udist", "umass", "utime")}}
+        sk = d.sinks
         if sk is None or not {"pos", "mass", "id"} <= set(sk.provides):
             ns, q = 0, {"id": np.zeros(0, np.int64)}
         else:
@@ -77,9 +72,9 @@ class DumpReader:
          "mass" particle mass (scalar or (n,) array)}
         """
         d = self.open(path)
-        gas = self.gas_layer(d)
+        gas = d.main
         if gas is None:
-            raise ValueError(f"{path}: no gas layer (layers: {', '.join(d.layers)})")
+            raise ValueError(f"{path}: no matter plouf can draw (layers: {', '.join(d.layers)})")
         q = gas.get("pos", "size", "alive", "id", "mass")
         out = {"time": d.time, **{k: d.units[k] for k in ("udist", "umass", "utime")}}
         out.update(pos=q["pos"], h=q["size"], alive=q["alive"], ids=q["id"], mass=q["mass"])

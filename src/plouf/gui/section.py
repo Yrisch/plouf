@@ -70,6 +70,7 @@ class Section(QtWidgets.QWidget):
             row.addWidget(self.check)
         else:
             row.addWidget(QtWidgets.QLabel(title))
+        self._name = row.itemAt(row.count() - 1).widget()
         self._label = ElidedLabel()
         row.addWidget(self._label, 1)
         self._dots = QtWidgets.QToolButton()
@@ -96,6 +97,10 @@ class Section(QtWidgets.QWidget):
 
     def title(self):
         return self._title
+
+    def set_title(self, title):
+        self._title = title
+        self._name.setText(title)
 
     def set_summary(self, text):
         """What the header says while the section is folded."""

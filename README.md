@@ -1,7 +1,8 @@
-# plouf — explore Phantom simulations and make movies of them, rendered by shamrock
+# plouf — explore Phantom and RAMSES simulations and make movies of them
 
 ```bash
 ./plouf ../esc_00*                      # view mode: explore the dumps (time order, globs ok)
+./plouf ../run                          # the same with every dump of a folder
 ./plouf ../esc_00* --path orbit.json    # movie editor: open / create a camera path file
 ./plouf render orbit.json --scale 0.5   # batch render (draft at half res)
 ./plouf render orbit.json --frames 0:150 --sycl 0:0 --mp4 movie.mp4
@@ -195,11 +196,16 @@ first). A green strip under the timeline dump track marks the frames whose gas i
 memory. Scrubbing and playing (~15 fps) show the gas of every frame at once; the
 renderer only loads a dump for the real preview when you stop, and for the renders. The
 view mode uses the same cache (current dump first, then the next ones). The sample is the
-preview of SPH data; for a kind of data without a preview of its own the viewfinder
+preview of particles, a coarser grid that of AMR cells (below); for a kind of data without a preview of its own the viewfinder
 shows the real render once it is done, and meanwhile the render process's own sample of
 the loaded dump if its renderer gives one.
 
-The sample is the 400k living particles with the lowest fixed random rank of their id
+For AMR cells (`data/previews/amr.py`) the preview is a coarser grid of at most 400k cells: the blocks of the octree under some
+mass are merged into one cell, so the detail stays where the matter is and all the mass is there. Each cell is drawn as a
+Gaussian a little wider than it: smoother than the real render, usually within 0.1 dex of it. About 1 s per output of 2 to
+3M cells to read and merge, in the background.
+
+The sample of particles is the 400k living ones with the lowest fixed random rank of their id
 (`iorig` in Phantom): the same particles from one dump to the next, an accreted one is
 replaced by the next ranked one, so the proxy does not flicker. Each sampled particle keeps
 its smoothing length, grown by (N / 400k)^(1/3) for the sampling, and is drawn as a Gaussian
@@ -216,25 +222,40 @@ off. The real renders (preview, image export, movie) always keep full precision.
 
 The fast readers (gas sample for the proxy, sinks for the trajectories) are pluggable:
 `src/plouf/data/readers/` holds one module per simulation code, each a `DumpReader`
-(`sniff`, `read_gas`, `read_sinks`) registered in `READERS`. `phantom` is the only one so
-far. The format is detected from the dumps (each reader recognises its files); `--format`
+(`sniff`, `read_gas`, `read_sinks`) registered in `READERS`. `phantom` and `ramses` so far.
+The format is detected from the dumps (each reader recognises its files); `--format`
 or a `"format"` in the path file overrides it. A reader describes a dump as *layers*
 (`src/plouf/data/model.py`): gas, dust (one layer per grain size), sinks, ..., each with
 its kind (`sph` particles, `points`, or `unknown` for what plouf cannot interpret yet) and
 its fields, which are only read when needed. For Phantom: one layer per particle type
-(dust types named from the header), the sinks, and any other block as an `unknown` layer. Supporting another code (gadget, RAMSES,
+(dust types named from the header), the sinks, and any other block as an `unknown` layer. Supporting another code (gadget,
 shamrock dumps, ...) means adding a reader module there. The real renders load each layer
-they draw through a *scene* (`src/plouf/scenes/`) for its kind (`sph` today; AMR or
-moving mesh data would be new kinds, with their own scenes): shamrock's
-(`scenes/shamrock/sph.py`, the gas only), or the native one, which reads the layer with
-the reader (`scenes/native/sph.py`, any SPH layer: the gas without shamrock, the dust).
+they draw through a *scene* (`src/plouf/scenes/`) for its kind (`sph`, `particles`, `amr`; a
+moving mesh would be a new kind, with its own scene): shamrock's
+(`scenes/shamrock/sph.py`, SPH gas only), or the native one, which reads the layer with
+the reader (`scenes/native/sph.py`: SPH gas without shamrock, dust, dark matter, stars; `scenes/native/amr.py`: cells).
+
+**RAMSES** (`data/readers/ramses.py`, 3D runs): a dump is an output's folder, `output_00080`. Give the folders
+(`./plouf run/output_000*`), or the run's (`./plouf run`, or *File → Set simulation dumps from a folder…*); in the dialog
+for files, pick any file of the outputs. Its layers:
+
+* **dark matter** and **stars**, told apart by their family, or by their birth time in older versions. These
+  particles have no smoothing length: each is spread over the cell size of its level;
+* **gas**, the leaf cells of the octree, each a uniform cube: see [the native renderer](#rendering-without-shamrock). It is the
+  main layer; without gas, the dark matter is.
+
+A camera cannot follow gas cells (they do not move with the gas), but it can follow dark matter and stars: tick one of
+those layers, clicks then pick in the uppermost one drawn.
+The gas variables have the names the run wrote (`hydro_file_descriptor.txt`), else those of the usual hydro and
+MHD layouts (`metallicity` if the particles have one; what is not known: `scalar_1`, ...). A cosmological run is in
+comoving coordinates, its times are ages of the universe. Not read: RAMSES's sinks, gravity files, and 1D / 2D runs.
 
 The layers drawn are in the look (`"layers"` in the path file): by name, bottom first,
 each with `show`, `cmap`, `clim` (`null`: its Σ range is the keys') and `opacity`. The first
 layer shown is opaque; each next one is blended over it, more opaque where it is denser
 (opacity × its colormap position), so gas and dust can be seen together. In both
 modes the panel has a section per layer the dumps have (read from the first
-and last dump) that plouf can draw, and one for the **sinks**; its checkbox draws it. A column layer's has its
+and last dump) that plouf can draw, and one for the **sinks**, if a dump has any; its checkbox draws it. A column layer's has its
 quantity, its log Σ range, its colormap and its opacity; the sinks' has the sink mode, the controls of that mode and, with stars,
 the star exposure and extinction. Σ ranges, star exposure and extinction belong to the
 camera: in the movie editor they are the key's, in the view mode the view's. Each column
@@ -244,7 +265,7 @@ that does not set its own), not the gas's. In the movie editor the colormap and 
 opacity are the movie's, for every key, until their ◆ is clicked: then this key's own (the
 colormap fades from the previous key's over the segment). Unticking a layer folds its section
 and keeps its settings. The instant views draw every ticked layer that has a preview
-(SPH layers: a sample of their particles, read with the gas's; ticking a layer reads the
+(particles: a sample of them, cells: a coarser grid; read with the gas's; ticking a layer reads the
 cached dumps again with it), blended like the real render.
 
 Each layer's section has a **quantity** list: the column density (the default), or one of the
@@ -299,8 +320,9 @@ used by `render` for the time label.
 ## Tracking: following a star, a core, a particle or a group
 
 The **Tracking** panel (both modes, one choice for both) sets what a click picks to follow,
-among the methods the loaded layers offer (sinks for the sink layer; for SPH layers a
-particle or a group: following one cell of an AMR grid would make no sense):
+among the methods the loaded layers offer (sinks for the sink layer; for SPH, dark matter and star layers a
+particle or a group: following one cell of an AMR grid would make no sense). Particles are picked in the main
+layer, or if it is a grid in the uppermost layer drawn that has some:
 
 * **Particle** (default): clicking the gas picks the gas particle nearest the gas under the
   click; it is followed like a sink, with its own positions and velocities, and held in
@@ -499,6 +521,12 @@ cores), less than 0.1 s for a few 100k particles. Lower the view mode's *render 
 the editor's *preview width* for snappier previews of big dumps. Only Phantom dumps are
 rendered through shamrock; the native renderer renders any format with a fast reader.
 
+The native AMR renderer (`scenes/native/amr.py`) takes each leaf cell as a uniform cube, as the simulation does: a pixel
+gets the sum of density × length of its ray in each cell, exactly, in perspective too. Cells less than 8 pixels
+wide are averaged over the pixels (many rays per pixel), so small dense ones neither flicker nor vanish between two
+rays. A slice shows the cell at each pixel. Nothing is smoothed: zoomed in, the cells look like the cubes they are. About
+1 to 2 s for 2 to 3M cells at 1080p (12 threads).
+
 The other heavy loops (proxy splat, star PSF and stamps, colour mapping and compositing)
 are numba kernels too (`src/plouf/kernels/`), for any engine.
 
@@ -578,7 +606,7 @@ src/plouf/
   gui/                  app.py (main window, modes), viewmode (view mode), worldview, viewfinder, timeline, inspectors,
                         workers, keymaps, qtutil
   render_movie.py       batch renderer (./plouf render)
-tests/                  pytest suite, with a writer of small synthetic Phantom dumps
+tests/                  pytest suite, with writers of small synthetic Phantom and RAMSES dumps
 ```
 
 ## Tests
@@ -589,7 +617,7 @@ PLOUF_TEST_DUMP=../esc_00500 ./plouf test    # + the shamrock tests on a real du
 ./plouf test -m "not gui"                    # without the (offscreen) editor tests
 ```
 
-The tests run on small synthetic Phantom dumps (`tests/phantom.py`): camera maths, the serial
+The tests run on small synthetic dumps (`tests/phantom.py`, `tests/ramses.py`): camera maths, the serial
 interpolation (adding / editing a key only changes the path next to it, holds, ease,
 no overshoot), following sinks, the dump reader, sink tracks, the proxy sample and cache,
 the star photometry / PSF / stretch / auto exposure, compositing, the numba kernels, the

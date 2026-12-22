@@ -15,8 +15,9 @@ from PyQt6.QtGui import QColor, QPainter, QPen, QPolygonF
 
 from ..path.camera import ZNEAR, CamState, frustum_corners, normalize, project, rotate, unproject_delta
 from ..render.compose import gas_rgb
-from ..render.proxy import splat_column
+from ..render.proxy import splat_column, thinned
 from .keymaps import KEYMAPS
+from .livecamera import mass_sphere
 from .qtutil import AXIS_COLORS, draw_dots, np_to_qimage
 
 
@@ -65,9 +66,8 @@ class WorldView(QtWidgets.QWidget):
         s = self.ed.sample
         if s is None:
             return
-        c = np.median(s, axis=0)
-        R = np.percentile(np.linalg.norm(s - c, axis=1), 98)
-        self.view.target = c.astype(float)
+        c, R = mass_sphere(s, self.ed.weight, 0.98)
+        self.view.target = c
         self.view.pos = c + normalize(self.view.pos - self.view.target) * R / math.tan(math.radians(self.view.fov) / 2) * 1.1
         self.update()
 
@@ -106,7 +106,8 @@ class WorldView(QtWidgets.QWidget):
         img = None
         if ed.sample is not None:
             # overview at half resolution: half of the sample is plenty (twice the weight)
-            sig = splat_column(ed.sample[::2], ed.weight * 2, self.view, W, H, smooth=0.8)
+            k = 1 if ed.sample_values.get("whole") else 2
+            sig = splat_column(ed.sample[::k], thinned(ed.weight, k), self.view, W, H, smooth=0.8)
             nz = sig[sig > 0]
             if nz.size:
                 lo, hi = np.log10(np.percentile(nz, [30, 99.8]))

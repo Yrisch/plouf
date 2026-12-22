@@ -36,8 +36,7 @@ class LiveCamera:
         """Target the centre of the gas, at a distance that shows most of it; nothing is followed any more."""
         if self.sample is None:
             return
-        c = np.median(self.sample, axis=0).astype(float)
-        self.live.frame_sphere(c, float(np.percentile(np.linalg.norm(self.sample - c, axis=1), 90)))
+        self.live.frame_sphere(*mass_sphere(self.sample, self.weight, 0.9))
         self.live.follow, self.live.ride = None, False
         self.live_changed()
         self.commit()
@@ -56,13 +55,28 @@ class LiveCamera:
         self.commit()
 
 
+def mass_sphere(pos, weight, fraction):
+    """(centre, radius) of a sample: its median point along each axis, and the distance within which this fraction of its mass is."""
+    if np.ndim(weight) == 0:
+        c = np.median(pos, axis=0).astype(float)
+        return c, float(np.percentile(np.linalg.norm(pos - c, axis=1), 100 * fraction))
+
+    def at(x, f):  # where a fraction f of the mass is below
+        order = np.argsort(x)
+        below = np.cumsum(weight[order], dtype=float)
+        return float(x[order[np.searchsorted(below, f * below[-1])]])
+
+    c = np.array([at(x, 0.5) for x in pos.T])
+    return c, at(np.linalg.norm(pos - c, axis=1), fraction)
+
+
 def sample_entries(e):
     """
     From a preview (type "points"): the extra of the gas sample ({"values", "quantity"} when
-    it carries a quantity's), and the samples of the other layers drawn ({name: {"pos",
+    it carries a quantity's, "whole"), and the samples of the other layers drawn ({name: {"pos",
     "weight", "size", ["values", "quantity"]}}, render/proxy.py splat_layer).
     """
-    pick = lambda p: {k: p[k] for k in ("values", "quantity", "value_cgs", "code") if k in p}  # noqa: E731
+    pick = lambda p: {k: p[k] for k in ("values", "quantity", "value_cgs", "code", "whole") if k in p}  # noqa: E731
     return pick(e), {k: {"pos": v["pos"], "weight": v["weight"], "size": v["size"], **pick(v)} for k, v in e.get("layers", {}).items()}
 
 
@@ -81,7 +95,7 @@ def fit_clim(owner, name, state, nx, ny, quantity=None):
         s = dict(owner.layer_samples.get(name, {"pos": None}))
     if s["pos"] is None:
         return None
-    if not state.slice:
+    if not state.slice and not s.get("whole"):
         s["size"] = None  # plain splat: cheap, enough for percentiles
     plane = splat_layer(s, state, nx, ny, quantity=quantity, dtype=np.float64)
     if plane is None:

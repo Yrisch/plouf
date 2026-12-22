@@ -126,8 +126,8 @@ def test_native_renderer_matches_shamrock(scene):
 
     ns = NativeSPHScene()
     ns.load(DUMP)
-    c = np.median(ns.gas["pos"], axis=0)
-    R = np.percentile(np.linalg.norm(ns.gas["pos"] - c, axis=1), 90)
+    c = np.median(ns.elements["pos"], axis=0)
+    R = np.percentile(np.linalg.norm(ns.elements["pos"] - c, axis=1), 90)
     for offset in ([0, -2.6, 0.9], [0.3, -0.4, 0.1]):  # the whole cloud, then from inside it
         st = CamState(pos=c + np.array(offset) * R, target=c, up=[0, 0, 1])
         a, b = scene.column(st, 160, 90), ns.column(st, 160, 90)

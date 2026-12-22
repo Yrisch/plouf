@@ -201,6 +201,7 @@ class Viewfinder(QtWidgets.QWidget):
         if rid not in self._cancelled and ed.look_key() not in ed.pending.values():
             self._cancelled.add(rid)
             ed.render_client.cancel()
+            ed.refine_timer.start()  # that of the new view, once it settles (the window resized: nothing else asks)
 
     def _paint_image(self, p, rect):
         """The real render if it is up to date, else the proxy. Returns the HUD text of what is shown."""

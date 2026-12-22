@@ -132,3 +132,35 @@ def test_proxy_blends_layers_like_compose():
     assert np.abs(got - want).mean() < 1.5
     gas_only = proxy_frame(gas, st, look)  # no preview of the dust yet: the gas alone, as before
     np.testing.assert_array_equal(gas_only, proxy_frame(gas, st, {"layers": {"gas": {"cmap": "inferno"}}, "show_cores": False}))
+
+
+@pytest.mark.parametrize("x", [0.0, 0.9])
+def test_points_wider_than_the_frame_keep_their_brightness(x):
+    """A particle, or a cell, beside the camera: its Gaussian, whatever its width on screen and even centred out of the frame."""
+    from plouf.path.camera import CamState, pixel_size
+    from plouf.render.proxy import SPLAT_SIGMA_H, splat_sph
+
+    st, nx, ny = CamState(pos=[0, -1, 0], target=[0, 0, 0], up=[0, 0, 1], fov=40), 320, 180
+    px = pixel_size(st, 1.0, ny)
+    for h in (1.0, 5.0) if x else (0.3, 1.0, 5.0):
+        s = SPLAT_SIGMA_H * h
+        ys, xs = np.mgrid[:ny, :nx] + 0.5
+        ref = 2.0 * np.exp(-(((xs - nx / 2) * px - x) ** 2 + ((ys - ny / 2) * px) ** 2) / (2 * s * s)) / (2 * np.pi * s * s)
+        img = splat_sph(np.array([[x, 0, 0]]), np.array([h]), 2.0, st, nx, ny)
+        np.testing.assert_allclose(img, ref, atol=0.12 * ref.max())
+
+
+def test_mass_sphere():
+    """What the views are framed on follows the mass, not the number of points."""
+    from plouf.gui.livecamera import mass_sphere
+
+    rng = np.random.default_rng(0)
+    pos = rng.normal(size=(5000, 3))
+    c, r = mass_sphere(pos, 0.1, 0.9)
+    np.testing.assert_array_equal(c, np.median(pos, axis=0))
+    assert r == np.percentile(np.linalg.norm(pos - c, axis=1), 90)
+    c2, r2 = mass_sphere(pos, np.full(5000, 0.1), 0.9)
+    np.testing.assert_allclose([*c2, r2], [*c, r], atol=0.01)
+    void = np.concatenate([pos, 100 * rng.random((20000, 3))])  # many cells, nearly no mass
+    c3, r3 = mass_sphere(void, np.r_[np.full(5000, 0.1), np.full(20000, 1e-9)], 0.9)
+    np.testing.assert_allclose([*c3, r3], [*c, r], atol=0.01)

@@ -74,10 +74,10 @@ def splat_sph(pts, h, weights, state, nx, ny, dtype=np.float64):
         pts, h, weights, np.concatenate((d, r, u)), state.pos, z0, 0.5 * nx * (1.0 - state.shift), 0.5 * ny,
         ny / (2 * math.tan(math.radians(state.fov) / 2)), ZNEAR, nx, ny, nlev, SPLAT_SIGMA_H, SPLAT_SIGMA_MIN,
     )  # fmt: skip
-    acc = None
+    acc = grids[-1]  # the widest, on the coarsest grid
     for L in range(nlev, -1, -1):  # coarse to fine: upsample what is accumulated, add this level
         mx, my = -(-nx // 2**L), -(-ny // 2**L)
-        if acc is not None:
+        if acc is not None and L < nlev:
             acc = _upsample2(acc)[:my, :mx]
         for k in (0, 1):
             img = grids[2 * L + k]
@@ -100,15 +100,22 @@ def sample_cgs(s, quantity=None, slice=False):
     return 1.0 if code is None else code_cgs(DENSITY_DIMS if slice else COLUMN_DIMS, code)
 
 
+def thinned(weight, k):
+    """The weights of every k-th point of a sample (one weight for all, or one each), k times heavier."""
+    return (weight[::k] if np.ndim(weight) else weight) * k
+
+
 def splat_layer(s, state, nx, ny, k=1, quantity=None, dtype=np.float32):
     """
-    A layer's map in the instant views from its sample s ({"pos", "weight", "size" or None,
-    and "values", "quantity" when it carries a quantity's values; previews/), every k-th
+    A layer's map in the instant views from its sample s ({"pos", "weight", "size" or None, "whole" if none of its points
+    can be left out: k is then 1, and "values", "quantity" when it carries a quantity's values; previews/), every k-th
     point (k times heavier): its column [code units, sample_cgs], or a quantity averaged along the rays,
     density weighted like the real render (sum w A / sum w, NaN where empty). None when the
     sample does not carry that quantity (read again: nothing to show of it yet).
     """
-    pos, size, w = s["pos"][::k], s.get("size"), s["weight"] * k
+    if s.get("whole"):
+        k = 1
+    pos, size, w = s["pos"][::k], s.get("size"), thinned(s["weight"], k)
     if quantity is not None and s.get("quantity") != quantity:
         return None
     if getattr(state, "slice", False):
@@ -140,7 +147,8 @@ def _slice_layer(s, state, nx, ny, k, quantity, dtype):
     if cut is None:
         return np.zeros((ny, nx), dtype)
     idx, sx, sy, dz, ps = cut
-    w = np.full(len(idx), s["weight"] * k)
+    w = thinned(s["weight"], k)
+    w = w[idx].astype(np.float64) if np.ndim(w) else np.full(len(idx), w)
     ws = [w] if quantity is None else [w, w * s["values"][::k][idx]]
     out = ksph.slice_deposit(sx, sy, dz, h[idx], np.array(ws), ps, nx, ny, parallel=False)
     if quantity is None:

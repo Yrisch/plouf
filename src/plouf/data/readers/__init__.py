@@ -20,18 +20,36 @@ overrides it. To support another code: a module here, a DumpReader subclass with
 read_sinks and read_gas, registered below.
 """
 
+import os
+
 from .base import DumpReader
 from .phantom import PhantomReader
+from .ramses import RamsesReader
 
-READERS = {r.name: r for r in (PhantomReader,)}
-__all__ = ["READERS", "DumpReader", "detect", "get_reader", "resolve_format"]
+READERS = {r.name: r for r in (PhantomReader, RamsesReader)}
+__all__ = ["READERS", "DumpReader", "detect", "find_dumps", "get_reader", "resolve_format"]
+
+
+def _sniff(path):
+    return next((name for name, r in READERS.items() if r.sniff(path)), None)
+
+
+def find_dumps(path):
+    """
+    The dumps a path stands for: the one it is, or is a file of (some codes write a dump as a folder),
+    else those directly in the folder, by name; a file of no known format is returned as it is.
+    """
+    dump = next(filter(None, (r.locate(path) for r in READERS.values())), None)
+    if dump or not os.path.isdir(path):
+        return [dump or path]
+    return [f for f in sorted(os.path.join(path, n) for n in os.listdir(path)) if _sniff(f)]
 
 
 def detect(path):
     """The format name of the dump at path (ValueError if no reader recognises it)."""
-    for name, r in READERS.items():
-        if r.sniff(path):
-            return name
+    name = _sniff(path)
+    if name:
+        return name
     raise ValueError(f"{path}: not a dump plouf can read (known formats: {', '.join(READERS)}; or set --format)")
 
 

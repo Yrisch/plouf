@@ -8,7 +8,7 @@ plouf main window, two modes (Mode menu, Ctrl+1 / Ctrl+2):
 
 * View / navigate (gui/viewmode.py, the default): explore the dumps with a free camera.
 * Movie editor (with --path, or when a camera path is opened): build a keyframed 3D
-  camera path through a Phantom simulation and preview it with column density renders
+  camera path through a simulation and preview it with column density renders
   (shamrock, or the numpy SPH renderer without it).
 
     ./plouf [dumps ...] [--path path.json] [--sycl 0:0] [--engine auto|shamrock|native]
@@ -57,9 +57,9 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 from PyQt6.QtCore import QTimer
 from PyQt6.QtGui import QColor
 
-from ..constants import DEFAULT_CODE_UNITS, GROUP_RADIUS_FRAC, PC_CM
+from ..constants import DEFAULT_CODE_UNITS, GROUP_RADIUS_FRAC, MAIN_LAYER, PC_CM
 from ..data.proxycache import ProxyCache
-from ..data.readers import READERS, get_reader, resolve_format
+from ..data.readers import READERS, find_dumps, get_reader, resolve_format
 from ..path.track.sinks import cache_path, split_sinks
 from ..path.track import PICK_PIXELS, is_sink, make_target, methods_for, pick_center, target_key, target_method
 from ..path.camera import ZNEAR, CamState, project, ray
@@ -73,7 +73,7 @@ from .frame import ViewTools, build_frame
 from .inset import InsetViews
 from .inspectors import OrbitDialog, RenderDialog
 from .keymaps import KEYMAPS, keymap_hint
-from .livecamera import LiveCamera, fit_clim, sample_entries, set_layer_clim, set_scale
+from .livecamera import LiveCamera, fit_clim, mass_sphere, refit_ranges, sample_entries, set_layer_clim, set_scale
 from .moviepanel import MoviePanel
 from .qtutil import np_to_qimage
 from .timeline import TimeBar
@@ -158,7 +158,7 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
         self.tracks_status = "no simulation dumps"
         self._tracks_job = None
         self._format = (None, None)  # (first dump, its detected format): dump_format
-        self._layers = (None, None, {}, None)  # (dumps key, [(name, kind)], {name: Layer}, code units): dump_layers
+        self._layers = (None, None, {}, None, True)  # (dumps key, [(name, kind)], {name: Layer}, code units, sinks?): dump_layers, has_sinks
 
         self.mode = None  # "view" or "movie", see set_mode
         self.starlight = StarLight()  # star colours / auto exposure in the editor
@@ -300,6 +300,7 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
         act(fm, "Save path as…", self.save_path_as, "Ctrl+Shift+S")
         fm.addSeparator()
         act(fm, "Set simulation dumps…", self.add_dumps, movie=False)
+        act(fm, "Set simulation dumps from a folder…", self.add_dump_folder, movie=False)
         fm.addSeparator()
         act(fm, "Quit", self.close, "Ctrl+Q", movie=False)
         act(em, "Undo", self.undo, "Ctrl+Z")
@@ -503,6 +504,7 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
             self.statusBar().showMessage(f"sink trajectories: {tr.nsink} sinks in {tr.ndump} dumps", 5000)
             self.ensure_targets()
             self.path_edited()
+            self.viewmode.panel.refresh()  # now it is known if there are sinks
         else:
             self.ensure_tracks()
 
@@ -510,14 +512,27 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
 
     def track_methods(self, look=None):
         """
-        The tracking methods offered: those of the kinds of the dumps' layers, and sinks if
+        The tracking methods offered: those of the kind of the layer clicks pick in (pick_layer), and sinks if
         there are and the look (default the movie's) draws them (sinks not drawn are not picked).
         """
         look = self.path.look if look is None else look
-        kinds = [k for _, k in self.dump_layers()]
-        if (self.tracks is None or self.tracks.nsink) and look.get("show_sinks", True):
+        kinds = [k for name, k in self.dump_layers() if name == self.pick_layer(look)]
+        if self.has_sinks() and look.get("show_sinks", True):
             kinds.append("points")
         return methods_for(kinds)
+
+    def pick_layer(self, look=None):
+        """
+        The layer (as the looks name it) where clicks pick particles and groups: the main one, or if it has none (cells) the
+        uppermost of those drawn that has; None: no such layer.
+        """
+        drawn = [name for name, _ in layer_looks(self.path.look if look is None else look)]
+        followable = self.followable_layers()
+        return next((name for name in (MAIN_LAYER, *reversed(drawn)) if name in followable), None)
+
+    def followable_layers(self):
+        """The layers (as the looks name them) whose elements a camera can follow."""
+        return [name for name, kind in self.dump_layers() if methods_for([kind])]
 
     def pick_method(self, look=None):
         """The method clicks pick with in a mode of this look: the one chosen, if offered there, else the first offered."""
@@ -604,21 +619,22 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
         self.viewmode.refresh()
 
     def main_layer(self):
-        """The layer of the instant views' sample (the gas), where particles and groups are picked."""
-        names = [n for n, _ in self.dump_layers()]
-        return "gas" if "gas" in names or not names else names[0]
+        """The dumps' name of their main layer, that of the instant views' sample, where particles and groups are picked."""
+        lay = self._layer_obj(MAIN_LAYER)
+        return MAIN_LAYER if lay is None else lay.name
 
     def dump_layers(self):
         """
         [(name, kind)] of the layers plouf can draw that the first and the last dump have
-        (only their structure is read, cached): the rows of the layer panels.
+        (only their structure is read, cached): the rows of the layer panels, named as in
+        the looks (the main one MAIN_LAYER, whatever it is: layer_titles).
         """
         dumps = list(self.path.dumps)
         ends = list(dict.fromkeys(dumps[:1] + dumps[-1:]))
         fmt = self.dump_format() if dumps else None
         key = (tuple(ends), fmt)
         if self._layers[0] != key:
-            found, objs, code = {}, {}, None
+            found, objs, code, sinks = {}, {}, None, not dumps
             if fmt is not None:
                 kinds = drawable_kinds()
                 try:
@@ -626,14 +642,26 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
                     for d in ends:
                         dump = reader.open(d)
                         code = code or {k: dump.units[k] for k in ("udist", "umass", "utime")}
-                        for name, layer in dump.layers.items():
+                        sinks = sinks or (dump.sinks is not None and dump.sinks.n > 0)
+                        for layer in dump.layers.values():
                             if layer.kind in kinds:
+                                name = dump.look_name(layer)
                                 found.setdefault(name, layer.kind)
                                 objs.setdefault(name, layer)  # its structure: fields, dimensions
                 except (OSError, ValueError) as e:
                     self.statusBar().showMessage(f"layers: {e}", 10000)
-            self._layers = (key, list(found.items()) or [("gas", "sph")], objs, code)
+            self._layers = (key, list(found.items()) or [(MAIN_LAYER, "sph")], objs, code, sinks)
         return self._layers[1]
+
+    def has_sinks(self):
+        """
+        True if some dump has sinks (the sinks' section and tracking method are offered), even formed
+        midway; until the trajectories are read, if the first or the last dump has. True without dumps.
+        """
+        if self.tracks is not None and self.tracks_dumps == tuple(self.path.dumps):
+            return self.tracks.nsink > 0
+        self.dump_layers()
+        return self._layers[4]
 
     def code_units(self):
         """cgs values of the dumps' code units ({"udist", "umass", "utime"}), None without dumps."""
@@ -641,8 +669,14 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
         return self._layers[3]
 
     def _layer_obj(self, name):
-        objs = self._layers[2]
-        return objs.get(self.main_layer() if name == "gas" and name not in objs else name)
+        """The data.model.Layer of a row of dump_layers (None: no dumps)."""
+        self.dump_layers()
+        return self._layers[2].get(name)
+
+    def layer_titles(self):
+        """{name of a row of dump_layers: its name in the dumps}."""
+        self.dump_layers()
+        return {name: lay.name for name, lay in self._layers[2].items()}
 
     def dump_quantities(self):
         """{layer name: [(quantity, its display unit)]}: what each layer of dump_layers can be drawn as, beside its column (data/quantities.py)."""
@@ -673,16 +707,21 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
             return tr.time[i]
         return m["time"] if m and m["path"] == self.path.dumps[i] else None
 
+    def dump_units(self, i):
+        """Dump i's code units (code_units: the first dump's, the same for all but in cosmological runs)."""
+        tr = self.path.tracks
+        return tr.code_units(i) if tr is not None and i is not None and i < tr.ndump and tr.units else self.code_units()
+
     def dump_time_text(self, i, digits=2):
         """ "t = 5.24 Myr": dump i's time in the display units, None if not known yet."""
-        t, code = self.dump_time(i), self.code_units()
+        t, code = self.dump_time(i), self.dump_units(i)
         return None if t is None or code is None else time_label(t, code, self.units, digits)
 
     def legend(self, state, look=None):
         """What the overlays write on the instant views of a camera (as FrameRenderer.render's); look: the mode's (default the movie's)."""
         i = self.path.dump_index(state)
         names = [n for n, _ in self.dump_layers()]
-        return make_legend(state, look or self.path.look, self.code_units(), None if i is None else self.dump_time(i), self.layer_display, names)
+        return make_legend(state, look or self.path.look, self.dump_units(i), None if i is None else self.dump_time(i), self.layer_display, names)
 
     def length_text(self, x, digits=4):
         """ "1.52 pc": a length in code units in the display length unit."""
@@ -802,9 +841,9 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
         look = self.viewmode.look if self.mode == "view" else self.path.look
         main = self.main_layer()
         names = {n for n, _ in self.dump_layers()}
-        shown = [(n, o) for n, o in layer_looks(look) if n in names or n == "gas"]
-        quantities = {(main if n == "gas" else n): o["quantity"] for n, o in shown if o["quantity"] is not None}
-        return [n for n, _ in shown if n not in (main, "gas")], quantities
+        shown = [(n, o) for n, o in layer_looks(look) if n in names]
+        quantities = {(main if n == MAIN_LAYER else n): o["quantity"] for n, o in shown if o["quantity"] is not None}
+        return [n for n, _ in shown if n != MAIN_LAYER], quantities
 
     def update_proxy(self):
         """Show the cached sample of the current dump, and plan the prefetching."""
@@ -848,9 +887,10 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
         if first:
             self.world.frame_all()
             if not self.path.keyframes:
-                c = np.median(self.sample, axis=0)
-                R = np.percentile(np.linalg.norm(self.sample - c, axis=1), 90)
+                c, R = mass_sphere(self.sample, self.weight, 0.9)
                 self.live = CamState(pos=c + np.array([0, -2.6, 0.9]) * R, target=c, up=[0, 0, 1])
+                nx, ny = self.preview_size(cap=320)  # and its colour range, whatever the simulation's units (as the view mode)
+                refit_ranges(self, self.path.look, self.live, nx, ny)
                 self.live_dirty = True
                 self.refine_timer.start()
                 self.refresh_all()
@@ -941,24 +981,23 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
         i = int(np.argmin(d))
         return int(ids[i]) if d[i] <= radius else None
 
-    def pick_target(self, state, w, h, x, y, sample=None, look=None):
+    def pick_target(self, state, w, h, x, y, owner=None, look=None):
         """
         What a click at (x, y) of a view of the camera state picks: the sink drawn there,
-        else, with the particle or group method, the gas the ray crosses (sample =
-        (positions, weights, dump index), default the movie editor's): its particle nearest
-        the gas there, or the particles within group_radius of it; else None. look: the
+        else, with the particle or group method, the matter the ray crosses (pick_layer's, in the samples
+        of owner, the mode; default the movie editor): its particle nearest
+        the middle of it, or the particles within group_radius of that; else None. look: the
         mode's (default the movie's): sinks it does not draw are not picked.
         """
         sink = self.pick_sink(state, w, h, x, y, look=look)
         method = self.pick_method(look)
         if sink is not None or method not in ("particle", "group"):
             return sink
-        if sample is None:
-            idx = self.path.dumps.index(self.proxy_path) if self.proxy_path in self.path.dumps else None
-            sample = (self.sample, self.weight, idx)
-        pos, weight, dump = sample
-        if pos is None or dump is None:
+        owner, layer = owner or self, self.pick_layer(look)
+        s = {"pos": owner.sample, "weight": owner.weight} if layer == MAIN_LAYER else owner.layer_samples.get(layer)
+        if s is None or s["pos"] is None or owner.proxy_path not in self.path.dumps:
             return None
+        pos, weight, dump = s["pos"], s["weight"], self.path.dumps.index(owner.proxy_path)
         if method == "group":
             r = self.group_radius(state) / self.pc_per_unit()
         else:  # PICK_PIXELS around the ray at the distance of the camera's target
@@ -967,7 +1006,7 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
         c = pick_center(pos, weight, *ray(state, x, y, w, h), r, start=start)
         if c is None:
             return None
-        t = make_target(method, self.main_layer(), dump, c, self.group_radius(state))
+        t = make_target(method, self.main_layer() if layer == MAIN_LAYER else layer, dump, c, self.group_radius(state))
         key = target_key(t)
         self.targets[key] = t
         self.path.targets[key] = t
@@ -1250,7 +1289,7 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
             self._use_sample({"pos": msg["sample"], "weight": msg["weight"], "size": None, "code": msg["meta"].get("units")}, msg["meta"]["path"])  # no fast reader for it
         m = self.meta
         self.statusBar().showMessage(
-            f"loaded {os.path.basename(m['path'])}: {m['npart']} particles, {len(self.sinks['id'])} sinks, "
+            f"loaded {os.path.basename(m['path'])}: {m['npart']} {'cells' if m['kind'] == 'amr' else 'particles'}, {len(self.sinks['id'])} sinks, "
             f"{time_label(m['time'], m['units'], self.units)} ({m['load_time']:.1f} s)",
             8000,
         )
@@ -1344,7 +1383,7 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
 
     def add_dumps(self):
         files, _ = QtWidgets.QFileDialog.getOpenFileNames(
-            self, "Select Phantom dumps (in time order), or a camera path (.json)", os.getcwd()
+            self, "Select simulation dumps (RAMSES: any file of an output), or a camera path (.json)", os.getcwd()
         )
         if not files:
             return
@@ -1355,7 +1394,22 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
                 return
             self.open_path(paths[0])
             return
-        self.path.dumps = sorted(os.path.abspath(f) for f in files)
+        self.set_dumps(sorted({d for f in files for d in find_dumps(os.path.abspath(f))}))
+
+    def add_dump_folder(self):
+        """The dumps of a run from its folder (or one dump, for a code that writes it as a folder)."""
+        folder = QtWidgets.QFileDialog.getExistingDirectory(self, "The folder of the simulation dumps", os.getcwd())
+        if not folder:
+            return
+        dumps = find_dumps(os.path.abspath(folder))
+        if not dumps:
+            QtWidgets.QMessageBox.warning(self, "plouf", f"No simulation dump plouf can read in {folder}.")
+            return
+        self.set_dumps(dumps)
+
+    def set_dumps(self, dumps):
+        """Explore these dumps, in this order (time)."""
+        self.path.dumps = dumps
         self.ensure_tracks()
         self.ensure_proxy()
         self.commit()
@@ -1494,18 +1548,19 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
 
 
 def expand_dumps(items):
+    """The dumps of the command line: files, globs, folders of dumps."""
     out = []
     for it in items or []:
-        g = sorted(glob.glob(it))
-        out += g if g else [it]
+        for f in sorted(glob.glob(it)) or [it]:
+            out += find_dumps(f) or [f]  # (a folder without dumps: the error is about it)
     return [os.path.abspath(f) for f in out]
 
 
 def main():
     ap = argparse.ArgumentParser(
-        prog="plouf", description="plouf: explore Phantom dumps and make movies of them, rendered with shamrock (or numpy)"
+        prog="plouf", description="plouf: explore simulation dumps (Phantom, RAMSES) and make movies of them"
     )
-    ap.add_argument("dumps", nargs="*", help="Phantom dumps in time order (globs accepted, e.g. 'esc_00*')")
+    ap.add_argument("dumps", nargs="*", help="simulation dumps in time order (globs accepted, e.g. 'esc_00*'), or their folder")
     ap.add_argument("--path", help="camera path JSON to open in the movie editor (created on save if missing)")
     ap.add_argument("--sycl", default="0:0", help="shamrock sycl config (default 0:0)")
     ap.add_argument(
