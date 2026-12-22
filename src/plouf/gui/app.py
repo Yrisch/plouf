@@ -16,10 +16,12 @@ plouf main window, two modes (Mode menu, Ctrl+1 / Ctrl+2):
 The modes are independent (each its own camera and look); they share the dumps, the
 proxy samples, the sink tracks and the render process.
 
-Movie editor layout
-    left    world view: whole simulation, camera path, keyframe cameras (drag handles)
-    right   viewfinder: what the camera sees (instant particle proxy, then shamrock render)
-    bottom  timeline (keyframes, simulation dump track, playhead) + inspectors
+Layout, the same in both modes (frame.py)
+    top     the tools: axis views, orthographic, slice, fov and distance, save (movie: the keys)
+    middle  the view; movie: the viewfinder (what the camera sees), the world view (whole simulation,
+            camera path, keyframe cameras, drag handles) in its corner, or the reverse (inset.py)
+    bottom  the dumps; movie: the timeline (keyframes, simulation dump track, playhead)
+    right   the side panel, in sections
 
 Viewfinder controls (click it first to give it focus)
     LMB drag         orbit around the target          wheel        dolly toward target
@@ -52,7 +54,7 @@ import time
 
 import numpy as np
 from PyQt6 import QtCore, QtGui, QtWidgets
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import QTimer
 from PyQt6.QtGui import QColor
 
 from ..constants import DEFAULT_CODE_UNITS, GROUP_RADIUS_FRAC, PC_CM
@@ -62,14 +64,19 @@ from ..path.track.sinks import cache_path, split_sinks
 from ..path.track import PICK_PIXELS, is_sink, make_target, methods_for, pick_center, target_key, target_method
 from ..path.camera import ZNEAR, CamState, project, ray
 from ..path.campath import CameraPath, layer_look, layer_looks, make_orbit
-from ..render.compose import save_png
-from ..render.proxy import splat_column
+from ..render.figure import FORMATS
+from ..render.legend import make_legend
 from ..render.stars import StarLight, star_exposure
 from ..scenes import ENGINES, drawable_kinds
-from .inspectors import CameraInspector, MovieInspector, OrbitDialog, RenderDialog, TrackingPanel
+from .author import Author
+from .frame import ViewTools, build_frame
+from .inset import InsetViews
+from .inspectors import OrbitDialog, RenderDialog
 from .keymaps import KEYMAPS, keymap_hint
+from .livecamera import LiveCamera, fit_clim, sample_entries, set_layer_clim, set_scale
+from .moviepanel import MoviePanel
 from .qtutil import np_to_qimage
-from .timeline import Timeline
+from .timeline import TimeBar
 from .viewfinder import Viewfinder
 from ..data.quantities import COLUMN_DIMS, DENSITY_DIMS, dims_of
 from ..data.quantities import display as quantity_display
@@ -80,18 +87,19 @@ from ..data.units import describe as describe_units
 from ..data.units import detect as detect_units
 from ..data.units import migrate_quantity_ranges, time_label, unit_cgs, unit_label
 from ..data.units import normalize as normalize_units
-from .viewmode import ViewMode, fit_clim, refit_ranges, sample_entries, set_layer_clim, set_scale
+from .viewmode import ViewMode
 from .workers import TargetBuilder, RenderClient, ProxyBridge, TracksBuilder
 from .worldview import WorldView
 
 SRC = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # holds the plouf package
 
 
-class Editor(QtWidgets.QMainWindow):
+class Editor(LiveCamera, QtWidgets.QMainWindow):
     def __init__(self, args):
         super().__init__()
         self.args = args
         self.settings = QtCore.QSettings("plouf", "plouf")
+        self.author = Author(self.settings)
         self.keyboard = args.keyboard or self.settings.value("keyboard", "qwerty")
         if self.keyboard not in KEYMAPS:
             self.keyboard = "qwerty"
@@ -101,7 +109,7 @@ class Editor(QtWidgets.QMainWindow):
             self.path = CameraPath.load(args.path)
             self.path_file = args.path
         else:
-            self.path = CameraPath()
+            self.path = CameraPath(look=self.author.new_look())
             self.path_file = args.path
         dumps = expand_dumps(args.dumps)
         if dumps:
@@ -113,7 +121,7 @@ class Editor(QtWidgets.QMainWindow):
         self.live = CamState(pos=[0, -40, 15], target=[0, 0, 0], up=[0, 0, 1])
         self.live_dirty = False
         self.sample = None
-        self.layer_samples = {}  # name -> sample of the other layers drawn, with the gas's (viewmode.sample_entries)
+        self.layer_samples = {}  # name -> sample of the other layers drawn, with the gas's (livecamera.sample_entries)
         self.sample_values = {}  # the gas sample's quantity values, if it is drawn as one
         self._fit_default = set()  # layers just ticked whose default Σ range waits for their sample
         self._fit_quantity = set()  # layers drawn as another quantity whose scale and range wait for their sample
@@ -128,12 +136,11 @@ class Editor(QtWidgets.QMainWindow):
         self._proxy_bridge.ready.connect(self.on_proxy_ready)
         self._prefetch_key = None
         self._sink_cache = (None, None)
-        self.preview_width = 320
+        self.preview_width = 640
         self.preview_img = None
         self.preview_info = {}
         self.preview_key = None
         self.pending = {}
-        self.exports = {}
         self.playing = False
         self._play_stop = None  # time where play_to_next_key stops
         self.movie_proc = None
@@ -158,9 +165,11 @@ class Editor(QtWidgets.QMainWindow):
         self.render_client = RenderClient(args.sycl, args.sample, getattr(args, "engine", None) or "auto")
         self.render_client.loaded.connect(self.on_loaded)
         self.render_client.frame.connect(self.on_frame)
+        self.render_client.saved.connect(self.on_saved)
         self.render_client.error.connect(self.on_error)
         self.render_client.status.connect(lambda m: self.statusBar().showMessage(m, 5000))
 
+        self._set_palette()
         self._build_ui()
         self.render_client.frame.connect(self.viewmode.on_frame)
         self.render_client.error.connect(self.viewmode.on_error)
@@ -189,76 +198,44 @@ class Editor(QtWidgets.QMainWindow):
 
     # ------------------------------------------------------------------ ui
 
+    @staticmethod
+    def _set_palette():
+        """The dark colours. Before any widget is made: those with a style sheet keep the palette they are made with."""
+        pal = QtGui.QPalette()
+        for role, col in (
+            (QtGui.QPalette.ColorRole.Window, QColor(36, 37, 43)),
+            (QtGui.QPalette.ColorRole.WindowText, QColor(220, 220, 225)),
+            (QtGui.QPalette.ColorRole.Base, QColor(26, 27, 32)),
+            (QtGui.QPalette.ColorRole.AlternateBase, QColor(40, 41, 48)),
+            (QtGui.QPalette.ColorRole.Text, QColor(220, 220, 225)),
+            (QtGui.QPalette.ColorRole.PlaceholderText, QColor(140, 140, 150)),
+            (QtGui.QPalette.ColorRole.Button, QColor(48, 49, 56)),
+            (QtGui.QPalette.ColorRole.ButtonText, QColor(220, 220, 225)),
+            (QtGui.QPalette.ColorRole.Highlight, QColor(70, 120, 200)),
+            (QtGui.QPalette.ColorRole.HighlightedText, QColor(255, 255, 255)),
+            (QtGui.QPalette.ColorRole.ToolTipBase, QColor(48, 49, 56)),
+            (QtGui.QPalette.ColorRole.ToolTipText, QColor(220, 220, 225)),
+        ):
+            pal.setColor(role, col)
+        QtWidgets.QApplication.instance().setPalette(pal)
+
     def _build_ui(self):
         self.resize(1600, 980)
         self.world = WorldView(self)
         self.viewfinder = Viewfinder(self)
-        self.timeline = Timeline(self)
-        self.cam_insp = CameraInspector(self)
-        self.tracking = TrackingPanel(self, self, lambda: self.path.look)
-        self.movie_insp = MovieInspector(self)
-
-        split = QtWidgets.QSplitter(Qt.Orientation.Horizontal)
-        split.addWidget(self.world)
-        split.addWidget(self.viewfinder)
-        split.setSizes([700, 900])
-
-        play_row = QtWidgets.QHBoxLayout()
-        self.play_btn = QtWidgets.QPushButton("▶")
-        self.play_btn.setFixedWidth(40)
-        self.play_btn.setToolTip("play / pause (Space)")
-        self.play_btn.clicked.connect(self.toggle_play)
-        play_row.addWidget(self.play_btn)
-        for text, fn, tip in (
-            ("▶┆◆", self.play_to_next_key, "play until the next keyframe (Shift+Space)"),
-            ("⏮", lambda: self.set_time(0), "go to the start (Home)"),
-            ("◆◀", self.prev_key, "jump to the previous keyframe (PgUp)"),
-            ("▶◆", self.next_key, "jump to the next keyframe (PgDown)"),
-            ("⏭", lambda: self.set_time(self.path.duration), "go to the end (End)"),
-        ):
-            b = QtWidgets.QPushButton(text)
-            b.setFixedWidth(48 if len(text) > 2 else 40)
-            b.setToolTip(tip)
-            b.clicked.connect(fn)
-            play_row.addWidget(b)
-        play_row.addWidget(self.timeline, 1)
-
-        def scrolled(w):  # panels taller than their room scroll (as in the view mode)
-            sa = QtWidgets.QScrollArea()
-            sa.setWidget(w)
-            sa.setWidgetResizable(True)
-            sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-            sa.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
-            return sa
-
-        bottom = QtWidgets.QSplitter(Qt.Orientation.Horizontal)
-        left = QtWidgets.QWidget()
-        lv = QtWidgets.QVBoxLayout(left)
-        lv.setContentsMargins(0, 0, 0, 0)
-        lv.addWidget(self.cam_insp)
-        lv.addWidget(self.tracking)
-        lv.addStretch(1)
-        bottom.addWidget(scrolled(left))
-        bottom.addWidget(scrolled(self.movie_insp))
-        bottom.setStretchFactor(0, 3)
-        bottom.setStretchFactor(1, 2)
-
-        top = QtWidgets.QWidget()
-        tv = QtWidgets.QVBoxLayout(top)
-        tv.setContentsMargins(0, 0, 0, 0)
-        tv.addWidget(split, 1)
-        tv.addLayout(play_row)
-        vsplit = QtWidgets.QSplitter(Qt.Orientation.Vertical)  # the views and the panels share the height, resizable
-        vsplit.addWidget(top)
-        vsplit.addWidget(bottom)
-        vsplit.setStretchFactor(0, 3)
-        vsplit.setStretchFactor(1, 2)
-        vsplit.setCollapsible(0, False)
-
+        self.tools = ViewTools(self, self)
+        self.key_button, self.delete_button, _ = self.tools.add_tools(
+            ("◆ Key", "key the camera at the playhead (K); lit: the playhead is on a key, which every edit changes", self.key_current),
+            ("Delete key", "delete the key at the playhead (Del)", lambda: self.delete_key(self.key_index())),
+            ("Orbit…", "insert an orbit from this camera", self.insert_orbit),
+        )
+        self.key_button.setCheckable(True)
+        self.time_bar = TimeBar(self)
+        self.timeline = self.time_bar.timeline
+        self.panel = MoviePanel(self)
+        self.views = InsetViews(("Camera view", self.viewfinder), ("World view", self.world), "movie/inset")
         self.movie_page = QtWidgets.QWidget()
-        v = QtWidgets.QVBoxLayout(self.movie_page)
-        v.setContentsMargins(4, 4, 4, 4)
-        v.addWidget(vsplit, 1)
+        self.side = build_frame(self.movie_page, self.tools, self.views, self.time_bar, self.panel, "movie")
         self.viewmode = ViewMode(self)
         self.stack = QtWidgets.QStackedWidget()
         self.stack.addWidget(self.viewmode)
@@ -269,9 +246,9 @@ class Editor(QtWidgets.QMainWindow):
         self.progress.setMaximumWidth(260)
         self.progress.hide()
         self.statusBar().addPermanentWidget(self.progress)
+        self.show_status_bar()
+        self.statusBar().messageChanged.connect(lambda _: (self.viewmode.canvas.update(), self.viewfinder.update()))
 
-        tb = self.toolbar = self.addToolBar("main")
-        tb.setMovable(False)
         menu = self.menuBar()
         fm = menu.addMenu("&File")
         mm = menu.addMenu("&Mode")
@@ -307,39 +284,36 @@ class Editor(QtWidgets.QMainWindow):
 
         self.movie_actions = []  # enabled in the movie editor only
 
-        def act(menu_, text, fn, shortcut=None, toolbar=False, movie=True):
+        def act(menu_, text, fn, shortcut=None, movie=True):
             a = QtGui.QAction(text, self)
             a.triggered.connect(fn)
             if shortcut:
                 a.setShortcut(QtGui.QKeySequence(shortcut))
             menu_.addAction(a)
-            if toolbar:
-                tb.addAction(a)
             if movie:
                 self.movie_actions.append(a)
             return a
 
         act(fm, "New path", self.new_path)
-        act(fm, "Open path…", self.open_path, "Ctrl+O", True, movie=False)
-        act(fm, "Save path", self.save_path, "Ctrl+S", True)
+        act(fm, "Open path…", self.open_path, "Ctrl+O", movie=False)
+        save = [act(fm, "Save path", self.save_path, "Ctrl+S")]
         act(fm, "Save path as…", self.save_path_as, "Ctrl+Shift+S")
         fm.addSeparator()
-        act(fm, "Set simulation dumps…", self.add_dumps, None, True, movie=False)
+        act(fm, "Set simulation dumps…", self.add_dumps, movie=False)
         fm.addSeparator()
         act(fm, "Quit", self.close, "Ctrl+Q", movie=False)
-        tb.addSeparator()
         act(em, "Undo", self.undo, "Ctrl+Z")
         act(em, "Redo", self.redo, "Ctrl+Shift+Z")
         em.addSeparator()
-        act(em, "Key camera at playhead", self.key_current, "K", True)
+        act(em, "Key camera at playhead", self.key_current, "K")
         act(em, "Delete key at playhead", lambda: self.delete_key(self.key_index()), "Del")
-        act(em, "Insert orbit…", self.insert_orbit, None, True)
+        act(em, "Insert orbit…", self.insert_orbit)
         act(em, "Segment duration at playhead…", lambda: self.ask_segment_duration(self.path.segment_at(self.t)), "Ctrl+T")
         act(em, "Reset live camera to path", self.reset_live, "Esc")
-        tb.addSeparator()
         act(rm, "Render preview now", self.request_refine, "Ctrl+R")
-        act(rm, "Export current frame (full res)…", self.export_frame, "Ctrl+E", True)
-        act(rm, "Render movie…", self.render_movie, None, True)
+        save.append(act(rm, "Export current frame (full res)…", self.export_frame, "Ctrl+E"))
+        save.append(act(rm, "Render movie…", self.render_movie))
+        self.tools.save.menu().addActions(save)
         act(rm, "Stop movie render", self.stop_movie)
 
         self.movie_shortcuts = []
@@ -357,23 +331,6 @@ class Editor(QtWidgets.QMainWindow):
             s.activated.connect(fn)
             self.movie_shortcuts.append(s)
 
-        pal = QtGui.QPalette()
-        for role, col in (
-            (QtGui.QPalette.ColorRole.Window, QColor(36, 37, 43)),
-            (QtGui.QPalette.ColorRole.WindowText, QColor(220, 220, 225)),
-            (QtGui.QPalette.ColorRole.Base, QColor(26, 27, 32)),
-            (QtGui.QPalette.ColorRole.AlternateBase, QColor(40, 41, 48)),
-            (QtGui.QPalette.ColorRole.Text, QColor(220, 220, 225)),
-            (QtGui.QPalette.ColorRole.Button, QColor(48, 49, 56)),
-            (QtGui.QPalette.ColorRole.ButtonText, QColor(220, 220, 225)),
-            (QtGui.QPalette.ColorRole.Highlight, QColor(70, 120, 200)),
-            (QtGui.QPalette.ColorRole.HighlightedText, QColor(255, 255, 255)),
-            (QtGui.QPalette.ColorRole.ToolTipBase, QColor(48, 49, 56)),
-            (QtGui.QPalette.ColorRole.ToolTipText, QColor(220, 220, 225)),
-        ):
-            pal.setColor(role, col)
-        QtWidgets.QApplication.instance().setPalette(pal)
-
     def set_mode(self, mode):
         """Show the view / navigate mode ("view") or the movie editor ("movie")."""
         if mode == self.mode:
@@ -385,6 +342,10 @@ class Editor(QtWidgets.QMainWindow):
         self.mode = mode
         movie = mode == "movie"
         self.mode_actions[mode].setChecked(True)
+        fixed, free = QtWidgets.QSizePolicy.Policy.Preferred, QtWidgets.QSizePolicy.Policy.Ignored
+        for page, shown in ((self.movie_page, movie), (self.viewmode, not movie)):
+            policy = fixed if shown else free  # the smallest window is that of the mode shown, not of both
+            page.setSizePolicy(policy, policy)
         self.stack.setCurrentWidget(self.movie_page if movie else self.viewmode)
         for a in self.movie_actions:
             a.setEnabled(movie)
@@ -394,7 +355,6 @@ class Editor(QtWidgets.QMainWindow):
             m.menuAction().setVisible(movie)
         self.viewmode.set_enabled(not movie)
         self.nav_menu.menuAction().setVisible(not movie)
-        self.toolbar.setVisible(movie)
         if movie:
             self.refresh_all()
             self.viewfinder.setFocus()
@@ -402,11 +362,17 @@ class Editor(QtWidgets.QMainWindow):
         else:
             self.viewmode.activate()
 
+    def show_status_bar(self):
+        """The status bar, only while a movie renders (its progress); else its messages are written on the view (Viewfinder)."""
+        self.statusBar().setVisible(not self.progress.isHidden())
+
     def refresh_all(self):
         self.update_proxy()
-        self.cam_insp.refresh()
-        self.tracking.refresh()
-        self.movie_insp.refresh()
+        self.tools.set_state(self.live)
+        on_key = self.key_index() is not None
+        self.key_button.setChecked(on_key)
+        self.delete_button.setEnabled(on_key)
+        self.panel.refresh()
         self.world.update()
         self.viewfinder.update()
         self.timeline.update()
@@ -415,6 +381,11 @@ class Editor(QtWidgets.QMainWindow):
         self.setWindowTitle(f"plouf — {name}{mod}")
 
     # ------------------------------------------------------------------ state
+
+    @property
+    def look(self):
+        """The movie's look (LiveCamera)."""
+        return self.path.look
 
     def aspect(self):
         return self.path.resolution[0] / self.path.resolution[1]
@@ -448,8 +419,8 @@ class Editor(QtWidgets.QMainWindow):
         if ts:
             self.set_time(ts[0])
 
-    def live_changed(self, from_inspector=False):
-        """The live camera was edited (viewfinder, world view handle, inspector)."""
+    def live_changed(self):
+        """The live camera was edited (viewfinder, world view handle, tools, panel)."""
         i = self.key_index()
         if i is not None:
             self.path.keyframes[i].state = self.live.copy()
@@ -458,12 +429,7 @@ class Editor(QtWidgets.QMainWindow):
         else:
             self.live_dirty = True
         self.refine_timer.start()
-        if from_inspector:
-            self.world.update()
-            self.viewfinder.update()
-            self.timeline.update()
-        else:
-            self.refresh_all()
+        self.refresh_all()
 
     def path_edited(self):
         """Keyframes or path settings changed elsewhere than on the live camera."""
@@ -519,7 +485,7 @@ class Editor(QtWidgets.QMainWindow):
     def _tracks_progress(self, i, n):
         self.tracks_status = f"reading sink trajectories {i}/{n}…"
         self.statusBar().showMessage(self.tracks_status, 2000)
-        self.tracking.refresh()
+        self.panel.tracking.refresh()
 
     def _tracks_done(self, dumps, tr):
         job, self._tracks_job = self._tracks_job, None
@@ -528,7 +494,7 @@ class Editor(QtWidgets.QMainWindow):
         if isinstance(tr, Exception):
             self.tracks_status = f"cannot read sinks: {tr}"
             self.statusBar().showMessage(self.tracks_status, 10000)
-            self.tracking.refresh()
+            self.panel.tracking.refresh()
             return
         self.tracks, self.tracks_dumps = tr, dumps
         if tuple(self.path.dumps) == dumps:
@@ -560,7 +526,7 @@ class Editor(QtWidgets.QMainWindow):
 
     def tracking_changed(self):
         """The method or the group radius changed (TrackingPanel)."""
-        self.tracking.refresh()
+        self.panel.tracking.refresh()
         self.viewmode.panel.tracking.refresh()
 
     def _attach_targets(self):
@@ -613,7 +579,7 @@ class Editor(QtWidgets.QMainWindow):
     def _target_progress(self, key, i, n):
         if key in self._target_jobs:
             self.target_status[key] = f"reading its track {i}/{n}…"
-            self.tracking.refresh()
+            self.panel.tracking.refresh()
             self.viewmode.panel.tracking.refresh()
 
     def _target_done(self, dumps, key, tr):
@@ -635,7 +601,7 @@ class Editor(QtWidgets.QMainWindow):
             self.path.set_target_track(key, tr)
             self.statusBar().showMessage(f"{target_method(key)} track read: {tr.describe(self.live.dump)}", 5000)
         self.path_edited()
-        self.viewmode.panel.refresh()
+        self.viewmode.refresh()
 
     def main_layer(self):
         """The layer of the instant views' sample (the gas), where particles and groups are picked."""
@@ -700,6 +666,24 @@ class Editor(QtWidgets.QMainWindow):
         """The display units, the path's (shared by both modes): only for showing numbers."""
         return normalize_units(self.path.look.get("units"))
 
+    def dump_time(self, i):
+        """Dump i's time [code units], None if not known yet."""
+        tr, m = self.path.tracks, self.meta
+        if tr is not None and i < tr.ndump:
+            return tr.time[i]
+        return m["time"] if m and m["path"] == self.path.dumps[i] else None
+
+    def dump_time_text(self, i, digits=2):
+        """ "t = 5.24 Myr": dump i's time in the display units, None if not known yet."""
+        t, code = self.dump_time(i), self.code_units()
+        return None if t is None or code is None else time_label(t, code, self.units, digits)
+
+    def legend(self, state, look=None):
+        """What the overlays write on the instant views of a camera (as FrameRenderer.render's); look: the mode's (default the movie's)."""
+        i = self.path.dump_index(state)
+        names = [n for n, _ in self.dump_layers()]
+        return make_legend(state, look or self.path.look, self.code_units(), None if i is None else self.dump_time(i), self.layer_display, names)
+
     def length_text(self, x, digits=4):
         """ "1.52 pc": a length in code units in the display length unit."""
         code = self.code_units()
@@ -740,7 +724,7 @@ class Editor(QtWidgets.QMainWindow):
         self.path_edited()
         self.commit()
         self.update_units_menu()
-        self.viewmode.panel.refresh()
+        self.viewmode.refresh()
         self.statusBar().showMessage(f"units: {describe_units(self.units)}", 4000)
 
     def build_units_menu(self, um):
@@ -979,7 +963,8 @@ class Editor(QtWidgets.QMainWindow):
             r = self.group_radius(state) / self.pc_per_unit()
         else:  # PICK_PIXELS around the ray at the distance of the camera's target
             r = 2 * state.distance * np.tan(np.radians(state.fov) / 2) * PICK_PIXELS / h
-        c = pick_center(pos, weight, state.pos, ray(state, x, y, w, h), r)
+        start = -np.inf if state.ortho else 0.0  # orthographic: nothing is behind the camera
+        c = pick_center(pos, weight, *ray(state, x, y, w, h), r, start=start)
         if c is None:
             return None
         t = make_target(method, self.main_layer(), dump, c, self.group_radius(state))
@@ -1118,14 +1103,6 @@ class Editor(QtWidgets.QMainWindow):
         self._fit_defaults()
         self.commit()
 
-    def set_slice(self, on):
-        """The live camera (the key under the playhead) as a slice or not, switched at it; its ranges refitted."""
-        self.live.slice = bool(on)
-        nx, ny = self.preview_size(cap=320)
-        refit_ranges(self, self.path.look, self.live, nx, ny)
-        self.live_changed()
-        self.commit()
-
     def first_shown(self, name):
         """A layer ticked for the first time: the movie's default Σ range of it fitted when its sample is there."""
         self._fit_default.add(name)
@@ -1203,7 +1180,7 @@ class Editor(QtWidgets.QMainWindow):
         if self.playing:
             self._play_stop = None
         self.playing = not self.playing
-        self.play_btn.setText("⏸" if self.playing else "▶")
+        self.time_bar.set_playing(self.playing)
         if self.playing:
             if self.t >= self.path.duration - 1e-6:
                 self.set_time(0)
@@ -1219,7 +1196,7 @@ class Editor(QtWidgets.QMainWindow):
         if stop is not None and t >= stop:  # reached the keyframe: land exactly on it
             self._play_stop = None
             self.playing = False
-            self.play_btn.setText("▶")
+            self.time_bar.set_playing(False)
             self.play_timer.stop()
             self.set_time(stop)
             return
@@ -1280,12 +1257,6 @@ class Editor(QtWidgets.QMainWindow):
         self.refresh_all()
 
     def on_frame(self, msg):
-        if msg.get("keep"):
-            fname = self.exports.pop(msg["id"], None)
-            if fname:
-                save_png(msg["rgb"], fname)
-                self.statusBar().showMessage(f"saved {fname} ({msg['info'].get('total', 0):.1f} s)", 8000)
-            return
         key = self.pending.pop(msg["id"], None)
         if key is None:
             return
@@ -1302,24 +1273,37 @@ class Editor(QtWidgets.QMainWindow):
         self.statusBar().showMessage("render error: " + msg["msg"].strip().splitlines()[-1], 15000)
 
     def export_frame(self):
-        if not self.path.dumps:
-            return
-        fname, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Export frame", f"frame_{int(round(self.t * self.path.fps)):05d}.png", "PNG (*.png)")
+        if self.path.dumps:
+            name = f"frame_{int(round(self.t * self.path.fps)):05d}.png"
+            self.export_image("Export frame", name, self, self.path.dump_path(self.live), self.path.look, *self.path.resolution)
+
+    def export_image(self, title, name, owner, dump, look, nx, ny, state=None, figure=None):
+        """
+        Ask for a file name and have the render process write the view of owner there (a mode:
+        its live camera, or state, and its exposure); figure: as a scientific figure with these options (render/figure.py).
+        """
+        formats = ("png",) if figure is None else FORMATS
+        fname, kind = QtWidgets.QFileDialog.getSaveFileName(self, title, name, ";;".join(f"{f.upper()} (*.{f})" for f in formats))
         if not fname:
             return
-        nx, ny = self.path.resolution
-        rid = self.render_client.request(
-            self.live, self.path.dump_path(self.live), nx, ny, self.path.look, keep=True, exposure=self.live_exposure(nx, ny),
-            fmt=self.dump_format(),
-        )
-        self.exports[rid] = fname
-        self.statusBar().showMessage(f"rendering {nx}×{ny} frame…")
+        ext = os.path.splitext(fname)[1][1:].lower()
+        if not ext or (figure is not None and ext not in formats):  # no format in the name: the one chosen in the dialog
+            fname += "." + next((f for f in formats if f"*.{f}" in kind), formats[0])
+            if os.path.exists(fname):  # the dialog did not ask about this one
+                self.statusBar().showMessage(f"not saved: {fname} already exists", 8000)
+                return
+        self.render_client.request(state or owner.live, dump, nx, ny, look, save=fname, exposure=owner.live_exposure(nx, ny),
+                                   fmt=self.dump_format(), figure=figure)  # fmt: skip
+        self.statusBar().showMessage(f"rendering {nx}×{ny} image…")
+
+    def on_saved(self, msg):
+        self.statusBar().showMessage(f"saved {msg['file']} ({msg['info'].get('total', 0):.1f} s)", 8000)
 
     # ------------------------------------------------------------------ files
 
     def new_path(self):
         dumps = self.path.dumps
-        self.path = CameraPath(dumps=dumps)
+        self.path = CameraPath(dumps=dumps, look=self.author.new_look())
         self.ensure_tracks()
         self.path_file = None
         self.live_dirty = True
@@ -1454,6 +1438,7 @@ class Editor(QtWidgets.QMainWindow):
         self.progress.setRange(0, dlg.last.value() + 1 - dlg.first.value())
         self.progress.setValue(0)
         self.progress.show()
+        self.show_status_bar()
         self.movie_proc.start(sys.executable, cmd)
         self.statusBar().showMessage("movie render started: " + " ".join(cmd), 8000)
 
@@ -1470,7 +1455,8 @@ class Editor(QtWidgets.QMainWindow):
 
     def _movie_done(self, code, status):
         self.progress.hide()
-        self.statusBar().showMessage(f"movie render finished (exit code {code})", 0)
+        self.show_status_bar()
+        self.statusBar().showMessage(f"movie render finished (exit code {code})", 15000)
         self.movie_proc = None
 
     def stop_movie(self):

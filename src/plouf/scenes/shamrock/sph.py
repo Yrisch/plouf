@@ -15,7 +15,7 @@ import time
 import numpy as np
 
 from ...constants import MSUN_G, MYR_S, PC_CM
-from ...data.quantities import COLUMN_DIMS
+from ...data.quantities import COLUMN_DIMS, display
 from ...data.units import code_cgs
 from ...path.camera import ZNEAR
 from .. import alive_sinks, scene_meta
@@ -120,6 +120,10 @@ class ShamrockSPHScene:
     def plane_cgs(self, layer=None, quantity=None, slice=False):
         """cgs value of the unit of column()'s map: a code column density (no quantities, no slices here)."""
         return code_cgs(COLUMN_DIMS, self.code_units)
+
+    def display(self, layer=None, quantity=None, units=None, slice=False):
+        """(unit label, cgs value of the display unit) of column()'s map: a column density."""
+        return display(None, None, units, self.code_units)
 
     def column_to_points(self, origin, pts, state=None, check=None):
         """Gas column [Msun/pc^2] between origin and each point (two half-line integrals; state unused)."""

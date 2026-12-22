@@ -30,6 +30,7 @@ class StubRenderClient(QtCore.QObject):
 
     loaded = pyqtSignal(object)
     frame = pyqtSignal(object)
+    saved = pyqtSignal(object)
     error = pyqtSignal(object)
     status = pyqtSignal(str)
     cancelled = pyqtSignal(object)
@@ -42,9 +43,9 @@ class StubRenderClient(QtCore.QObject):
         self.tracks_path = None
         self.name = "stub"
 
-    def request(self, state, dump, nx, ny, look, keep=False, exposure=None, fmt=None):
-        self.requests.append(dict(state=state.to_dict(), dump=dump, nx=nx, ny=ny, look=dict(look), keep=keep, exposure=exposure,
-                                  fmt=fmt))  # fmt: skip
+    def request(self, state, dump, nx, ny, look, save=None, exposure=None, fmt=None, figure=None):
+        self.requests.append(dict(state=state.to_dict(), dump=dump, nx=nx, ny=ny, look=dict(look), save=save, exposure=exposure,
+                                  fmt=fmt, figure=figure))  # fmt: skip
         return len(self.requests)
 
     def answer(self, i=-1):
@@ -52,7 +53,11 @@ class StubRenderClient(QtCore.QObject):
         r = self.requests[i]
         rid = len(self.requests) + i + 1 if i < 0 else i + 1
         rgb = np.zeros((r["ny"], r["nx"], 3), np.uint8)
-        self.frame.emit({"id": rid, "rgb": rgb, "info": {"total": 0.1, "engine": "stub"}, "keep": r["keep"]})
+        info = {"total": 0.1, "engine": "stub"}
+        if r["save"]:
+            self.saved.emit({"id": rid, "file": r["save"], "info": info})  # (written by the render process: test_native_sph.py)
+        else:
+            self.frame.emit({"id": rid, "rgb": rgb, "info": info})
 
     def cancel(self):
         self.cancels += 1
@@ -81,8 +86,10 @@ def wait(app, cond, tmax=20.0):
 
 def make_editor(qapp, sim, monkeypatch, path=None):
     from plouf.gui import app as gui_app
+    from plouf.gui import author
 
     monkeypatch.setattr(gui_app, "RenderClient", StubRenderClient)
+    monkeypatch.setattr(author, "system_name", lambda: "A. Tester")
     args = argparse.Namespace(dumps=sim.dumps, path=path, sycl="0:0", sample=1000, keyboard="qwerty", format=None,
                               proxy_cache=100, engine="auto")  # fmt: skip
     ed = gui_app.Editor(args)
@@ -219,26 +226,151 @@ def test_axis_gizmo_reorients_the_world_view(qapp, editor):
 
 
 def test_movie_panel_edits_the_look(editor):
-    editor.movie_insp.checks["star_psf"].setChecked(False)
-    editor.movie_insp.checks["auto_exposure"].setChecked(True)
+    editor.panel.sink_look.checks["star_psf"].setChecked(False)
+    editor.panel.sink_look.checks["auto_exposure"].setChecked(True)
     assert editor.path.look["star_psf"] is False and editor.path.look["auto_exposure"] is True
     editor.request_refine()
     assert editor.render_client.requests[-1]["look"]["star_psf"] is False
-    assert not editor.movie_insp.spike.isEnabled()  # spikes are part of the PSF
-    editor.movie_insp.checks["star_psf"].setChecked(True)
-    editor.movie_insp.spike.setValue(22.5)
+    assert not editor.panel.sink_look.spike.isEnabled()  # spikes are part of the PSF
+    editor.panel.sink_look.checks["star_psf"].setChecked(True)
+    editor.panel.sink_look.spike.setValue(22.5)
     assert editor.path.look["spike_angle"] == 22.5
-    editor.movie_insp.glow.setValue(0.4)
+    editor.panel.sink_look.glow.setValue(0.4)
     assert editor.path.look["glow_gamma"] == 0.4
-    editor.movie_insp.label.setValue(60)
-    assert editor.path.look["label_size"] == 60
-    editor.movie_insp.checks["time_label"].setChecked(False)
-    assert not editor.movie_insp.label.isEnabled()
+
+
+def test_overlays_box_edits_the_look_in_both_modes(qapp, viewer):
+    """The same box in both modes, each on its own look; the instant views draw what it says."""
+    ed = viewer.ed
+    for box, look in ((viewer.panel.overlays, lambda: viewer.look), (ed.panel.overlays, lambda: ed.path.look)):
+        r = box.rows["time"]
+        r["size"].setValue(60)
+        r["anchor"].setCurrentText("top left")
+        r["orientation"].setCurrentText("vertical")
+        r["opacity"].setValue(0.5)
+        assert look()["overlays"]["time"] == {"show": True, "size": 60, "anchor": "top left", "orientation": "vertical", "opacity": 0.5}
+        r["show"].setChecked(False)
+        assert look()["overlays"]["time"]["show"] is False
+    cv = viewer.canvas
+    viewer.look["overlays"]["watermark"]["show"] = False
+    viewer.preview_key = None  # the proxy is shown, not a render
+    assert wait(qapp, lambda: cv.proxy_image() is not None)
+    cv.grab()
+    assert cv._overlays[1] == []
+    viewer.panel.overlays.rows["time"]["show"].setChecked(True)
+    cv.grab()
+    assert len(cv._overlays[1]) == 1
+    drawn = cv._overlays[1]
+    viewer.live.turntable(0.3, 0.1)
+    viewer.live_changed()
+    cv.grab()
+    assert cv._overlays[1] is drawn  # not drawn again for a camera move
+    assert ed.legend(viewer.live).time == viewer.dump_time_text(0, 2)
+
+
+def test_watermark_signs_the_new_looks(qapp, viewer, tmp_path):
+    """On by default with the author's name in both modes; the last one entered is remembered, and saved in the path; older paths have none."""
+    from plouf.gui.author import Author
+
+    ed, box = viewer.ed, viewer.panel.overlays
+    settings = QtCore.QSettings(str(tmp_path / "s.ini"), QtCore.QSettings.Format.IniFormat)
+    ed.author.settings = settings
+    for look in (viewer.look, ed.path.look):
+        w = look["overlays"]["watermark"]
+        assert w["show"] and w["text"] == "A. Tester"
+    box.text.setText("My Group")
+    box.text.editingFinished.emit()
+    assert viewer.look["overlays"]["watermark"]["text"] == "My Group" and ed.path.look["overlays"]["watermark"]["text"] == "A. Tester"
+    assert Author(settings).name() == "My Group"  # another session
+    ed.new_path()
+    assert ed.path.look["overlays"]["watermark"]["text"] == "My Group"
+    f = str(tmp_path / "p.json")
+    ed.path.save(f)
+    settings.clear()
+    ed.saved = ed.history[ed.hpos]
+    ed.open_path(f)
+    assert ed.path.look["overlays"]["watermark"]["text"] == "My Group"  # the path's, whoever opens it
+    # an older path: unticked; ticking it signs it
+    ed.path.look["overlays"]["watermark"].update(show=False, text="")
+    settings.clear()
+    ed.panel.refresh()
+    ed.panel.overlays.rows["watermark"]["show"].setChecked(True)
+    assert ed.path.look["overlays"]["watermark"]["text"] == "A. Tester" == ed.panel.overlays.text.text()
+
+
+def test_system_name(monkeypatch):
+    """git's user, else the account's full name, else its login."""
+    import subprocess
+    from types import SimpleNamespace
+
+    from plouf.gui import author
+
+    def name(git, full="Full Name,room,phone"):
+        def run(*a, **k):
+            if isinstance(git, Exception):
+                raise git
+            return SimpleNamespace(returncode=0 if git else 1, stdout=git)
+
+        monkeypatch.setattr(subprocess, "run", run)
+        monkeypatch.setattr("pwd.getpwnam", lambda u: SimpleNamespace(pw_gecos=full))
+        monkeypatch.setattr("getpass.getuser", lambda: "login")
+        author.system_name.cache_clear()
+        return author.system_name()
+
+    try:
+        assert name("Git Name\n") == "Git Name"
+        assert name("") == "Full Name" == name(FileNotFoundError()) == name(subprocess.TimeoutExpired("git", 2))
+        assert name("", full="") == "login"
+    finally:
+        author.system_name.cache_clear()
+
+
+def test_the_instant_views_and_the_renders_write_the_same_legend(qapp, viewer, sim, monkeypatch):
+    """Editor.legend against FrameRenderer.render's, for the units, a slice and a quantity."""
+    from plouf.render import frame
+    from plouf.scenes import LayerScenes
+
+    ed, vm = viewer.ed, viewer
+    written = []
+    monkeypatch.setattr(frame, "compose", lambda planes, state, look, sinks, stars, legend, shape: written.append(legend))
+    sc = LayerScenes("native")
+    sc.load(sim.dumps[1])
+    ed.path.look["show_sinks"] = vm.look["show_sinks"] = False
+    vm.live.dump = 1.0
+
+    def same():
+        frame.FrameRenderer(sc).render(vm.live, 32, 18, vm.look)
+        assert vm.legend(vm.live) == written[-1]
+        return written[-1]
+
+    a = same()
+    assert a.time == "t = 0.10 Myr" and a.length_unit == "pc" and a.height == pytest.approx(vm.live.frame_height, rel=1e-6)
+    assert [b.label for b in a.colorbars] == ["log Σ [M☉/pc²]"]
+    ed.set_units(length="au", column="g/cm²")
+    b = same()
+    assert b.length_unit == "au" and b.colorbars[0].label == "log Σ [g/cm²]"
+    assert (b.colorbars[0].lo, b.colorbars[0].hi) == pytest.approx(vm.live.clim)  # stored in cgs
+    vm.live.slice = True
+    assert same().colorbars[0].label == "log ρ [g/cm³]"
+    vm.look["layers"]["gas"].update(quantity="density", scale="linear")
+    vm.live.clim = (0.0, 1e-20)
+    c = same().colorbars[0]
+    assert c.label == "density [g/cm³]" and (c.lo, c.hi) == pytest.approx((0.0, 1e-20))
+    vm.look["layers"]["gas"]["show"] = False
+    assert same().colorbars == ()
+
+
+def test_movie_export_goes_through_the_render_process(editor, tmp_path, monkeypatch):
+    f = str(tmp_path / "frame.png")
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: (f, "")))
+    editor.export_frame()
+    r = editor.render_client.requests[-1]
+    assert r["save"] == f and (r["nx"], r["ny"]) == tuple(editor.path.resolution)
 
 
 def test_up_buttons_set_up_exactly(editor):
     editor.live.up = np.array([0.1, 0.2, 0.9])
-    editor.cam_insp._set_up(2)
+    editor.panel.camera._set_up(2)
     np.testing.assert_array_equal(editor.live.up, [0, 0, 1])
 
 
@@ -315,7 +447,7 @@ def test_a_camera_path_picked_in_the_dumps_dialog_is_opened(qapp, editor, sim, t
 def test_starts_in_view_mode(viewer, sim):
     ed = viewer.ed
     assert ed.mode == "view" and ed.stack.currentWidget() is viewer
-    assert ed.toolbar.isHidden() and not ed.movie_menus[0].menuAction().isVisible()
+    assert not ed.movie_menus[0].menuAction().isVisible()
     assert all(not a.isEnabled() for a in ed.movie_actions) and all(not s.isEnabled() for s in ed.movie_shortcuts)
     assert viewer.proxy_path == sim.dumps[0] and viewer.live.dump == 0
     assert ed.sample is None  # the movie editor's proxy is not read until it is shown
@@ -348,7 +480,7 @@ def test_step_through_the_dumps(qapp, viewer, sim):
     assert viewer.dump_index() == 4  # clamped to the last dump
     viewer.actions["first"].trigger()
     assert viewer.dump_index() == 0
-    assert viewer.panel.slider.value() == 0
+    assert viewer.player.slider.value() == 0
 
 
 def test_space_and_b_keys(qapp, viewer):
@@ -395,9 +527,9 @@ def test_follow_a_sink_through_the_dumps(viewer):
 
 
 def test_play_through_the_dumps_stops_at_the_end(qapp, viewer):
-    viewer.panel.rate.setValue(60)
+    viewer.player.rate.setValue(60)
     viewer.actions["play"].trigger()
-    assert viewer.playing and viewer.panel.buttons["play"].text() == "⏸"
+    assert viewer.playing and viewer.player.buttons["play"].symbols == "⏸"
     assert wait(qapp, lambda: not viewer.playing, 10)
     assert viewer.dump_index() == 4
 
@@ -423,7 +555,7 @@ def test_view_renders_and_saves_images(qapp, viewer, sim, tmp_path, monkeypatch)
     viewer.step_dump(2)
     viewer.request_refine()
     r = be.requests[-1]
-    assert r["dump"] == sim.dumps[2] and r["fmt"] == "phantom" and not r["keep"]
+    assert r["dump"] == sim.dumps[2] and r["fmt"] == "phantom" and r["save"] is None
     assert r["nx"] == int(viewer.canvas.width() * viewer.render_scale)
     be.answer()
     assert viewer.preview_valid()
@@ -432,12 +564,130 @@ def test_view_renders_and_saves_images(qapp, viewer, sim, tmp_path, monkeypatch)
 
     f = str(tmp_path / "view.png")
     monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: (f, "")))
-    viewer.panel.width.setValue(320)
+    viewer.panel.export_width.setValue(320)
     viewer.actions["save_image"].trigger()
     r = be.requests[-1]
-    assert r["keep"] and r["nx"] == 320 and r["ny"] == round(320 / viewer.aspect())
+    assert r["save"] == f and r["nx"] == 320 and r["ny"] == round(320 / viewer.aspect())
     be.answer()
-    assert os.path.exists(f)
+    assert f in viewer.ed.statusBar().currentMessage()
+
+
+def test_export_window():
+    """gui/figure.py ExportWindow: grabbed, moved and resized, in the view, square and centred when asked."""
+    from plouf.gui.figure import MIN_SIZE, ExportWindow
+
+    asp = 1.6
+    w = ExportWindow(asp)
+    box = lambda: (w.x - w.w / 2, w.x + w.w / 2, w.y - w.h / 2, w.y + w.h / 2)  # noqa: E731
+    assert w.handle(0, 0, 0.02) == (0, 0) and w.handle(0.64, 0, 0.02) == (1, 0) and w.handle(-0.65, -0.41, 0.02) == (-1, -1)
+    assert w.handle(0.7, 0, 0.02) is None
+    w.resize((1, 1), 0.2, 0.1, asp)
+    assert box() == pytest.approx((-0.64, 0.2, -0.4, 0.1))  # the opposite corner stays
+    w.resize((-1, 0), 5.0, 0.3, asp)
+    assert w.w == MIN_SIZE and box()[1] == pytest.approx(0.2)  # not past the opposite edge
+    w.move(10, 10, asp)
+    assert box()[1] == pytest.approx(asp / 2) and box()[3] == pytest.approx(0.5)  # stays in the view
+    rng = np.random.default_rng(0)
+    for square in (False, True):
+        for centred in (False, True):
+            w.square, w.centred = square, centred
+            w.fit(asp)
+            for _ in range(200):
+                h = tuple(rng.integers(-1, 2, 2))
+                before = box()
+                if h == (0, 0):
+                    w.move(*rng.normal(size=2), asp)
+                else:
+                    w.resize(h, *rng.normal(scale=0.5, size=2), asp)
+                    if not centred:
+                        for i, hd in enumerate(h):
+                            if hd:
+                                k = 2 * i + (0 if hd > 0 else 1)
+                                assert box()[k] == pytest.approx(before[k])
+                x0, x1, y0, y1 = box()
+                assert x0 >= -asp / 2 - 1e-9 and x1 <= asp / 2 + 1e-9 and y0 >= -0.5 - 1e-9 and y1 <= 0.5 + 1e-9
+                assert min(w.w, w.h) >= MIN_SIZE and (not square or w.w == w.h) and (not centred or w.x == w.y == 0)
+    w.fit(0.5)  # the view got narrower
+    assert w.w == w.h <= 0.5
+
+
+def test_scientific_figure(qapp, viewer, sim, tmp_path, monkeypatch):
+    """Opened: orthographic, the window on the view; saved: that window at full resolution; closed: the camera of before."""
+    from PyQt6.QtTest import QTest
+
+    be, box, cv = viewer.ed.render_client, viewer.panel.figure, viewer.canvas
+    before = viewer.live.copy()
+    assert box.isHidden() and not viewer.live.ortho
+    viewer.actions["figure"].trigger()
+    assert box.on and not box.isHidden() and viewer.live.ortho and not viewer.tools.ortho.isEnabled()
+    assert viewer.live.frame_height == pytest.approx(before.frame_height)
+
+    def drag(*pts, button=Qt.MouseButton.LeftButton):
+        p = [QtCore.QPoint(round(cv.width() / 2 + x * cv.height()), round(cv.height() / 2 + y * cv.height())) for x, y in pts]
+        QTest.mousePress(cv, button, pos=p[0])
+        for q in p[1:]:
+            QTest.mouseMove(cv, q)
+        QTest.mouseRelease(cv, button, pos=p[-1])
+
+    w, cam = box.area, viewer.live.copy()
+    drag((w.w / 2, 0.4), (0.3, 0.2))  # its corner
+    assert (w.x + w.w / 2, w.y + w.h / 2) == pytest.approx((0.3, 0.2), abs=0.01)
+    x, y = w.x, w.y
+    drag((x, y), (x + 0.1, y + 0.05))  # its inside
+    assert (w.x, w.y) == pytest.approx((x + 0.1, y + 0.05), abs=0.01)
+    assert viewer.live.same_view(cam)
+    drag((w.x, 0.45), (w.x + 0.1, 0.45), (w.x + 0.2, 0.45))  # out of it: the view turns
+    assert not viewer.live.same_view(cam)
+    assert wait(qapp, lambda: cv.grab() and cv.proxy_ready())
+    assert cv._overlays[1] == []  # the overlays are not in the figure, nor on the view now
+
+    viewer.panel.export_width.setValue(1000)
+    size = box.picture_size()  # written on the window
+    assert size == (1000, round(1000 * w.h / w.w))
+    box.square.setChecked(True)
+    box.centred.setChecked(True)
+    assert w.w == w.h and w.x == w.y == 0
+    box.title_edit.setText("My figure")
+    box.time_opacity.setValue(0.5)
+    box.font_size.setValue(14)
+    box.background.setCurrentText("dark")
+    viewer.panel.export_width.setValue(400)
+    asked = {}
+    f = str(tmp_path / "fig")
+
+    def dialog(parent, title, name, filters):
+        asked.update(name=name, filters=filters)
+        return f, "PDF (*.pdf)"
+
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName", staticmethod(dialog))
+    n = len(be.requests)
+    box.save_button.click()
+    r = be.requests[-1]
+    assert len(be.requests) == n + 1 and r["save"] == f + ".pdf" and (r["nx"], r["ny"]) == (400, 400) == box.picture_size()
+    assert asked == {"name": "sim_00000_figure.png", "filters": "PNG (*.png);;PDF (*.pdf);;SVG (*.svg)"}
+    assert r["figure"] == {"title": "My figure", "time_opacity": 0.5, "font_size": 14, "dark": True}
+    assert r["state"]["ortho"] and np.allclose(r["state"]["target"], viewer.live.target)
+    from plouf.path.camera import CamState
+
+    assert CamState.from_dict(r["state"]).frame_height == pytest.approx(w.h * viewer.live.frame_height)
+    assert r["look"]["slice_sinks"] * w.h == pytest.approx(viewer.look["slice_sinks"])  # the sinks a slice of the view shows
+    (tmp_path / "fig.pdf").write_text("mine")  # a name completed into an existing file: not overwritten
+    box.save_button.click()
+    assert len(be.requests) == n + 1 and "already exists" in viewer.ed.statusBar().currentMessage()
+
+    viewer.actions["deselect"].trigger()  # Esc
+    assert not box.on and box.isHidden() and viewer.tools.ortho.isEnabled()
+    assert viewer.live.same_view(before)
+    assert wait(qapp, lambda: cv.grab() and cv.proxy_ready())
+    cv.grab()
+    assert cv._overlays[1]  # back
+    # another dump meanwhile: only the projection comes back
+    viewer.open_figure()
+    viewer.live.dolly(0.5)
+    viewer.set_dump(2)
+    pos = viewer.live.pos.copy()
+    box.close_button.click()
+    assert not viewer.live.ortho and viewer.live.dump == 2 and np.allclose(viewer.live.pos, pos)
 
 
 def test_opening_a_path_switches_to_the_movie_editor(viewer, sim, tmp_path):
@@ -573,6 +823,8 @@ def test_proxy_stars_are_drawn_with_the_gas_not_ahead_of_it(qapp, viewer):
     cv = viewer.canvas
     viewer.set_dump(3)  # every sink alive
     viewer.look.update(sinks="stars", show_gas=False, show_cores=False)  # only the stars, on black
+    for o in viewer.look["overlays"].values():
+        o["show"] = False
     viewer.live.exposure = 3.0  # bright dots
     viewer.live_changed()
     assert wait(qapp, lambda: viewer.proxy_path == viewer.dump_path() and cv.proxy_ready())
@@ -596,6 +848,7 @@ def test_proxy_stars_are_drawn_with_the_gas_not_ahead_of_it(qapp, viewer):
     viewer.live.turntable(0.6, 0.0)  # a new view; its proxy is not drawn yet
     cv._worker.close()  # (and will not be: the screen keeps showing the previous image)
     viewer.live_changed()
+    viewer.ed.statusBar().clearMessage()
     shot = cv.grab().toImage().convertToFormat(QtGui.QImage.Format.Format_RGB32)
     from plouf.gui.qtutil import fit_rect
 
@@ -612,16 +865,16 @@ def test_proxy_stars_are_drawn_with_the_gas_not_ahead_of_it(qapp, viewer):
 
 def test_sink_mode_in_the_panels(viewer):
     panel = viewer.panel
-    assert viewer.look["sinks"] == "markers" and panel.star_racc.isHidden()
-    panel.sinks.setCurrentIndex(panel.sinks.findData("cluster"))
-    assert viewer.look["sinks"] == "cluster" and not panel.star_racc.isHidden()
-    panel.star_racc.setValue(0.05)
+    assert viewer.look["sinks"] == "markers" and panel.sink_look.thr.isHidden()
+    panel.sink_look.mode.setCurrentIndex(panel.sink_look.mode.findData("cluster"))
+    assert viewer.look["sinks"] == "cluster" and not panel.sink_look.thr.isHidden()
+    panel.sink_look.thr.setValue(0.05)
     assert viewer.look["star_max_racc_pc"] == 0.05
     sk = viewer.display_sinks()
     assert sorted(sk["star_id"]) == [0, 1, 2]  # the 0.02 pc core is now under the threshold
     ed = viewer.ed
     assert ed.path.look["sinks"] == "markers"  # the movie's look is independent
-    ed.movie_insp.sinks.setCurrentIndex(ed.movie_insp.sinks.findData("stars"))
+    ed.panel.sink_look.mode.setCurrentIndex(ed.panel.sink_look.mode.findData("stars"))
     assert ed.path.look["sinks"] == "stars" and viewer.look["sinks"] == "cluster"
 
 
@@ -633,10 +886,10 @@ def test_sink_mode_in_the_panels(viewer):
 def test_sink_panels_show_only_the_controls_of_the_mode(viewer, mode, stars, discs, threshold, markers):
     ed = viewer.ed
     ed.set_mode("movie")
-    for panel, sl, expo in ((viewer.panel, viewer.panel.sink_look, viewer.panel.expo),
-                            (ed.movie_insp, ed.movie_insp.sink_look, ed.movie_insp.look_panels.expo)):  # fmt: skip
+    for panel, sl, expo in ((viewer.panel, viewer.panel.sink_look, viewer.panel.look_panels.expo),
+                            (ed.panel, ed.panel.sink_look, ed.panel.look_panels.expo)):  # fmt: skip
         sl.mode.setCurrentIndex(sl.mode.findData(mode))
-        ed.cam_insp.refresh()
+        ed.panel.refresh()
         shown = lambda w: not w.isHidden()  # noqa: E731
         assert shown(sl.star_row) == shown(sl.spike) == shown(sl.glow) == shown(sl.psf) == stars
         assert shown(sl.radius) == shown(sl.discs) == discs
@@ -702,12 +955,12 @@ def test_layer_panels(qapp, monkeypatch, tmp_path):
         ed.set_mode("movie")
         assert wait(qapp, lambda: ed.path.tracks is not None and ed.sample is not None)
         assert ed.dump_layers() == [("gas", "sph"), ("dust/0", "sph")]
-        ll = ed.movie_insp.layer_look
+        ll = ed.panel.look_panels
         assert ll.names == ["gas", "dust/0"] and all("cmap_key" in r for r in ll.rows.values())  # the movie: keyed
         dust = ll.rows["dust/0"]
-        assert not dust["show"].isChecked() and dust["body"].isHidden() and list(ed.path.look["layers"]) == ["gas"]
+        assert not dust["show"].isChecked() and dust["section"].body.isHidden() and list(ed.path.look["layers"]) == ["gas"]
         dust["show"].setChecked(True)  # tick: added over the gas, its options shown
-        assert not dust["body"].isHidden()
+        assert not dust["section"].body.isHidden()
         assert ed.path.look["layers"]["dust/0"] == {"show": True, "cmap": "inferno", "clim": None, "opacity": 1.0, "quantity": None, "scale": "log"}
         dust["cmap"].setCurrentText("viridis")  # the movie's colormap of the layer
         dust["opacity"].setValue(0.5)
@@ -715,16 +968,22 @@ def test_layer_panels(qapp, monkeypatch, tmp_path):
             "show": True, "cmap": "viridis", "opacity": 0.5, "quantity": None, "scale": "log"}  # (clim: fitted when its sample comes)
         dust["lo"].setValue(-1.0)  # its Σ range: per key, on the live camera; shown in M☉/pc² (the sim's units), kept in cgs
         assert ed.live.layers["dust/0"]["clim"][0] == pytest.approx(-1.0 + LOG_MSUN_PC2)
+        assert dust["clim_key"].own
+        dust["clim_key"].click()  # back to the movie's
+        assert "clim" not in ed.live.layers.get("dust/0", {}) and not dust["clim_key"].own
+        shown = dust["lo"].value()
+        dust["clim_key"].click()
+        assert dust["clim_key"].own and ed.live.layers["dust/0"]["clim"][0] == pytest.approx(shown + LOG_MSUN_PC2, abs=0.006)
         ll.rows["gas"]["show"].setChecked(False)
         assert ed.path.look["layers"]["gas"]["show"] is False
         ed.request_refine()
         assert wait(qapp, lambda: ed.render_client.requests)
         assert "dust/0" in ed.render_client.requests[-1]["look"]["layers"]
         dust["show"].setChecked(False)  # unticked: kept in the look, not drawn
-        assert ed.path.look["layers"]["dust/0"]["show"] is False and dust["body"].isHidden()
+        assert ed.path.look["layers"]["dust/0"]["show"] is False and dust["section"].body.isHidden()
         # the view mode has its own look, with the same rows
         ed.set_mode("view")
-        vl = ed.viewmode.panel.layer_look
+        vl = ed.viewmode.panel.look_panels
         assert vl.names == ["gas", "dust/0"] and not vl.rows["dust/0"]["show"].isChecked()
         vl.rows["dust/0"]["show"].setChecked(True)
         assert ed.viewmode.look["layers"]["dust/0"]["show"] and not ed.path.look["layers"]["dust/0"]["show"]
@@ -732,28 +991,466 @@ def test_layer_panels(qapp, monkeypatch, tmp_path):
         close_editor(qapp, ed)
 
 
+def test_section(qapp):
+    """gui/section.py: folded with a summary, a click on the header unfolds it, the rarer options behind ⋯; remembered by its key."""
+    from PyQt6.QtTest import QTest
+
+    from plouf.gui.section import Section
+
+    def make(key="test/a", **kw):
+        s = Section("Things", key, **kw)
+        QtWidgets.QFormLayout(s.body).addRow("often", QtWidgets.QLineEdit())
+        QtWidgets.QFormLayout(s.more).addRow("a rare and wide option", QtWidgets.QLineEdit())
+        s.set_summary("three things")
+        s.show()
+        return s
+
+    def state(s):
+        return not s.body.isHidden(), not s.more.isHidden(), s._label.text()
+
+    s = make()
+    width = s.sizeHint().width()
+    assert state(s) == (False, False, "three things")
+    QTest.mouseClick(s.header, Qt.MouseButton.LeftButton)
+    assert state(s) == (True, False, "")
+    s._dots.click()
+    assert state(s) == (True, True, "") and s.sizeHint().width() == width  # the panel keeps its width
+    assert state(make()) == (True, True, "")  # another one of the same key: as it was left
+    assert state(make("test/b")) == (False, False, "three things")
+    QTest.mouseClick(s.header, Qt.MouseButton.LeftButton)
+    assert state(s) == (False, False, "three things") and state(make())[0] is False
+    # with a checkbox: nothing under it unticked; its header ticks it, then folds it
+    c = make("test/c", checkable=True, opened=True)
+    assert state(c)[:2] == (False, False)
+    QTest.mouseClick(c.header, Qt.MouseButton.LeftButton, pos=QtCore.QPoint(c.header.width() - 5, 5))
+    assert c.check.isChecked() and state(c)[0]
+    c.check.setChecked(False)
+    assert not state(c)[0]
+    c.check.setChecked(True)
+    assert state(c)[0]
+
+
+def test_view_mode_tools_and_dump_bar(qapp, viewer):
+    """The tools over the view act on its camera and follow it, the dump bar under it; the exports' width is one value."""
+    tools, st = viewer.tools, viewer.live
+    buttons = {b.text(): b for b in tools.findChildren(QtWidgets.QToolButton)}
+    lit = lambda: [b.text() for b in tools.axis_views.values() if b.isChecked()]  # noqa: E731
+    e = dict(zip("xyz", np.eye(3)))
+    for text, d, right, up in (("Front", e["y"], "x", "z"), ("Side", -e["x"], "y", "z"), ("Top", -e["z"], "x", "y")):
+        for _ in range(2):  # again: stays lit
+            buttons[text].click()
+            np.testing.assert_allclose(st.basis(), [d, e[right], e[up]], atol=1e-9)
+            assert lit() == [text] and f"{right} to the right, {up} up" in buttons[text].toolTip()
+    for b in tools.axis_views.values():  # the axes' picture is whole, not cut at its edges
+        img = b.icon().pixmap(b.iconSize()).toImage()
+        w, h = img.width(), img.height()
+        assert not any(img.pixelColor(x, y).alpha() for x in range(w) for y in (0, h - 1))
+        assert not any(img.pixelColor(x, y).alpha() for x in (0, w - 1) for y in range(h))
+    st.turntable(0.01, 0.0)
+    viewer.live_changed()
+    assert lit() == []  # not along the axis any more
+    st.target = st.target + 1.0
+    buttons["Recentre"].click()
+    assert np.abs(st.target).max() < 0.5
+    buttons["Orthographic"].click()
+    assert st.ortho
+    buttons["Slice"].click()
+    assert st.slice
+    buttons["Slice"].click()
+    assert "Grid" not in buttons
+    assert tools.grab().toImage().pixelColor(tools.width() - 3, 3).lightness() < 80  # the dark palette, there too
+    viewer.actions["grid"].trigger()  # by its key, G
+    assert viewer.canvas.show_grid
+    viewer.toggle_grid()
+    assert [a.text() for a in tools.save.menu().actions()] == ["Save image…", "Scientific figure…"]
+    assert all(b.focusPolicy() == Qt.FocusPolicy.NoFocus for b in buttons.values())  # the keys stay the view's
+
+    bar = viewer.player
+    bar.buttons["next"].click()
+    assert viewer.dump_index() == 1 == bar.slider.value() and "sim_00001" in bar.label.text() and "t = " in bar.label.text()
+    bar.slider.setValue(3)
+    assert viewer.dump_index() == 3
+    # narrower and narrower (whatever the font): the name of the dump leaves its room to the slider, then the time
+    seen = []
+    for width in range(1500, 300, -20):
+        viewer.ed.resize(width, 700)
+        qapp.processEvents()
+        text = bar.label.text()
+        assert bar.slider.width() >= bar.SLIDER_WIDTH and bar.rate.geometry().right() < bar.width()
+        assert bar.label.fontMetrics().horizontalAdvance(text) <= bar.label.width()  # whole
+        seen.append(("sim_00003" in text, "t = " in text))
+    assert seen[0] == (True, True) and seen == sorted(seen, reverse=True) and seen[-1][0] is False
+    viewer.ed.resize(1500, 800)
+    qapp.processEvents()
+    assert "sim_00003" in bar.label.text()
+
+    viewer.panel.export_width.setValue(1234)
+    assert viewer.export_width == 1234 == viewer.panel.figure.picture_width.value()
+    viewer.panel.figure.picture_width.setValue(900)
+    assert viewer.export_width == 900 == viewer.panel.export_width.value() and "900 px" in viewer.panel.rendering._summary
+
+
+def test_movie_tools(qapp, editor):
+    """The view mode's tools, on the movie's camera: they edit the key under the playhead (undoable); and those of the keys."""
+    ed, tools = editor, editor.tools
+    buttons = {b.text(): b for b in tools.findChildren(QtWidgets.QToolButton)}
+    assert not ed.key_button.isChecked() and not ed.delete_button.isEnabled()
+    buttons["◆ Key"].click()
+    assert len(ed.path.keyframes) == 1 and ed.key_button.isChecked() and ed.delete_button.isEnabled()
+    before = ed.path.keyframes[0].state.pos.copy()
+    dist = ed.live.distance
+    tools.axis_views["3"].click()
+    st = ed.path.keyframes[0].state
+    np.testing.assert_allclose(st.pos, st.target + [dist, 0, 0], atol=1e-9)
+    assert tools.axis_views["3"].isChecked() and not np.allclose(ed.viewmode.live.basis()[0], [-1, 0, 0])  # not the view mode's
+    ed.undo()
+    np.testing.assert_allclose(ed.path.keyframes[0].state.pos, before)
+    ed.live.target = ed.live.target + 5.0
+    buttons["Recentre"].click()
+    assert np.abs(ed.path.keyframes[0].state.target).max() < 0.5
+    tools.fov.setValue(30.0)
+    assert ed.path.keyframes[0].state.fov == 30.0
+    ed.set_time(1.0)
+    assert not ed.key_button.isChecked() and "between keys" in ed.panel.keyframe.status.text()
+    tools.dist.setValue(2.0)
+    assert ed.live_dirty and "not keyed" in ed.panel.keyframe.status.text()
+    buttons["◆ Key"].click()
+    buttons["◆ Key"].click()  # again on the key: it stays, lit
+    assert len(ed.path.keyframes) == 2 and ed.key_button.isChecked()
+    buttons["Delete key"].click()
+    assert len(ed.path.keyframes) == 1
+    texts = [a.text() for a in tools.save.menu().actions()]
+    assert texts == ["Save path", "Export current frame (full res)…", "Render movie…"]
+
+
+class ViewStub(QtWidgets.QWidget):
+    hud_room = (0, 0, 0)
+
+
+def test_the_world_view_is_an_inset_of_the_camera_view(qapp, editor):
+    """The camera view fills the room, the world view over it: moved, resized, swapped, hidden (remembered) and shown again."""
+    from plouf.gui.inset import InsetViews
+
+    ed, iv = editor, editor.views
+    cam, world = ed.viewfinder, ed.world
+    before = (iv.fraction, list(iv.spot))
+
+    def drag(w, to):
+        """Drag a handle of the inset with the mouse, to a point of the views."""
+        at = QPointF(9, 9)
+        start = QPointF(w.mapTo(iv, QtCore.QPoint(9, 9)))
+        for kind, p in ((QtCore.QEvent.Type.MouseButtonPress, start), (QtCore.QEvent.Type.MouseMove, QPointF(*to)), (QtCore.QEvent.Type.MouseButtonRelease, QPointF(*to))):
+            local = w.mapFrom(iv, p) if kind != QtCore.QEvent.Type.MouseButtonPress else at
+            QtWidgets.QApplication.sendEvent(w, QtGui.QMouseEvent(kind, local, iv.mapToGlobal(p), Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+
+    try:
+        W, H = iv.width(), iv.height()
+        assert cam.size() == iv.size() and world.width() < 0.5 * W and not world.isHidden()
+        assert cam.hud_room[0] > world.geometry().right()  # its texts begin after the inset
+        assert iv.childAt(world.geometry().center()) is world and iv.childAt(W - 20, H - 20) is cam
+        # its title bar is over it, seen through: the view is in the whole window
+        assert world.geometry().contains(iv.title_bar.geometry()) and world.hud_room[2] == iv.title_bar.height()
+        world.view.pos, world.view.target = np.array([0.0, -1.0, 0]), np.zeros(3)  # in the gas: bright behind the bar
+        at = iv.title_bar.geometry().center()
+        colour = lambda: iv.grab().toImage().pixelColor(at)  # noqa: E731
+        bright, ed.sample = colour(), ed.sample + 1e6  # nothing in view
+        ed.sample_id += 1
+        assert bright.lightness() > colour().lightness() + 10
+        ed.sample = ed.sample - 1e6
+        ed.sample_id += 1
+        drag(iv.grip, (0.5 * W, 0.3 * H))
+        assert abs(world.width() / W - 0.5) < 0.05 and abs(world.width() / world.height() - 16 / 9) < 0.02
+        drag(iv.grip, (10 * W, 10 * H))
+        assert world.width() < 0.65 * W  # never over all of it
+        drag(iv.grip, (0.35 * W, 0.1 * H))
+        # moved by its title: anywhere, within the view
+        size = world.size()
+        view = ed.world.view.pos.copy()
+        drag(iv.title_bar, (0.4 * W, 0.5 * H))
+        assert (iv.title_bar.x(), iv.title_bar.y()) == pytest.approx((0.4 * W - 9, 0.5 * H - 9), abs=1.5) and world.size() == size
+        np.testing.assert_array_equal(ed.world.view.pos, view)  # the window moved, not its camera
+        drag(iv.title_bar, (10 * W, 10 * H))
+        assert iv.spot == [1.0, 1.0] and iv.rect().contains(iv.plate.geometry()) and cam.hud_room == (0, 0, 0)
+        end = world.geometry().bottomRight()
+        drag(iv.grip, (0.5 * W, 0.6 * H))  # the grip is on its other side now
+        assert world.width() > size.width() and (world.geometry().bottomRight() - end).manhattanLength() <= 2
+        ed.resize(ed.width() + 150, ed.height() + 60)
+        qapp.processEvents()
+        assert iv.width() - world.geometry().right() < 15 and iv.height() - world.geometry().bottom() < 15  # still in its corner
+        iv.swap_button.click()
+        assert world.size() == iv.size() and cam.width() < world.width() and iv.childAt(cam.geometry().center()) is cam
+        assert iv.title_bar.label.text() == "Camera view"
+        iv.swap_button.click()
+        iv.hide_button.click()
+        assert world.isHidden() and cam.size() == iv.size() and iv.show_button.text() == "World view"
+        other = InsetViews(("a", ViewStub()), ("b", ViewStub()), "movie/inset")
+        assert not other.inset_shown and other.fraction == iv.fraction and other.spot == iv.spot  # remembered
+        iv.show_button.click()
+        assert not world.isHidden() and iv.show_button.isHidden()
+    finally:
+        iv.show_inset(True)
+        for k, v in zip(("size", "x", "y"), (before[0], *before[1])):
+            iv._settings().setValue(f"movie/inset/{k}", v)
+
+
+def test_side_panel_is_resized_and_hidden(qapp, editor):
+    """By its edge: dragged, clicked; remembered for each mode; the view takes the room."""
+    ed = editor
+
+    def mouse(w, *xs):
+        """Press on the middle of w, go through the xs (from there), release."""
+        c = QPointF(w.rect().center())
+        steps = [("Press", 0), *(("Move", x) for x in xs), ("Release", xs[-1] if xs else 0)]
+        glob = QPointF(w.mapToGlobal(c))
+        for kind, x in steps:
+            at = QPointF(w.mapFromGlobal(glob + QPointF(x, 0)))
+            kind = getattr(QtCore.QEvent.Type, "MouseMove" if kind == "Move" else f"MouseButton{kind}")
+            QtWidgets.QApplication.sendEvent(w, QtGui.QMouseEvent(kind, at, glob + QPointF(x, 0), Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+
+    side, other = ed.side, ed.viewmode.side
+    ed.resize(1600, 900)
+    qapp.processEvents()
+    first, view = side.scroll.width(), ed.viewfinder.width()
+    assert side.panel_shown and first >= ed.panel.sizeHint().width()  # nothing of it is cut
+    try:
+        mouse(side.handle(1), -50, -100)
+        assert side.scroll.width() == pytest.approx(first + 100, abs=2) and ed.viewfinder.width() == pytest.approx(view - 100, abs=2)
+        wide = side.scroll.width()
+        mouse(side.handle(1))  # a click
+        assert not side.panel_shown and side.sizes()[1] == 0 and ed.viewfinder.width() > view + first - 20
+        assert side.handle(1).isVisible() and side.handle(1).geometry().right() < side.width()  # its edge stays, to bring it back
+        ed.resize(1500, 900)
+        qapp.processEvents()
+        assert side.sizes()[1] == 0
+        mouse(side.handle(1))
+        assert side.panel_shown and side.scroll.width() == wide
+        ed.resize(1700, 900)
+        qapp.processEvents()
+        assert side.scroll.width() == wide  # the view takes the change
+        mouse(side.handle(1), 200, 450)  # dragged to the edge of the window
+        assert not side.panel_shown
+        assert other.panel_shown and other.panel_width == other.scroll.minimumWidth()  # the view mode has its own
+        again = type(side)(QtWidgets.QWidget(), QtWidgets.QWidget(), "movie")
+        assert not again.panel_shown and again.panel_width == wide  # remembered
+        # a scientific figure has its options in the panel: it is shown
+        ed.set_mode("view")
+        assert wait(qapp, lambda: ed.viewmode.sample is not None)
+        other.show_panel(False)
+        ed.viewmode.open_figure()
+        assert other.panel_shown
+        ed.viewmode.panel.figure.close_figure()
+    finally:
+        other.show_panel(True)
+        side.show_panel(True)
+        side._settings().remove("panel/movie/width")
+
+
+def test_smallest_window_is_that_of_the_mode_shown(qapp, viewer):
+    ed = viewer.ed
+    ed.set_mode("movie")
+    qapp.processEvents()
+    movie = ed.minimumSizeHint().width()
+    assert movie < 1280
+    ed.resize(300, 300)
+    qapp.processEvents()
+    ed.set_mode("view")
+    qapp.processEvents()
+    ed.resize(300, 300)  # at once, from a wide one
+    qapp.processEvents()
+    assert ed.width() == ed.minimumSizeHint().width() < movie - 100
+
+
+def test_bottom_line_leaves_the_overlays_alone(qapp, editor):
+    """The camera view's line at the bottom is cut to whole parts, before the overlays on its right."""
+    vf = editor.viewfinder
+    rect = QtCore.QRectF(0, 0, 400, 225)
+    img = QtGui.QImage(100, 20, QtGui.QImage.Format.Format_RGB32)
+    vf._overlays = (None, [(280, 200, img), (200, 20, img), (5, 200, img)])  # at the bottom right, higher, under the line
+    assert vf._bottom_room(rect) == 280 - 16
+    vf._overlays = (None, [])
+    assert vf._bottom_room(rect) == 400 - 16
+
+
+def test_movie_panel_begins_with_what_makes_a_movie(editor):
+    from plouf.gui.section import Section
+
+    p = editor.panel
+    top = sorted((s for s in p.findChildren(Section) if not s._key.startswith("sections/movie/overlays/")), key=lambda s: s.mapTo(p, QtCore.QPoint(0, 0)).y())
+    assert [s.title() for s in top] == ["Camera", "Keyframe", "Movie", "Tracking", "Gas", "Sinks", "Overlays"]
+    assert all(s.opened for s in top[:3])
+    assert not p.keyframe.delete_button.isEnabled()
+    p.keyframe.key_button.click()
+    assert len(editor.path.keyframes) == 1 and p.keyframe.delete_button.isEnabled()
+    p.keyframe.delete_button.click()
+    assert not editor.path.keyframes
+
+
+def test_bar_buttons_are_whole(editor, viewer):
+    """Their symbols are drawn within the button, whatever the fonts."""
+    for b in [*editor.time_bar.buttons.values(), *viewer.player.buttons.values()]:
+        assert b._length() + 12 <= b.width() and b.text() == "" and b.toolTip()
+        img = b.grab().toImage()
+        light = [x for x in range(img.width()) if any(img.pixelColor(x, y).lightness() > 180 for y in range(6, img.height() - 6))]
+        assert light and light[0] >= 5 and light[-1] < img.width() - 5
+
+
+def test_tools_are_shorter_where_there_is_no_room(qapp, editor):
+    ed = editor
+    ed.resize(1600, 800)
+    qapp.processEvents()
+    top = ed.tools.axis_views["7"]
+    wide = top.width()
+    assert ed.tools.ortho.text() == "Orthographic"
+    ed.resize(ed.minimumSizeHint().width(), 800)
+    qapp.processEvents()
+    assert ed.tools.ortho.text() == "Ortho" and top.width() < wide and ed.width() < 1300
+    assert ed.tools.save.geometry().right() <= ed.tools.width()  # nothing cut
+    ed.resize(1600, 800)
+    qapp.processEvents()
+    assert ed.tools.ortho.text() == "Orthographic" and top.width() == wide
+
+
+def test_key_marks(qapp, editor):
+    """◆: which values are the key's; clicked, a layer's option becomes this key's, or goes back to the movie's."""
+    ed = editor
+    lp, cam, kf = ed.panel.look_panels, ed.panel.camera, ed.panel.keyframe
+    always = [lp.rows["gas"]["clim_key"], *lp.star_marks, *cam.marks, *kf.marks]
+    assert all(m.own and not m.on_key and not m.isEnabled() for m in always)  # every key has them: nothing to click
+    ed.key_current()
+    assert all(m.own and m.on_key for m in always)
+    mark = lp.rows["gas"]["opacity_key"]
+    assert not mark.own
+    pixel = lambda m: m.grab().toImage().pixelColor(9, 9).name()  # noqa: E731
+    hollow = pixel(mark)
+    mark.click()
+    assert mark.own and ed.path.keyframes[0].state.layers["gas"]["opacity"] == 1.0 and pixel(mark) == pixel(always[0]) != hollow
+    lp.rows["gas"]["opacity"].setValue(0.3)
+    assert ed.path.keyframes[0].state.layers["gas"]["opacity"] == 0.3 and ed.path.look["layers"]["gas"]["opacity"] == 1.0
+    mark.click()
+    assert not mark.own and lp.rows["gas"]["opacity"].value() == 1.0
+    kf.ease.setChecked(True)
+    kf.dump.setValue(2)
+    assert ed.path.keyframes[0].state.ease and ed.path.keyframes[0].state.dump == 2 and kf.dump_name.text() == "sim_00002"
+
+
+def test_messages_are_on_the_view_without_a_status_bar(qapp, viewer):
+    """The view mode has no status bar: the messages are painted on the view while they last (both modes); it is back for a movie's progress."""
+    ed, cv = viewer.ed, viewer.canvas
+    bar = ed.statusBar()
+    assert bar.isHidden()
+
+    def image():
+        img = cv.grab().toImage().convertToFormat(QtGui.QImage.Format.Format_RGB888)
+        return img.copy(0, 0, img.width(), 80)
+
+    bar.clearMessage()
+    viewer.preview_key = None
+    plain = image()
+    bar.showMessage("saved a file")
+    assert image() != plain
+    bar.clearMessage()
+    assert image() == plain
+    ed.progress.show()
+    ed.show_status_bar()
+    assert not bar.isHidden()
+    ed.progress.hide()
+    ed.show_status_bar()
+    assert bar.isHidden()
+    ed.set_mode("movie")  # the same there, on the viewfinder
+    assert bar.isHidden()
+    cv = ed.viewfinder
+    assert wait(qapp, lambda: ed.sample is not None and (cv.grab(), cv.proxy_ready())[1])
+    bar.clearMessage()
+    plain = cv.grab().toImage()
+    bar.showMessage("saved a file")
+    assert cv.grab().toImage() != plain
+
+
+def test_camera_numbers_in_the_view_mode(viewer):
+    """Position, target and up, typed: only the number typed changes."""
+    st, v = viewer.live, viewer.panel.camera
+    pos, target = st.pos + 1.23456789e-5, st.target.copy()
+    st.pos = pos.copy()
+    viewer.refresh()
+    v.boxes["pos"][0].setValue(2.5)
+    np.testing.assert_array_equal(st.pos, [2.5, *pos[1:]])
+    np.testing.assert_array_equal(st.target, target)
+    v._set_up(0)
+    np.testing.assert_array_equal(st.up, [1, 0, 0])
+
+
+def test_fov_and_distance_in_the_tools(viewer):
+    """Typed over the view: the fov alone, the distance along the line of sight (display unit), without touching the other."""
+    st, tools = viewer.live, viewer.tools
+    st.fov = 44.4321
+    viewer.live_changed()
+    d, target = st.basis()[0].copy(), st.target.copy()
+    assert tools.dist.suffix() == " pc" and tools.dist.value() == pytest.approx(st.distance, rel=1e-3)
+    tools.dist.setValue(2.0)
+    per = viewer.ed.length_factors()[2]
+    assert st.distance * per == pytest.approx(2.0) and st.fov == 44.4321  # not rounded to what is displayed
+    np.testing.assert_allclose(st.basis()[0], d, atol=1e-12)
+    np.testing.assert_array_equal(st.target, target)
+    dist = st.distance
+    tools.fov.setValue(30.0)
+    assert st.fov == 30.0 and st.distance == dist
+    viewer.zoom(0.5)
+    assert tools.fov.value() == pytest.approx(st.fov) == pytest.approx(15.0)
+
+
+def test_section_headers_are_apart(qapp, viewer):
+    """Same height for every header, no header against the one above it, the inner ones without a band."""
+    ov = viewer.panel.overlays
+    ov.open()
+    try:
+        inner = [r["show"].parentWidget().parentWidget() for r in ov.rows.values()]
+        assert wait(qapp, lambda: inner[-1].y() > inner[0].y() > 0)
+        heights = {s.header.height() for s in (ov, viewer.panel.tracking, viewer.panel.sink_look)}
+        assert len(heights) == 1
+        assert inner[0].mapTo(ov, QtCore.QPoint(0, 0)).y() >= ov.header.geometry().bottom() + 5
+        assert all(b.y() > a.geometry().bottom() for a, b in zip(inner, inner[1:]))
+        assert ov.header.autoFillBackground() and not any(s.header.autoFillBackground() for s in inner)
+    finally:
+        ov.open(False)
+
+
+def test_folded_sections_say_the_essential(viewer):
+    panel = viewer.panel
+    label = lambda section: section._summary  # noqa: E731
+    assert label(panel.overlays) == "time, watermark"
+    panel.overlays.rows["scale_bar"]["show"].setChecked(True)
+    assert label(panel.overlays) == "time, watermark, scale bar"
+    assert label(panel.sink_look) == "plain markers" and label(panel.tracking) == "nothing followed"
+    gas = panel.look_panels.rows["gas"]
+    gas["cmap"].setCurrentText("viridis")
+    assert label(gas["section"]).startswith("log Σ [M☉/pc²] ") and label(gas["section"]).endswith(" · viridis")
+    viewer.select_target(1)
+    assert "selected" in label(panel.tracking)
+
+
 def test_layer_rows_of_gas_only_dumps(editor):
-    assert editor.movie_insp.layer_look.names == ["gas"]
-    editor.movie_insp.layer_look.rows["gas"]["show"].setChecked(False)
+    assert editor.panel.look_panels.names == ["gas"]
+    editor.panel.look_panels.rows["gas"]["show"].setChecked(False)
     assert editor.path.look["layers"]["gas"]["show"] is False
 
 
 def test_sinks_are_a_layer_with_their_panel(viewer):
-    """The sinks checkbox in the layers box: unticked, no sink is drawn and the sinks panel goes, the mode is kept."""
+    """The sinks checkbox of their section: unticked, no sink is drawn and its options go, the mode is kept."""
     lp = viewer.panel.look_panels
     viewer.panel.sink_look.mode.setCurrentIndex(viewer.panel.sink_look.mode.findData("cluster"))
-    assert lp.sinks_check.isChecked() and not lp.sinks_panel.isHidden()
+    lp.sink_look.open()
+    assert lp.sinks_check.isChecked() and not lp.sink_look.body.isHidden()
     lp.sinks_check.setChecked(False)
-    assert viewer.look["show_sinks"] is False and lp.sinks_panel.isHidden() and viewer.look["sinks"] == "cluster"
+    assert viewer.look["show_sinks"] is False and lp.sink_look.body.isHidden() and viewer.look["sinks"] == "cluster"
     sk = viewer.display_sinks()
     assert len(sk["star_id"]) == len(sk["core_id"]) == 0
-    assert viewer.panel.expo.isHidden()  # no star exposure without stars
+    assert lp.expo.isHidden()  # no star exposure without stars
     lp.sinks_check.setChecked(True)
-    assert not lp.sinks_panel.isHidden() and viewer.look["sinks"] == "cluster"
+    assert not lp.sink_look.body.isHidden() and viewer.look["sinks"] == "cluster"
     gas = lp.rows["gas"]
-    assert gas["body"].title() == "Gas" and not gas["body"].isHidden()
-    gas["show"].setChecked(False)  # its panel goes with it
-    assert gas["body"].isHidden() and viewer.look["layers"]["gas"]["show"] is False
+    assert gas["section"].title() == "Gas" and not gas["section"].body.isHidden()
+    gas["show"].setChecked(False)  # its options go with it
+    assert gas["section"].body.isHidden() and viewer.look["layers"]["gas"]["show"] is False
 
 
 def test_old_hidden_sink_mode_loads_as_sinks_unticked():
@@ -769,17 +1466,16 @@ def test_movie_panels_scroll(editor):
             w = w.parentWidget()
         return w is not None
 
-    assert scrolls(editor.movie_insp) and scrolls(editor.cam_insp) and scrolls(editor.tracking)
+    assert scrolls(editor.panel) and scrolls(editor.panel.tracking)
 
 
 def test_layer_values_per_key_in_the_panels(editor):
-    """A key's own colormap / opacity ("key" ticked) and Σ range, edited in the layer panels; the movie's otherwise."""
+    """A key's own colormap / opacity (their ◆ clicked) and Σ range, edited in the layer panels; the movie's otherwise."""
     from plouf.path.campath import layer_looks
 
     ed = editor
-    lp = ed.movie_insp.look_panels
+    lp = ed.panel.look_panels
     gas = lp.rows["gas"]
-    assert not hasattr(ed.cam_insp, "clo")  # the Σ range is in the gas panel now
     ed.set_time(0.0)
     ed.key_current()
     ed.set_time(2.0)
@@ -787,11 +1483,11 @@ def test_layer_values_per_key_in_the_panels(editor):
     ed.live.pos = ed.live.pos + 1.0
     ed.key_current()
     assert ed.key_index() == 1
-    assert "◆ keyframe 2" in lp.key_label.text()
+    assert "◆ 2 / 2" in ed.panel.keyframe.status.text() and gas["clim_key"].own and gas["clim_key"].on_key and not gas["cmap_key"].own
     gas["lo"].setValue(0.7)  # the key's gas Σ range
     assert ed.path.keyframes[1].state.clim[0] == pytest.approx(0.7 + LOG_MSUN_PC2)  # shown in M☉/pc², kept in cgs
     assert ed.path.keyframes[0].state.clim[0] != pytest.approx(0.7 + LOG_MSUN_PC2)
-    gas["cmap_key"].setChecked(True)  # this key sets its colormap
+    gas["cmap_key"].click()  # this key sets its colormap
     gas["cmap"].setCurrentText("viridis")
     assert ed.path.keyframes[1].state.layers["gas"]["cmap"] == "viridis"
     assert ed.path.look["layers"]["gas"]["cmap"] == "inferno"  # the movie's is unchanged
@@ -799,10 +1495,10 @@ def test_layer_values_per_key_in_the_panels(editor):
     assert dict(dict(layer_looks(ed.path.look, mid))["gas"]["cmap"]) == pytest.approx({"inferno": 0.5, "viridis": 0.5})
     gas["opacity"].setValue(0.4)  # not ticked: the movie's opacity
     assert ed.path.look["layers"]["gas"]["opacity"] == 0.4 and "opacity" not in ed.path.keyframes[1].state.layers["gas"]
-    gas["cmap_key"].setChecked(False)  # back to the movie's colormap
+    gas["cmap_key"].click()  # back to the movie's colormap
     assert "gas" not in ed.path.keyframes[1].state.layers and gas["cmap"].currentText() == "inferno"  # the movie's again
     ed.set_time(0.0)  # the panels show the other key
-    assert not gas["cmap_key"].isChecked() and gas["lo"].value() != 0.7 and "◆ keyframe 1" in lp.key_label.text()
+    assert not gas["cmap_key"].own and gas["lo"].value() != 0.7 and "◆ 1 / 2" in ed.panel.keyframe.status.text()
 
 
 def test_star_values_are_in_the_sinks_panel(viewer):
@@ -844,7 +1540,7 @@ def test_click_the_gas_follows_a_group(qapp, editor, sim):
     """Group method: a click on the gas away from the sinks picks a group (radius from the panel); its track is read; keys follow it and save it."""
     from plouf.path.track import build_target, target_method
 
-    ed, tp = editor, editor.tracking
+    ed, tp = editor, editor.panel.tracking
     assert [tp.method.itemData(i) for i in range(tp.method.count())] == ["sink", "particle", "group"]
     tp.method.setCurrentIndex(tp.method.findData("group"))
     assert ed.track_method == "group" and not tp.radius.isHidden()
@@ -880,7 +1576,7 @@ def test_click_the_gas_follows_a_particle(qapp, editor, sim):
     from plouf.path.track import target_method
 
     ed = editor
-    assert ed.track_method == "particle" and ed.tracking.radius.isHidden()  # no radius for a particle
+    assert ed.track_method == "particle" and ed.panel.tracking.radius.isHidden()  # no radius for a particle
     key = gas_click(qapp, ed, [0.0, 0.0, -0.6])
     assert target_method(key) == "particle" and "radius_pc" not in ed.targets[key]
     assert wait(qapp, lambda: ed.path.has(key))
@@ -891,8 +1587,8 @@ def test_click_the_gas_follows_a_particle(qapp, editor, sim):
     for i in range(len(sim.dumps)):
         np.testing.assert_allclose(tr.position(i), sim.pos[slot], atol=1e-6)  # the synthetic gas does not move
         assert tr.alive[i] == (gone is None or i < gone)
-    assert "particle" in ed.tracking.label.text()
-    ed.tracking.method.setCurrentIndex(ed.tracking.method.findData("sink"))
+    assert "particle" in ed.panel.tracking.label.text()
+    ed.panel.tracking.method.setCurrentIndex(ed.panel.tracking.method.findData("sink"))
     assert gas_click(qapp, ed, [0.0, 0.0, -0.6]) is None  # Sink: a click on the gas picks nothing
 
 
@@ -902,7 +1598,7 @@ def test_view_mode_follows_a_group(qapp, viewer):
 
     vm = viewer
     vm.panel.tracking.method.setCurrentIndex(vm.panel.tracking.method.findData("group"))
-    assert vm.ed.track_method == "group" and vm.ed.tracking.method.currentData() == "group"  # one choice for both modes
+    assert vm.ed.track_method == "group" and vm.ed.panel.tracking.method.currentData() == "group"  # one choice for both modes
     point = np.array([0.0, 0.0, -0.6])
     vm.live.target = point.copy()
     vm.live_changed()
@@ -949,11 +1645,11 @@ def test_sinks_not_drawn_are_not_picked(qapp, editor):
     ed.live_changed()
     w, h = 320, 180
     assert ed.pick_target(ed.live, w, h, w / 2, h / 2) == 2
-    ed.movie_insp.look_panels.sinks_check.setChecked(False)
+    ed.panel.look_panels.sinks_check.setChecked(False)
     assert ed.path.look["show_sinks"] is False
     picked = ed.pick_target(ed.live, w, h, w / 2, h / 2)
     assert picked != 2 and (picked is None or isinstance(picked, str))  # the gas behind, with the particle method
-    tp = ed.tracking
+    tp = ed.panel.tracking
     assert [tp.method.itemData(i) for i in range(tp.method.count())] == ["particle", "group"]
     vt = ed.viewmode.panel.tracking
     vt.refresh()
@@ -967,8 +1663,6 @@ def test_instant_views_draw_the_layers_ticked(qapp, tmp_path, monkeypatch):
 
 
     from phantom import write_dusty
-
-    from plouf.gui.qtutil import fit_rect
 
     dumps = [write_dusty(str(tmp_path / f"d{i}"), time=0.1 * i) for i in range(2)]
     ed = make_editor(qapp, types.SimpleNamespace(dumps=dumps), monkeypatch)
@@ -1014,7 +1708,7 @@ def test_layers_get_their_own_colour_range(qapp, tmp_path, monkeypatch):
         assert wait(qapp, lambda: ed.sample is not None)
         ed.live.target = np.array([1.5, 0.0, 0.0])  # the dust ball in view
         ed.live_changed()
-        rows = ed.movie_insp.look_panels.rows
+        rows = ed.panel.look_panels.rows
         rows["dust/0"]["show"].setChecked(True)
         assert wait(qapp, lambda: ed.path.look["layers"]["dust/0"]["clim"] is not None)
         lo, hi = ed.path.look["layers"]["dust/0"]["clim"]
@@ -1074,7 +1768,7 @@ def test_layers_drawn_as_a_quantity(qapp, tmp_path, monkeypatch):
         assert ed.proxy.quantities == {}  # the movie draws the column
         ed.key_current()
         ed.live.clim = (-1.0, 0.0)
-        mr = ed.movie_insp.look_panels.rows["gas"]["quantity"]
+        mr = ed.panel.look_panels.rows["gas"]["quantity"]
         mr.setCurrentIndex(mr.findData("temperature"))
         assert wait(qapp, lambda: not ed._fit_quantity)
         assert all(0.9 < kf.state.clim[0] < kf.state.clim[1] < 3.1 for kf in ed.path.keyframes)
@@ -1096,7 +1790,7 @@ def test_slices_in_both_modes(qapp, editor):
     assert wait(qapp, lambda: vm.sample is not None)
     vm.live.pos, vm.live.target = np.array([0.0, -6, 0]), np.zeros(3)
     column = vm.live.clim
-    vm.panel.slice.setChecked(True)
+    vm.tools.slice.setChecked(True)
     assert vm.live.slice and vm.live.clim[1] < column[0] - 5  # log g/cm^3 of a pc-sized ball of ~Msun: far below log Σ
     assert vm.panel.look_panels.rows["gas"]["clim_label"].text() == "log ρ [g/cm³]"
     cv = vm.canvas
@@ -1108,7 +1802,7 @@ def test_slices_in_both_modes(qapp, editor):
     vm.request_refine()
     assert wait(qapp, lambda: ed.render_client.requests)
     assert ed.render_client.requests[-1]["state"].get("slice") is True
-    vm.panel.slice.setChecked(False)
+    vm.tools.slice.setChecked(False)
     assert not vm.live.slice and vm.live.clim[0] > -10
     # the movie: a key made a slice
     ed.set_mode("movie")
@@ -1116,7 +1810,7 @@ def test_slices_in_both_modes(qapp, editor):
     n = len(ed.path.keyframes)
     ed.key_current()
     i = ed.key_index()
-    ed.cam_insp.slice.setChecked(True)
+    ed.tools.slice.setChecked(True)
     k = ed.path.keyframes[i]
     assert k.state.slice and len(ed.path.keyframes) >= n
     assert ed.path.evaluate(k.t).slice
@@ -1132,12 +1826,12 @@ def test_display_units(qapp, viewer, tmp_path):
     r = vm.panel.look_panels.rows["gas"]
     clim = vm.live.clim
     assert r["lo"].value() == pytest.approx(clim[0] - LOG_MSUN_PC2, abs=0.006)  # stored in cgs, shown in M☉/pc²
-    assert "t = " in vm.panel.dump_label.text() and "Myr" in vm.panel.dump_label.text()
+    assert "t = " in vm.player.label.text() and "Myr" in vm.player.label.text()
     ed.unit_actions[("column", "g/cm²")].trigger()
     ed.unit_actions[("length", "au")].trigger()
     assert vm.live.clim == clim and r["lo"].value() == pytest.approx(clim[0], abs=0.006)  # the same range, shown in g/cm²
     assert r["clim_label"].text() == "log Σ [g/cm²]" and ed.unit_actions[("length", "au")].isChecked()
-    assert "au" in vm.info_text()
+    assert vm.tools.dist.suffix() == " au"
     # lengths kept in pc shown in au: the group radius, by default 2% of the distance to the target
     assert ed.group_radius_pc is None and ed.group_radius(vm.live) == pytest.approx(0.02 * vm.live.distance * ed.pc_per_unit())
     combo = r["quantity"]
@@ -1147,7 +1841,7 @@ def test_display_units(qapp, viewer, tmp_path):
     items = {combo.itemData(i): combo.itemText(i) for i in range(combo.count())}
     assert items["vx"] == "vx [au/yr]"
     ed.set_units(preset="disc")
-    assert ed.units["time"] == "yr" and "yr" in vm.panel.dump_label.text()
+    assert ed.units["time"] == "yr" and "yr" in vm.player.label.text()
     ed.set_units(preset="auto")
     assert ed.units["length"] == "pc"
     f = str(tmp_path / "p.json")
@@ -1157,3 +1851,40 @@ def test_display_units(qapp, viewer, tmp_path):
     from plouf.path.campath import CameraPath
 
     assert CameraPath.load(f).look["units"]["length"] == "kpc"  # saved with the path
+
+
+def test_orthographic_in_both_modes(qapp, editor):
+    """The orthographic box: the view mode's camera, the movie's key; the target keeps its size, picking follows the parallel lines."""
+    from plouf.path.camera import project
+
+    ed, vm = editor, editor.viewmode
+    ed.key_current()
+    ed.tools.ortho.setChecked(True)
+    k = ed.path.keyframes[ed.key_index()]
+    assert k.state.ortho and not vm.live.ortho and ed.path.evaluate(k.t).ortho
+    ed.undo()
+    assert not ed.path.keyframes[0].state.ortho and not ed.tools.ortho.isChecked()
+    ed.viewfinder.grab()
+    ed.set_mode("view")
+    assert wait(qapp, lambda: vm.sample is not None)
+    clim, dist, fov = vm.live.clim, vm.live.distance, vm.live.fov
+    vm.tools.ortho.setChecked(True)
+    assert vm.live.ortho and (vm.live.clim, vm.live.distance, vm.live.fov) == (clim, dist, fov)
+    assert wait(qapp, lambda: vm.canvas.proxy_ready())
+    vm.request_refine()
+    assert ed.render_client.requests[-1]["state"]["ortho"] is True
+    pan = vm.tools  # the frame height replaces fov and distance, in the display unit
+    assert pan.fov.isHidden() and pan.dist.isHidden() and not pan.frame_height.isHidden()
+    assert pan.frame_height.value() == pytest.approx(vm.live.frame_height, rel=1e-3) and pan.frame_height.suffix() == " pc"
+    pan.frame_height.setValue(2.0)
+    assert vm.live.frame_height == pytest.approx(2.0) and vm.live.fov == fov
+    vm.zoom(0.5)
+    assert vm.live.frame_height == pytest.approx(1.0) and pan.frame_height.value() == pytest.approx(1.0)
+    vm.tools.ortho.setChecked(False)
+    assert not pan.fov.isHidden() and not pan.dist.isHidden() and pan.frame_height.isHidden() and vm.live.fov == fov
+    vm.tools.ortho.setChecked(True)
+    vm.live.pos = vm.live.target + (vm.live.pos - vm.live.target) * 0.05  # inside the gas: a sink behind the camera is still picked
+    vm.live.fov = 150.0
+    ids, pts = ed.sink_points(vm.live.dump)
+    sx, sy, _ = project(vm.live, pts[2:3], 800, 600)
+    assert vm.pick_target(vm.live, 800, 600, sx[0], sy[0]) == ids[2]

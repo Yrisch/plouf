@@ -3,12 +3,40 @@
 # SPDX-License-Identifier: CECILL-2.1
 # plouf is licensed under the CeCILL 2.1 License, see LICENSE for more information
 
-"""Timeline: keyframes, simulation dump track, proxy cache strip, playhead."""
+"""Timeline (keyframes, simulation dump track, proxy cache strip, playhead) and the bar it is in, with the play buttons."""
 
 import numpy as np
 from PyQt6 import QtWidgets
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QPainter, QPen, QPolygonF
+
+from .frame import bar_button
+
+
+class TimeBar(QtWidgets.QWidget):
+    """The time of the movie, under the views: play, step from key to key, the timeline."""
+
+    def __init__(self, ed):
+        super().__init__()
+        row = QtWidgets.QHBoxLayout(self)
+        row.setContentsMargins(8, 4, 8, 4)
+        row.setSpacing(6)
+        self.buttons = {}
+        for name, symbols, fn, tip in (
+            ("start", "|◀◀", lambda: ed.set_time(0), "go to the start (Home)"),
+            ("prev", "◆◀", ed.prev_key, "jump to the previous keyframe (PgUp)"),
+            ("play", "▶", ed.toggle_play, "play / pause (Space)"),
+            ("to_next", "▶|◆", ed.play_to_next_key, "play until the next keyframe (Shift+Space)"),
+            ("next", "▶◆", ed.next_key, "jump to the next keyframe (PgDown)"),
+            ("end", "▶▶|", lambda: ed.set_time(ed.path.duration), "go to the end (End)"),
+        ):
+            self.buttons[name] = bar_button(row, symbols, fn, tip)
+        self.timeline = Timeline(ed)
+        row.addSpacing(8)
+        row.addWidget(self.timeline, 1)
+
+    def set_playing(self, on):
+        self.buttons["play"].show_symbols("⏸" if on else "▶")
 
 
 class Timeline(QtWidgets.QWidget):
@@ -36,6 +64,7 @@ class Timeline(QtWidgets.QWidget):
         path = ed.path
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        fm = p.fontMetrics()
         H = self.height()
         p.fillRect(self.rect(), QColor(24, 25, 30))
         x0, x1 = self.tx(0), self.tx(path.duration)
@@ -52,9 +81,11 @@ class Timeline(QtWidgets.QWidget):
                 if i == len(xs) or di[i] != di[start]:
                     c = QColor(60, 70, 95) if di[start] % 2 == 0 else QColor(48, 56, 78)
                     p.fillRect(QRectF(xs[start], H - 18, xs[i - 1] - xs[start] + 1, 14), c)
-                    if xs[i - 1] - xs[start] > 30:
+                    room = xs[i - 1] - xs[start] - 6
+                    text = next((s for s in (f"dump {di[start]}", f"{di[start]}") if fm.horizontalAdvance(s) <= room), None)
+                    if text is not None:  # whole, or not at all
                         p.setPen(QColor(170, 180, 200))
-                        p.drawText(QRectF(xs[start] + 3, H - 18, xs[i - 1] - xs[start], 14), Qt.AlignmentFlag.AlignVCenter, f"dump {di[start]}")
+                        p.drawText(QRectF(xs[start] + 3, H - 18, room + 3, 14), Qt.AlignmentFlag.AlignVCenter, text)
                     start = i
             # proxy cache: green where the gas of the frame's dump is already in memory
             if ed.proxy is not None:
@@ -83,7 +114,9 @@ class Timeline(QtWidgets.QWidget):
             p.setPen(QColor(110, 110, 120))
             p.drawLine(QPointF(x, 22), QPointF(x, 30))
             p.setPen(QColor(150, 150, 160))
-            p.drawText(QPointF(x + 2, 15), f"{t:g}s")
+            text = f"{t:g}s"
+            w = fm.horizontalAdvance(text)
+            p.drawText(QPointF(x + 2 if x + 2 + w <= self.width() else x - 2 - w, 15), text)  # (the last one: before its mark)
             t += step
 
         # stretched segments: the time between the keys was changed with their ends' speed kept

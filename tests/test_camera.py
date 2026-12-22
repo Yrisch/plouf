@@ -174,3 +174,17 @@ def test_stereo_parallax_behind_and_in_front_of_the_screen():
     np.testing.assert_allclose(ly, ry, atol=1e-9)  # no vertical disparity anywhere
     assert rx[0] - lx[0] > 1  # behind the target: right eye image to the right, behind the screen
     assert rx[1] - lx[1] < -1  # in front: crossed, out of the screen
+
+
+def test_look_from_and_frame_a_sphere():
+    st = CamState(pos=[1.0, -4.0, 2.0], target=[1.0, 1.0, 1.0], up=[0.1, 0, 1], fov=30.0)
+    d = st.distance
+    st.look_from((0, 0, 1), (0, 1, 0))
+    np.testing.assert_allclose(st.pos, [1, 1, 1 + d])
+    np.testing.assert_allclose(st.basis(), [[0, 0, -1], [1, 0, 0], [0, 1, 0]], atol=1e-12)
+    for fov in (30.0, 90.0):  # the same part of the frame whatever the fov
+        st.fov = fov
+        st.frame_sphere([5.0, 0.0, 0.0], 2.0)
+        np.testing.assert_allclose(st.target, [5, 0, 0])
+        np.testing.assert_allclose(st.basis()[0], [0, 0, -1], atol=1e-12)
+        assert st.frame_height == pytest.approx(2 * 2.0 * 2.75 * np.tan(np.radians(22.5)))

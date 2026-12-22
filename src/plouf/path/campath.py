@@ -175,6 +175,20 @@ DEFAULT_LAYER_LOOK = {
     "scale": "log",  # the colour range (clim) is log10 of the values ("log") or the values ("linear")
 }
 
+# options of the marks drawn over the picture (look["overlays"], render/overlays.py), by name
+DEFAULT_OVERLAYS = {
+    # size: height in px on a 1080 px tall frame (scaled with the frame height); anchor:
+    # overlays.ANCHORS; orientation: overlays.ORIENTATIONS (vertical: reading upwards)
+    "time": {"show": True, "size": 36.0, "anchor": "bottom right", "orientation": "horizontal", "opacity": 1.0},
+    # text: signed with a © (overlays.watermark_mark), empty: nothing drawn. New looks get their
+    # author's name (gui/author.py)
+    "watermark": {"show": True, "size": 24.0, "anchor": "bottom right", "orientation": "horizontal", "opacity": 0.7, "text": ""},
+    "scale_bar": {"show": False, "size": 30.0, "anchor": "bottom left", "orientation": "horizontal", "opacity": 1.0},
+    "colorbar": {"show": False, "size": 26.0, "anchor": "right", "orientation": "vertical", "opacity": 1.0},
+}
+# keys of looks from before the overlays -> (overlay, option)
+OLD_OVERLAY_KEYS = {"time_label": ("time", "show"), "label_size": ("time", "size")}
+
 DEFAULT_LOOK = {
     # layers of the dump drawn as column densities, by name (data/model.py), bottom first:
     # the first shown one is opaque, the next ones are blended over it (render/compose.py)
@@ -194,8 +208,7 @@ DEFAULT_LOOK = {
     "spike_angle": 0.0,
     "glow_gamma": 1.0,  # stars brighter than white: peak/white x drawn as x**glow_gamma (1: physical)  # degrees, counterclockwise on screen (0: along the frame axes)
     "auto_exposure": False,  # star exposure follows the brightest stars in view (+ the key exposure)
-    "time_label": True,
-    "label_size": 36.0,  # time label height in px on a 1080 px tall frame (scaled with the frame height)
+    "overlays": DEFAULT_OVERLAYS,
     "show_sinks": True,  # the sinks are drawn (not drawn: still selectable and followable)
     "sinks": DEFAULT_SINK_MODE,  # how sinks are drawn, see constants.SINK_MODES
     "star_max_racc_pc": STAR_MAX_RACC_PC,  # "cluster": sinks with a smaller accretion radius [pc] are stars
@@ -214,10 +227,15 @@ def normalize_look(look):
     A complete look (a new dict): defaults for the missing keys and layer options. The
     keys of looks from before the layers, "show_gas" and "cmap", are the gas layer's
     options: when present they are moved into look["layers"]["gas"] (so they also act as
-    aliases: dict(look, show_gas=False) hides the gas).
+    aliases: dict(look, show_gas=False) hides the gas). In the same way "time_label" and
+    "label_size" are options of the time overlay (OLD_OVERLAY_KEYS).
     """
     out = new_look()
-    out.update({k: copy.deepcopy(v) for k, v in look.items() if k not in ("show_gas", "cmap")})
+    out.update({k: copy.deepcopy(v) for k, v in look.items() if k not in ("show_gas", "cmap", *OLD_OVERLAY_KEYS)})
+    out["overlays"] = {name: {**opts, **out["overlays"].get(name, {})} for name, opts in DEFAULT_OVERLAYS.items()}
+    for key, (name, option) in OLD_OVERLAY_KEYS.items():
+        if key in look:
+            out["overlays"][name][option] = look[key]
     layers = out["layers"]
     if "show_gas" in look or "cmap" in look:
         gas = layers.setdefault("gas", {})
@@ -467,9 +485,11 @@ class CameraPath:
 
         fp = SerialHermite(ts, R, ease, tol, stretch=st)
         fd = SerialHermite(ts, logd, ease, 1e-6, monotone=True, stretch=st)
+        # orthographic keys: the frame height is what is seen of fov and distance (evaluate)
+        fh = SerialHermite(ts, np.log([max(k.state.frame_height, 1e-300) for k in ks]), ease, 1e-6, monotone=True, stretch=st)
         fu = SerialHermite(ts, U, ease, 1e-3, stretch=st)
         fs = SerialHermite(ts, S, ease, 1e-9, monotone=True, stretch=st)
-        fs = (fs, ByMode(ts, np.array([k.state.clim for k in ks]), modes, ease, st), modes)  # ranges: per mode (column / slice)
+        fs = (fs, ByMode(ts, np.array([k.state.clim for k in ks]), modes, ease, st), fh)  # ranges: per mode (column / slice)
 
         frames = [None]
         for k in ks:
@@ -554,7 +574,8 @@ class CameraPath:
         if abs(ts[i] - tc) < 1e-9:
             return self.keyframes[i].state.copy()  # exactly the key, up vector as typed
         dd, T, P, W = self._world(np.array([tc]))
-        fs, fclim, modes = fs
+        fs, fclim, fh = fs
+        key = self.keyframes[int(np.clip(np.searchsorted(ts, tc, side="right") - 1, 0, len(ts) - 1))].state  # camera modes: switched at keys
         s, c = fs(tc), fclim(tc)
         st = CamState(
             P[0],
@@ -566,8 +587,11 @@ class CameraPath:
             exposure=float(s[1]),
             extinction=float(s[2]),
             layers={},
-            slice=modes[int(np.clip(np.searchsorted(ts, tc, side="right") - 1, 0, len(ts) - 1))],  # switched at keys
+            slice=key.slice,
+            ortho=key.ortho,
         )
+        if st.ortho:  # keys that look the same stay the same between them, whatever their fov and distance
+            st.frame_height = float(np.exp(fh(tc)).item())
         look = normalize_look(self.look)["layers"]
         for name, (fop, fcl), cmaps, fc in lay:
             kv = {"opacity": float(fop(tc)[0]), "cmap": cmap_spec(dict(zip(cmaps, np.atleast_1d(fc(tc)).tolist())))}
@@ -641,6 +665,8 @@ class CameraPath:
         look = dict(d.get("look", {}))
         if "look" in d and "sinks" not in look:
             look["sinks"] = "cluster"  # files from before the sink modes: stars and cores, as they were rendered
+        if "look" in d and "watermark" not in look.get("overlays", {}):  # from before the watermark: without, as they were rendered
+            look["overlays"] = {**look.get("overlays", {}), "watermark": {"show": False}}
         p = CameraPath(
             keyframes=[Keyframe.from_dict(k) for k in d.get("keyframes", [])],
             fps=float(d.get("fps", 30.0)),

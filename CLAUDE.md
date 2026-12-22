@@ -48,7 +48,7 @@ src/plouf/
 | module | role | may import |
 |---|---|---|
 | `constants.py` | physical constants (cgs; SI ones `_SI` / `_W` / `_M` for the star photometry), `LEGACY_UNITS` and `DEFAULT_CODE_UNITS`, `DEFAULT_CLIM` (cgs), `SINK_MODES`, `STAR_MAX_RACC_PC` (default star / core threshold of the cluster mode) | — |
-| `path/camera.py` | `CamState`, camera maths (`basis`, orbit/turntable/look/level, `_keep_hint`), `project`, `unproject_delta`, `frustum_corners`, `stereo_eyes` | numpy |
+| `path/camera.py` | `CamState`, camera maths (`basis`, orbit/turntable/look/level, `_keep_hint`), `project`, `depth`, `ray`, `unproject_delta`, `window_state` (a window of an orthographic view), `frustum_corners`, `stereo_eyes` | numpy |
 | `path/campath.py` | `SerialHermite`, `Smoothstep`, `Keyframe`, `CameraPath` (keys → state at t, following, `retime_segment`), `make_orbit`, `DEFAULT_LOOK` (`"layers"`: per layer `show` / `cmap` / `clim` / `opacity`), `normalize_look` (old `show_gas` / `cmap` → the gas layer), `layer_look`, `layer_looks` | path |
 | `data/model.py` | what a dump holds, whatever the code: `Dump` (units, time, layers), `Layer` (name, `kind`: `sph` / `points` / `unknown`, `n`, `fields`, `meta`, lazy `read(*fields)`, standard quantities `get("pos", "size", "alive", "id", "mass", "vel", "density")`; `read` / `get` take `at=` element indices to read only those), `Field` (dtype, unit dimensions, or the physical `unit` of a field not in code units) | — |
 | `data/quantities.py` | what a layer can be drawn as besides its column (`quantities(layer)`: its float fields and `density`), `dims_of` / `plane_dims` / `plane_cgs` (a map's dimensions, cgs value of its code unit), `display` (its display unit label and cgs value), `read_quantity` (stored values), `default_scale`, `label` | numpy, constants, units |
@@ -64,12 +64,16 @@ src/plouf/
 | `scenes/__init__.py` | the scene interface (docstring), `ENGINES`, `SCENES` registry (engine, kind) → class, `resolve_engine`, `make_scene` → `LayerScenes` (a scene per layer drawn, by its kind; the gas one is the main scene: time, units, sinks, extinction; `main_only` engines leave other layers to native), `Cancelled`, `alive_sinks` | data |
 | `scenes/shamrock/` | `init_shamrock` (the only `import shamrock`, lazy); `sph.py`: `ShamrockSPHScene` (Phantom dump in a shamrock SPH model) | shamrock, path, scenes |
 | `scenes/native/sph.py` | `column_render`, `column_to_points`, `NativeSPHScene` | kernels, path, data, scenes |
-| `render/compose.py` | colormaps, `gas_index`, sink discs (`disc_cover`, `sink_discs`), label, `compose` (exact; one layer: the uint8 / `shade` paths, several: `blend_layers` in float64), `save_png` | kernels, path |
+| `render/colormaps.py` | `lut`, `lut8` (colour tables of a colormap or a fade), `quantize` | numpy, matplotlib |
+| `render/legend.py` | `Legend`: what a frame says beside its picture (time, frame height, a `Colorbar` per layer drawn) in the display units, plain data; `make_legend` | path, data |
+| `render/overlays.py` | the marks over the picture: `OVERLAYS` (name → function giving a `Mark`), `patches` (placed RGBA images, for `compose` and the viewfinder), `draw_overlays` | path, data, colormaps, Pillow |
+| `render/figure.py` | scientific figures: `save_figure` / `make_figure` (matplotlib without pyplot, laid out in pixels), `axes_of`, `axis_name`, `DEFAULT_FIGURE`, `FORMATS` | colormaps, matplotlib |
+| `render/compose.py` | `gas_index`, sink discs (`disc_cover`, `sink_discs`), `compose` (exact; one layer: the uint8 / `shade` paths, several: `blend_layers` in float64), `save_png` | kernels, path |
 | `render/proxy.py` | instant views only: `splat_column`, `splat_sph`, float-bits colour tables (`gas_index_fast`, `lut32`), `proxy_frame` | kernels, path, compose |
 | `render/stars.py` | `StarLight` (photometry, PSF look constants, stretch, dots, auto exposure), `star_exposure` | kernels, path |
-| `render/frame.py` | `FrameRenderer`: scene column + sinks + stars + `compose` | render, data |
+| `render/frame.py` | `FrameRenderer`: scene column + sinks + stars + `compose`; `legend` | render, data |
 | `render/server.py` | `server_main` (the editor's render process) | scenes, render, data |
-| `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `viewmode` (`ViewMode`, `ViewCanvas`, `ViewPanel`), `worldview`, `viewfinder`, `timeline`, `inspectors` (panels, dialogs; `TrackingPanel`: the method clicks pick targets with, a group's radius, Look at / Ride along / Stop, both modes; `LookPanels`: the Layers box and a panel per ticked layer, the sinks' being `SinkLook`, shared by both modes; `Editor.dump_layers` gives the layer rows), `workers` (render process client `RenderClient`, tracks thread, `LatestWorker` for the proxy), `keymaps`, `qtutil` | everything (of `scenes/`: `ENGINES` and `drawable_kinds` only, never a scene) |
+| `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `frame` (`build_frame`: a mode's page, tools on top, view, time bar, side panel; `SideSplit`: the panel resized and hidden by its edge; `ViewTools`: the tools of a view, both modes, each adding its own by `add_tools`; `BarButton`: symbols drawn, not font glyphs; `AXIS_VIEWS`), `livecamera` (`LiveCamera`: what the tools do to a mode's camera, inherited by `Editor` and `ViewMode`; the fit of the colour ranges), `viewmode` (`ViewMode`, `ViewCanvas`, `DumpBar`, `ViewPanel`), `worldview`, `viewfinder`, `timeline` (`TimeBar`, `Timeline`), `inset` (`InsetViews`: two views in the room of one, the movie's world view in a small window over its viewfinder), `moviepanel` (`MoviePanel`, the movie editor's side panel; `KeyframePanel`), `inspectors` (the panels' sections and the dialogs; `CameraPanel`: position, target, up, both modes; `KeyMark`: the ◆ beside a value that keys hold, movie editor; `CameraLength`: distance or frame height, in the display unit; `TrackingPanel`: the method clicks pick targets with, a group's radius, Look at / Ride along / Stop, both modes; `LookPanels`: a section per layer, the sinks' being `SinkLook`, shared by both modes; `OverlaysBox`: the overlays' options, shared by both modes; `Editor.dump_layers` gives the layer rows), `section` (`Section`: what the side panels are made of: foldable, an optional checkbox, a summary when folded, the rarer options behind ⋯), `workers` (render process client `RenderClient`, tracks thread, `LatestWorker` for the proxy), `author` (who signs the new looks), `figure` (the scientific figure of the view mode: `ExportWindow`, `FigureBox`), `keymaps`, `qtutil` | everything (of `scenes/`: `ENGINES` and `drawable_kinds` only, never a scene) |
 | `render_movie.py` | batch renderer | path, data, scenes, render |
 
 Imports inside the package are relative. Dependency rules:
@@ -91,11 +95,12 @@ Imports inside the package are relative. Dependency rules:
   `multiprocessing` *spawn* process (`render.server.server_main`) talking over a `Pipe`.
   Requests are dicts (`{"cmd": "render"|"tracks"|"quit", ...}`, renders carry the dump
   `format`); the server drains the pipe and only serves the latest render request (stale
-  ones are dropped, except `keep` exports), and first replies `{"type": "engine", "name"}`.
+  ones are dropped, except the exports, `"save"`: the process writes their file itself and
+  replies `saved`; both modes ask for them through `Editor.export_image`), and first replies `{"type": "engine", "name"}`.
   A render in progress is cancelled when the view it is for is gone: `Viewfinder`
   (`_drop_stale_render`, at paint) calls `RenderClient.cancel()`, which bumps a shared
   generation counter; the server's `check()` (between steps, and between chunks of
-  particles in the native renderer) raises `Cancelled` for older non-`keep` requests and replies
+  particles in the native renderer) raises `Cancelled` for older requests (not the exports) and replies
   `{"type": "cancelled", "id"}`. The process runs at `RENDER_NICE`. Never import or call
   shamrock in the GUI process.
 * **Modes**: `Editor` holds a `QStackedWidget` with the view mode (`ViewMode`) and the
@@ -184,7 +189,8 @@ Imports inside the package are relative. Dependency rules:
    never saved) so the target is centred in both eyes. Everything that maps world to
    pixels goes through `project`, which applies the shift; the shamrock scene's `column`
    renders a centred camera `2|shift|` px wider and crops. A new
-   projection elsewhere must honour `shift` too. Both eyes use the mono star exposure.
+   projection elsewhere must honour `shift` too. (Orthographic eyes are turned around the
+   target instead: invariant 23.) Both eyes use the mono star exposure.
 12. **The native SPH renderer integrates along the real rays.** Each pixel gets
    `m / h^2 F(d / h)` per particle, `d` the distance from the particle to that pixel's
    ray (`kernels/sph.py`), not to the pixel in the image plane (that was 10-20% off near
@@ -201,7 +207,7 @@ Imports inside the package are relative. Dependency rules:
 14. **Sinks are split by the look**, never at load: scenes, tracks and the render process
    carry the raw alive sinks (`id`, `pos`, `mass` [M☉], `racc`), and `split_sinks(look)`
    decides stars / discs per frame (`look["sinks"]`, `constants.SINK_MODES`; none when
-   `look["show_sinks"]` is False, the sinks checkbox of the Layers box). Old path files
+   `look["show_sinks"]` is False, the checkbox of the sinks' section). Old path files
    (no `sinks` key) load as `"cluster"` so they render as before; new ones default to
    markers; the old mode `"hidden"` loads as `show_sinks` False.
 15. **Real renders keep full precision.** Speed shortcuts (float32, coarser grids or
@@ -274,9 +280,45 @@ Imports inside the package are relative. Dependency rules:
    `radius_pc`) stay so. Path files are version 2; version 1 ranges (M☉/pc², the old
    display units) are converted at load (`campath._ranges_to_cgs`, quantities once their
    dimensions are known: `units.migrate_quantity_ranges`).
+22. **Overlays are drawn once, at the output's resolution**: by `compose` in exports and
+   movies, by the viewfinder on screen (`Viewfinder._paint_overlays`, over the proxy and the
+   preview renders, which come without them: `FrameRenderer.render(overlays=False)`), both
+   from `overlays.patches`. They write what the `Legend` says, never compute it; the editor's
+   (`Editor.legend`) and `FrameRenderer.render`'s both come from `make_legend` and are the same
+   (`test_the_instant_views_and_the_renders_write_the_same_legend`). Sizes are in px of a
+   `REF_HEIGHT` tall frame. Old looks (`time_label`, `label_size`) are read as the time
+   overlay's options (`OLD_OVERLAY_KEYS`). The watermark's text is an option of the look
+   (saved in the path), given to new looks by the GUI only (`gui/author.py`: `Author.new_look`,
+   used wherever the editor makes a look); files without one load with it unticked.
+23. **Orthographic is a camera mode** (`CamState.ortho`, per key, switched at keys, saved only
+   when set): the limit fov → 0 from infinity with the frame height at the target kept.
+   `project` returns the target's distance as the depth of every point, so whatever scales
+   with it (`pixel_size`, discs, footprints) and `z > ZNEAR` (nothing is behind) hold for both
+   projections: test and scale with `project`'s z, and use `depth()` where the true depth
+   matters (what is in front of a star), `ray()` (origin, direction) for lines of sight.
+   Columns go through everything, behind the camera position too
+   (`test_columns_match_the_kernels_integrated_along_parallel_lines`,
+   `test_columns_are_the_limit_of_perspective_from_infinity`). Scenes without `orthographic`
+   (shamrock) leave it to native, columns and star extinction. Stereo eyes turn around the target.
+   Star fluxes are those at `STAR_ORTHO_DISTANCE_PC`: the zoom does not change them.
+   Only `CamState.frame_height` is seen of fov and distance (degenerate): the GUI shows it in
+   their place (`inspectors.CameraLength`), `zoom` changes it by the distance (the fov is kept for
+   the perspective), and `evaluate` interpolates it, not the two apart.
+24. **Scientific figures** (`render/figure.py`, view mode only) are orthographic only, their axes
+   the simulation coordinates (`axes_of` agrees with `project`), their picture a real render of
+   the window (`window_state`, invariant 15) without any overlay (no watermark), drawn pixel for
+   pixel, their texts from the same `Legend` as the overlays. The render process writes them
+   (a request with `"save"` and `"figure"`, the options). matplotlib's default style is
+   forced: a user's matplotlibrc never changes them.
 
 ## Extending
 
+* **New overlay**: a function in `render/overlays.py` returning a `Mark` (its box and how to
+  paint it), registered in `OVERLAYS`; its default options in `campath.DEFAULT_OVERLAYS`; its
+  name in `inspectors.OverlaysBox.NAMES`. What it writes goes in `Legend`, filled by
+  `make_legend`. It is painted lying: turning it (`orientation`), placing, the dark
+  outline, opacity, blending, the instant views
+  and the panel need nothing more.
 * **Heavy loop**: a per particle / pixel / star loop goes in `kernels/<domain>.py` as an
   `@njit(nogil=True, cache=True)` function (`parallel=True` only for render-sized work
   off the GUI thread), behind a plain Python wrapper that converts the arguments; it takes
@@ -311,17 +353,19 @@ Imports inside the package are relative. Dependency rules:
   `DEFAULT_LAYER_LOOK` for an option of each layer (old path files get it through
   `normalize_look`, in `CameraPath.__post_init__`; a layer option gets its control in
   `inspectors.LookPanels`, shared by both modes: keyed in the movie editor, the per-key
-  values on the live camera, the look's otherwise), a control in `gui/inspectors.py`
-  `MovieInspector`, and use it in `render/compose.py` / `render/stars.py` /
+  values on the live camera, the look's otherwise), a control in `gui/moviepanel.py`
+  `MoviePanel`, and use it in `render/compose.py` / `render/stars.py` /
   `FrameRenderer.render`. If it affects the instant preview, mirror it in
   `gui/viewfinder.py`; if the view mode should offer it, add it to `ViewPanel`.
 * **New per-key value**: add it to `CamState` (with a default, so old files load), interpolate
-  it in `CameraPath._build` / `_world`, expose it in `CameraInspector`. A per-key value of a
+  it in `CameraPath._build` / `_world`, expose it in `moviepanel.KeyframePanel` (or `CameraPanel`, `ViewTools`: both modes) with a `KeyMark`. A per-key value of a
   layer goes in `CamState.layers`, `layer_at` and `CameraPath._build_layers`. Use monotone
   mode for scalars that must not overshoot.
 * **Star look**: tuning constants are at the top of `StarLight` in `render/stars.py`
   (`I_SOFT`, `I_WHITE`, `CORE_FWHM`, `HALO_*`, `SPIKE_FRAC`, `RADIUS`, extinction ratios). The look options `spike_angle`
   and `glow_gamma` (`StarLight.limit_glow`, stars brighter than white) act on top of them.
+* **Panel options**: in a `Section`: used often in its `body`, else in its `more` (⋯); its
+  `set_summary` says what matters when it is folded. `key` (`"<mode>/<name>"`) names it in the settings.
 * **Keyboard**: shortcuts go through `KEYMAPS` / `key_char` in `gui/keymaps.py` (QWERTY
   and AZERTY), view mode keys through `VIEW_KEYS` / `view_shortcuts` (each one is a
   `Navigate` menu action, `ViewMode.build_menu`); never hard-code a letter.
@@ -334,6 +378,10 @@ PLOUF_TEST_DUMP=/path/to/dump ./plouf test     # + shamrock tests (render proces
 ./plouf test tests/test_interpolation.py -k append
 ```
 
+* GitHub runs `ruff check` (rules in `pyproject.toml`: mistakes, not style) and the tests without
+  shamrock on the oldest and newest Python supported, for every pull request and push to `main`
+  (`.github/workflows/tests.yml`). The shamrock tests never run there: run them by hand before merging
+  a change of the rendering. A new dependency goes in `requirements.txt`.
 * `tests/conftest.py` writes a small synthetic simulation (`sim` fixture): 5 Phantom
   dumps (the last one a single precision "small" dump), a gas ball losing particles to
   accretion, sinks moving on straight lines (so Hermite tracks are exact), one star

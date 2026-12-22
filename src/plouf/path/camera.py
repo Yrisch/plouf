@@ -90,6 +90,10 @@ class CamState:
     # a slice: the layers are drawn on the plane through the target facing the camera
     # (slice_plane), not integrated along the rays; switched at keys (CameraPath.evaluate)
     slice: bool = False
+    # orthographic: parallel lines of sight, the camera seen from infinity (fov -> 0 with the
+    # frame height at the target kept: frame_height, all that fov and distance mean then; it is
+    # changed by the distance, the fov waits for the perspective). No point is behind the camera. Switched at keys, like slice
+    ortho: bool = False
     # per-key values of the layers drawn, {layer name: {"clim": (lo, hi) log10 Msun/pc^2 (not
     # for the gas: clim above), "opacity", "cmap": a colormap name or [[name, weight], ...]
     # (a fade between colormaps)}}; what a key does not set comes from the look
@@ -105,6 +109,7 @@ class CamState:
         self.ride = bool(self.ride) and self.follow is not None
         self.ease = bool(self.ease)
         self.slice = bool(self.slice)
+        self.ortho = bool(self.ortho)
         self.layers = {name: _key_layer(v) for name, v in (self.layers or {}).items()}
 
     def copy(self):
@@ -135,6 +140,22 @@ class CamState:
     def distance(self):
         return float(np.linalg.norm(self.target - self.pos))
 
+    @property
+    def frame_height(self):
+        """Height of the frame at the target [code length]: the scale of an orthographic camera."""
+        return 2.0 * self.distance * math.tan(math.radians(self.fov) / 2)
+
+    @frame_height.setter
+    def frame_height(self, height):
+        self.dolly(height / self.frame_height)
+
+    def zoom(self, factor):
+        """Show more (factor > 1) or less: a wider fov, or for an orthographic camera a higher frame."""
+        if self.ortho:
+            self.frame_height *= factor
+        else:
+            self.fov = float(np.clip(self.fov * factor, 1.0, 150.0))
+
     def orthonormalized(self):
         s = self.copy()
         s.up = s.basis()[2]
@@ -154,6 +175,7 @@ class CamState:
             "ride": self.ride,
             "ease": self.ease,
             **({"slice": True} if self.slice else {}),
+            **({"ortho": True} if self.ortho else {}),
             **({"layers": _layers_json(self.layers)} if self.layers else {}),
         }
 
@@ -177,6 +199,7 @@ class CamState:
             and self.ride == other.ride
             and self.ease == other.ease
             and self.slice == other.slice
+            and self.ortho == other.ortho
             and _layers_json(self.layers) == _layers_json(other.layers)
         )
 
@@ -249,6 +272,17 @@ class CamState:
         """Move toward the target, factor < 1 gets closer."""
         self.pos = self.target + (self.pos - self.target) * factor
 
+    def look_from(self, side, up):
+        """Look at the target from a side of it (the direction to the camera), at the same distance."""
+        self.pos = self.target + normalize(side) * self.distance
+        self.up = np.array(up, dtype=float)
+
+    def frame_sphere(self, center, radius):
+        """Target center from the same side, at the distance where a sphere of this radius fills most of the frame."""
+        d = normalize(self.pos - self.target)
+        self.target = np.array(center, dtype=float)
+        self.pos = self.target + d * radius * 2.75 * math.tan(math.radians(22.5)) / math.tan(math.radians(self.fov) / 2)
+
     def fly(self, forward, right, upward):
         """Translate camera and target in camera frame, in units of the distance."""
         d, r, u = self.basis()
@@ -275,12 +309,14 @@ def project(state, pts, nx, ny):
     """
     Project world points into screen coordinates.
 
-    Returns (sx, sy, z) where z is the depth along the view direction,
-    sx, sy are continuous screen coordinates (top-left origin, y down).
+    Returns (sx, sy, z): sx, sy are continuous screen coordinates (top-left origin, y
+    down), z is the depth sizes on screen scale with (pixel_size(state, z)), a point being
+    in front of the camera when z > ZNEAR: the depth along the view direction, or for an
+    orthographic camera the distance of its target, whatever the point (depth(): the true one).
     """
     d, r, u = state.basis()
     rel = np.asarray(pts, dtype=np.float64) - state.pos
-    z = rel @ d
+    z = np.full(rel.shape[:-1], state.distance) if state.ortho else rel @ d
     x = rel @ r
     y = rel @ u
     th = math.tan(math.radians(state.fov) / 2)
@@ -292,14 +328,37 @@ def project(state, pts, nx, ny):
     return sx, sy, z
 
 
+def window_state(state, x, y, height):
+    """
+    The camera of a window of an orthographic view: its centre (from the view's, y down) and
+    height in units of the frame's. The same plane through the target, the same scale.
+    """
+    s = state.copy()
+    k = s.frame_height / s.distance  # (pan is in units of the distance)
+    s.pan(x * k, -y * k)
+    s.frame_height *= height
+    return s
+
+
+def depth(state, pts):
+    """Depth of points along the view direction, from the camera position (negative: behind it), whatever the projection."""
+    return (np.asarray(pts, dtype=np.float64) - state.pos) @ state.basis()[0]
+
+
 def ray(state, sx, sy, nx, ny):
-    """Unit direction of the ray from the camera through the screen point (sx, sy) of an nx x ny view (inverse of project)."""
+    """
+    The line of sight of the screen point (sx, sy) of an nx x ny view (inverse of project):
+    (origin, unit direction). It starts at the camera; for an orthographic camera it is a whole
+    line, the origin being its point at the camera's depth.
+    """
     d, r, u = state.basis()
     th = math.tan(math.radians(state.fov) / 2)
     x = (2.0 * sx / nx - 1.0 + state.shift) * th * nx / ny
     y = (1.0 - 2.0 * sy / ny) * th
+    if state.ortho:
+        return state.pos + (r * x + u * y) * state.distance, d
     v = d + r * x + u * y
-    return v / np.linalg.norm(v)
+    return state.pos, v / np.linalg.norm(v)
 
 
 def stereo_eyes(state, angle_deg, nx, ny):
@@ -314,8 +373,17 @@ def stereo_eyes(state, angle_deg, nx, ny):
     screen plane; what is behind it appears behind the screen. The shift is a whole
     number of pixels so that the gas render can be a wider image cropped exactly
     (the scenes' column, scenes/). Returns (left, right).
+
+    An orthographic camera only shows depth when it turns: its eyes are turned by ±angle/2
+    around the target (about the camera's up: no vertical disparity either), without shift.
     """
     d, r, u = state.basis()
+    if state.ortho:
+        eyes = (state.copy(), state.copy())
+        for e, side in zip(eyes, (-1, 1)):
+            e.pos = state.target + rotate(state.pos - state.target, u, side * math.radians(angle_deg) / 2)
+            e.up = u
+        return eyes
     D = state.distance
     b = D * math.tan(math.radians(angle_deg) / 2)
     th = math.tan(math.radians(state.fov) / 2)
@@ -369,7 +437,7 @@ def slice_feet(state, pos, h, nx, ny, support):
 
 
 def pixel_size(state, z, ny):
-    """World size of one pixel at depth z."""
+    """World size of one pixel at depth z (project's)."""
     return 2.0 * z * math.tan(math.radians(state.fov) / 2) / ny
 
 

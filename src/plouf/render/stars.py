@@ -13,7 +13,7 @@ kernels/stars.py. Used both by the render process and by the editor (dots, expos
 
 import numpy as np
 
-from ..constants import C_LIGHT_SI, H_PLANCK_SI, K_BOLTZ_SI, LSUN_W, PC_M, RSUN_M, SIGMA_SB_SI
+from ..constants import C_LIGHT_SI, H_PLANCK_SI, K_BOLTZ_SI, LSUN_W, PC_M, RSUN_M, SIGMA_SB_SI, STAR_ORTHO_DISTANCE_PC
 from ..kernels import stars as kstars
 from ..path.camera import ZNEAR, project
 
@@ -134,8 +134,11 @@ class StarLight:
         return rgb / rgb.max(axis=1, keepdims=True)
 
     def fluxes(self, state, pos, lum_rgb, sigma_los, pc_per_unit):
-        """(N, 3) fluxes at the camera [W/m^2]."""
-        d_m = np.maximum(np.linalg.norm(pos - state.pos, axis=1), 1e-6) * pc_per_unit * PC_M
+        """(N, 3) fluxes at the camera [W/m^2]; an orthographic one sees every star as from STAR_ORTHO_DISTANCE_PC, whatever its frame height."""
+        if state.ortho:
+            d_m = np.full(len(pos), STAR_ORTHO_DISTANCE_PC * PC_M)
+        else:
+            d_m = np.maximum(np.linalg.norm(pos - state.pos, axis=1), 1e-6) * pc_per_unit * PC_M
         F = lum_rgb / (4 * np.pi * d_m**2)[:, None]
         if sigma_los is not None and state.extinction > 0:
             tau = self.TAU_V_PER_SIGMA * state.extinction * sigma_los[:, None] * self.EXT_RGB[None, :]

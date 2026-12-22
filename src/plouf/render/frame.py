@@ -15,16 +15,16 @@ import time
 import numpy as np
 
 from ..path.track.sinks import split_sinks
-from ..path.camera import ZNEAR
+from ..path.camera import ZNEAR, project
 from ..path.campath import layer_looks
-from ..data.units import time_label
 from .compose import compose, sinks_in_slice
+from .legend import make_legend
 from .stars import StarLight
 
 
 class FrameRenderer:
     """
-    Full frame (layers + cores + stars + label) from the scenes of a dump (scenes.LayerScenes,
+    Full frame (layers + cores + stars + overlays) from the scenes of a dump (scenes.LayerScenes,
     or a single scene: then the gas only), shared by the render process and the batch renderer.
     """
 
@@ -57,10 +57,17 @@ class FrameRenderer:
             self._lum_cache = (key, self.starlight.luminosities(star_mass)[0])
         return self._lum_cache[1]
 
-    def render(self, state, nx, ny, look, timings=None, exposure=None, check=None):
+    def legend(self, state, look):
+        """What is written beside the picture of a camera (render/legend.py): by its overlays, or by the figure it is in."""
+        sc = self.scene
+        names = [n for n, _ in layer_looks(look, state) if (sc.has(n) if hasattr(sc, "has") else n == "gas")]
+        return make_legend(state, look, sc.code_units, sc.time, lambda n, q, s: sc.display(n, q, look.get("units"), s), names)
+
+    def render(self, state, nx, ny, look, timings=None, exposure=None, check=None, overlays=True):
         """
         exposure: star exposure to use instead of state.exposure (auto exposure), dex.
         check: called now and then, raises Cancelled to drop the render (see server_main).
+        overlays: False leaves them out (the editor's previews: it draws them itself, sharp on screen; the figures).
         """
         timings = {} if timings is None else timings
         sc = self.scene
@@ -94,13 +101,12 @@ class FrameRenderer:
             sig = None
             if state.extinction > 0 and not state.slice:  # a slice shows no gas in front of the stars
                 # only stars in front of the camera matter
-                d = state.basis()[0]
-                front = (pos - state.pos) @ d > ZNEAR
+                front = project(state, pos, nx, ny)[2] > ZNEAR
                 sig = np.zeros(len(pos))
                 sig[front] = sc.column_to_points(state.pos, pos[front], state=state, check=check)
             lum = self.star_lum(sinks["star_mass"])
             star_layer = self.starlight.render(state, pos, lum, sig, nx, ny, look, sc.pc_per_unit, exposure)
             timings["stars"] = time.perf_counter() - t0
 
-        label = time_label(sc.time, sc.code_units, look.get("units")) if look.get("time_label", True) else None
-        return compose(planes, state, look, sinks, star_layer, label, shape=(ny, nx))
+        legend = self.legend(state, look) if overlays else None
+        return compose(planes, state, look, sinks, star_layer, legend, shape=(ny, nx))

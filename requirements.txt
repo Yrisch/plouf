@@ -1,0 +1,8 @@
+# What plouf needs (README, "Installation"); shamrock is optional and built apart
+numpy
+scipy
+numba        # the kernels, src/plouf/kernels/
+matplotlib
+pillow
+PyQt6
+pytest       # ./plouf test

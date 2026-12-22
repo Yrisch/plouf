@@ -7,7 +7,8 @@
 View / navigate mode: explore the dumps with a free camera, no keyframes.
 
 A large view (ViewCanvas, a Viewfinder: same mouse / wheel / fly navigation as in the
-movie editor) and a side panel (ViewPanel): dump navigation, camera, display. Keys are
+movie editor) with its tools on top (frame.ViewTools), the dumps under it (DumpBar) and a side
+panel (ViewPanel). Keys are
 in keymaps.VIEW_KEYS (Space / B next / previous dump, as in splash).
 
 The mode has its own camera, look and selection, independent from the movie editor. It
@@ -17,7 +18,6 @@ sample, preview, sinks...).
 """
 
 import json
-import math
 import os
 
 import numpy as np
@@ -26,29 +26,28 @@ from PyQt6.QtCore import QPointF, Qt, QTimer
 from PyQt6.QtGui import QColor
 
 from ..path.track import is_sink, target_method
-from ..path.camera import CamState, normalize
-from ..path.campath import layer_look, layer_looks, new_look
-from ..render.compose import save_png
-from ..data.quantities import default_scale
-from ..data.units import time_label
-from ..render.proxy import sample_cgs, splat_layer
-from .inspectors import LookPanels, TrackingPanel, dspin
+from ..path.camera import CamState
+from ..path.campath import layer_look
+from .figure import FigureBox, width_spin
+from .frame import ViewTools, bar_button, build_frame
+from .inspectors import CameraPanel, LookPanels, OverlaysBox, TrackingPanel, dspin
 from .keymaps import keymap_hint, view_shortcuts
-from .qtutil import np_to_qimage
+from .livecamera import LiveCamera, fit_clim, refit_ranges, sample_entries, set_layer_clim, set_scale
+from .qtutil import fit_rect, np_to_qimage
+from .section import Section
 from .viewfinder import Viewfinder
 
 RENDER_SCALES = {"25 %": 0.25, "50 %": 0.5, "75 %": 0.75, "100 %": 1.0}  # render size / view size
-AXIS_DIRS = {"1": (0, -1, 0), "3": (1, 0, 0), "7": (0, 0, 1)}  # camera side of the target: front, side, top
 
 HELP = (  # (keys, action) rows of the key help (H); "{fly}" is the layout's fly keys
     ("Space / →", "next dump"),
     ("B / ←", "previous dump"),
     ("Shift+Space / Shift+B", "10 dumps forward / back"),
     ("Home / End", "first / last dump"),
-    ("P", "play through the dumps (rate in the panel)"),
+    ("P", "play through the dumps (rate under the view)"),
     ("LMB · Shift+LMB / MMB · RMB", "orbit · pan · look around"),
-    ("wheel · Ctrl+wheel · Alt+wheel", "dolly · fov · dolly zoom"),
-    ("+ / -", "zoom in / out (fov)"),
+    ("wheel · Ctrl+wheel · Alt+wheel", "dolly · fov · dolly zoom (orthographic: frame height)"),
+    ("+ / -", "zoom in / out"),
     ("1 / 3 / 7", "front / side / top view"),
     ("{fly}", "fly, roll (Shift ×5)"),
     ("O", "recentre on the gas"),
@@ -58,89 +57,9 @@ HELP = (  # (keys, action) rows of the key help (H); "{fly}" is the layout's fly
     ("Esc", "deselect"),
     ("G", "thirds grid"),
     ("Ctrl+E", "save image"),
+    ("Ctrl+Shift+E", "scientific figure: its window on the view (Esc: close)"),
     ("H", "this help"),
 )
-
-
-def sample_entries(e):
-    """
-    From a preview (type "points"): the extra of the gas sample ({"values", "quantity"} when
-    it carries a quantity's), and the samples of the other layers drawn ({name: {"pos",
-    "weight", "size", ["values", "quantity"]}}, render/proxy.py splat_layer).
-    """
-    pick = lambda p: {k: p[k] for k in ("values", "quantity", "value_cgs", "code") if k in p}  # noqa: E731
-    return pick(e), {k: {"pos": v["pos"], "weight": v["weight"], "size": v["size"], **pick(v)} for k, v in e.get("layers", {}).items()}
-
-
-def fit_clim(owner, name, state, nx, ny, quantity=None):
-    """
-    (scale, range) fitting a layer in the view of state, from owner's samples (the
-    Editor's or the ViewMode's: the gas's, or layer_samples), the range in cgs (log10 of
-    it on a log scale, data/units.py): its column (on a slice its density) from the 20th
-    to the 99.7th percentile of its splat; a quantity, its average along the rays from the
-    2nd to the 98th percentile, log10 when it is positive everywhere (data/quantities.py
-    default_scale). None without a sample of it (or one that does not carry the quantity yet).
-    """
-    if name == "gas":
-        s = {"pos": owner.sample, "weight": owner.weight, "size": getattr(owner, "sample_size", None), **getattr(owner, "sample_values", {})}
-    else:
-        s = dict(owner.layer_samples.get(name, {"pos": None}))
-    if s["pos"] is None:
-        return None
-    if not state.slice:
-        s["size"] = None  # plain splat: cheap, enough for percentiles
-    plane = splat_layer(s, state, nx, ny, quantity=quantity, dtype=np.float64)
-    if plane is None:
-        return None
-    unit = sample_cgs(s, quantity, state.slice)  # the map in code units: the range in cgs
-    if quantity is None:
-        nz = plane[plane > 0]
-        if not nz.size:
-            return None
-        lo, hi = np.log10(np.percentile(nz, [20, 99.7])) + math.log10(unit)
-        return "log", (float(lo), float(hi))
-    scale = default_scale(s["values"])
-    v = plane[np.isfinite(plane)]
-    if scale == "log":
-        v = np.log10(v[v > 0])
-    if not v.size:
-        return None
-    lo, hi = np.percentile(v, [2, 98])
-    if hi - lo < 1e-6 * max(abs(hi), 1):
-        lo, hi = (lo - 0.5, hi + 0.5) if scale == "log" else (lo - 0.5 * max(abs(lo), 1e-30), hi + 0.5 * max(abs(hi), 1e-30))  # uniform: around it
-    if scale == "log":
-        return scale, (float(lo + math.log10(unit)), float(hi + math.log10(unit)))
-    return scale, (float(lo * unit), float(hi * unit))
-
-
-AUTO_CMAPS = {"log": "inferno", "linear": "coolwarm"}  # a layer's colormap by its scale, while it is one of these
-
-
-def set_scale(opts, scale):
-    """A layer's scale fitted (opts: its look options): its colormap follows it, unless the user chose another one than AUTO_CMAPS's."""
-    if opts.get("cmap") in AUTO_CMAPS.values():
-        opts["cmap"] = AUTO_CMAPS[scale]
-    opts["scale"] = scale
-
-
-def refit_ranges(owner, look, state, nx, ny):
-    """Fit the range of every layer drawn on a camera state (its own value: a slice's ranges are of densities). The layers not fitted yet (no sample)."""
-    missing = []
-    for name, opts in layer_looks(look):
-        f = fit_clim(owner, name, state, nx, ny, opts["quantity"])
-        if f is None:
-            missing.append(name)
-        else:
-            set_layer_clim(state, name, f[1])
-    return missing
-
-
-def set_layer_clim(state, name, clim):
-    """A layer's Σ range on a camera state: the gas's is state.clim, the others' in state.layers."""
-    if name == "gas":
-        state.clim = clim
-    else:
-        state.layers.setdefault(name, {})["clim"] = clim
 
 
 class ViewCanvas(Viewfinder):
@@ -172,6 +91,41 @@ class ViewCanvas(Viewfinder):
             txt += f"  ·  proxy {self.proxy_ms:.0f} ms"
         return txt
 
+    # -- the window of a scientific figure (gui/figure.py), over the view: navigation goes on outside it
+
+    @property
+    def figure(self):
+        """The FigureBox while a figure is prepared, else None."""
+        box = self.ed.panel.figure
+        return box if box.on else None
+
+    def _paint_overlays(self, p, rect):
+        if self.figure is None:  # (a figure has its own texts)
+            super()._paint_overlays(p, rect)
+
+    def _paint_marks(self, p, rect):
+        super()._paint_marks(p, rect)
+        if self.figure is not None:
+            self.figure.paint(p, rect)
+
+    def _view_rect(self):
+        return fit_rect(self.width(), self.height(), self.ed.aspect())
+
+    def mousePressEvent(self, ev):
+        left = ev.button() == Qt.MouseButton.LeftButton and ev.modifiers() == Qt.KeyboardModifier.NoModifier
+        if left and self.figure is not None and self.figure.press(ev.position(), self._view_rect()):
+            self.setFocus()
+        else:
+            super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev):
+        if self._drag is not None or self.figure is None or not self.figure.drag(ev.position(), self._view_rect()):
+            super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        if self.figure is None or not self.figure.release():
+            super().mouseReleaseEvent(ev)
+
     def _fps_tick(self):
         if self.fps_text() != self._fps_text:
             self.update()
@@ -183,7 +137,8 @@ class ViewCanvas(Viewfinder):
         p.setFont(f)
         p.setPen(QColor(220, 220, 220))
         p.drawText(QPointF(rect.left() + 8, rect.top() + 16), mode)
-        p.drawText(QPointF(rect.left() + 8, rect.bottom() - 8), vm.info_text())
+        if not vm.dumps:
+            p.drawText(QPointF(rect.left() + 8, rect.bottom() - 8), "no simulation dumps (File → Set simulation dumps…)")
         if self.show_fps:
             self._fps_text = self.fps_text()
             p.setPen(QColor(140, 230, 140))
@@ -218,12 +173,12 @@ class ViewCanvas(Viewfinder):
             p.drawText(QPointF(box.left() + kw, y), t)
 
 
-class ViewMode(QtWidgets.QWidget):
+class ViewMode(LiveCamera, QtWidgets.QWidget):
     def __init__(self, ed):
         super().__init__()
         self.ed = ed
         self.live = CamState(pos=[0, -40, 15], target=[0, 0, 0], up=[0, 0, 1])
-        self.look = new_look()
+        self.look = ed.author.new_look()
         self.sample = None
         self.layer_samples = {}  # name -> sample of the other layers drawn, with the gas's (sample_entries)
         self.sample_values = {}  # the gas sample's quantity values, if it is drawn as one (sample_entries)
@@ -239,7 +194,6 @@ class ViewMode(QtWidgets.QWidget):
         self.preview_info = {}
         self.preview_key = None
         self.pending = {}
-        self.exports = {}
         self.render_scale = 0.5
         self.export_width = 1920
         self.playing = False
@@ -248,15 +202,9 @@ class ViewMode(QtWidgets.QWidget):
 
         self.canvas = ViewCanvas(self)
         self.panel = ViewPanel(self)
-        scroll = QtWidgets.QScrollArea()
-        scroll.setWidget(self.panel)
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setFixedWidth(self.panel.sizeHint().width() + 24)
-        lay = QtWidgets.QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(self.canvas, 1)
-        lay.addWidget(scroll)
+        self.tools = ViewTools(self.ed, self, keys=True)
+        self.player = DumpBar(self)
+        self.side = build_frame(self, self.tools, self.canvas, self.player, self.panel, "view")
 
         self.refine_timer = QTimer(self, singleShot=True, interval=250)
         self.refine_timer.timeout.connect(self.request_refine)
@@ -277,8 +225,8 @@ class ViewMode(QtWidgets.QWidget):
             ("last", "Last dump", lambda: self.set_dump(self.n_dumps - 1)),
             ("play", "Play / pause through the dumps", self.toggle_play),
             None,
-            ("zoom_in", "Zoom in (narrower fov)", lambda: self.zoom(1 / 1.15)),
-            ("zoom_out", "Zoom out (wider fov)", lambda: self.zoom(1.15)),
+            ("zoom_in", "Zoom in", lambda: self.zoom(1 / 1.15)),
+            ("zoom_out", "Zoom out", lambda: self.zoom(1.15)),
             ("view1", "Front view (from -Y)", lambda: self.axis_view("1")),
             ("view3", "Side view (from +X)", lambda: self.axis_view("3")),
             ("view7", "Top view (from +Z)", lambda: self.axis_view("7")),
@@ -287,11 +235,12 @@ class ViewMode(QtWidgets.QWidget):
             None,
             ("look_at", "Look at the selected sink / stop", lambda: self.follow("stop" if self.live.follow is not None else "look")),
             ("ride", "Ride along the selected sink", lambda: self.follow("ride")),
-            ("deselect", "Deselect", lambda: self.select_target(None)),
+            ("deselect", "Deselect", self.escape),
             None,
             ("grid", "Thirds grid", self.toggle_grid),
             ("help", "Key help", self.toggle_help),
             ("save_image", "Save image…", self.save_image),
+            ("figure", "Scientific figure…", self.open_figure),
         )
         for it in items:
             if it is None:
@@ -303,6 +252,8 @@ class ViewMode(QtWidgets.QWidget):
             menu.addAction(a)
             self.ed.addAction(a)  # window-wide shortcut, also while the menu bar is hidden
             self.actions[name] = a
+        for name in ("save_image", "figure"):
+            self.tools.save.menu().addAction(self.actions[name])
         self.update_shortcuts()
 
     def update_shortcuts(self):
@@ -341,7 +292,21 @@ class ViewMode(QtWidgets.QWidget):
         self.refine_timer.start()
         self.canvas.view_changed()  # repaints when its proxy is drawn, not once per mouse move
         if not from_panel:
-            self.panel.refresh()
+            self.refresh()
+
+    def refresh(self):
+        """Show the current state everywhere around the view."""
+        self.panel.refresh()
+        self.tools.set_state(self.live)
+        self.player.refresh()
+
+    def set_export_width(self, width):
+        """Width of the exports [px]."""
+        self.export_width = width
+        for spin in (self.panel.export_width, self.panel.figure.picture_width):
+            spin.setValue(width)
+        self.panel.summarize_rendering()
+        self.canvas.update()  # the window of a figure shows its size
 
     def commit(self):
         pass  # no undo history in the view mode
@@ -393,7 +358,7 @@ class ViewMode(QtWidgets.QWidget):
         if target is not None:
             self.ed.statusBar().showMessage(f"selected {self.target_label(target)}: T look at · Shift+T ride along", 5000)
         self.canvas.update()
-        self.panel.refresh()
+        self.refresh()
 
     # ------------------------------------------------------------------ dumps
 
@@ -412,24 +377,10 @@ class ViewMode(QtWidgets.QWidget):
         return self.dumps[self.dump_index()] if self.dumps else None
 
     def dump_time_text(self, i, digits=3):
-        """ "t = 5.240 Myr": dump i's time in the display units, None if not known yet."""
-        tr, code = self.ed.path.tracks, self.ed.code_units()
-        if tr is not None and i < tr.ndump and code is not None:
-            return time_label(tr.time[i], code, self.ed.units, digits)
-        m = self.ed.meta
-        if m and self.dumps and m["path"] == self.dumps[i]:
-            return time_label(m["time"], m["units"], self.ed.units, digits)
-        return None
+        return self.ed.dump_time_text(i, digits)
 
-    def info_text(self):
-        if not self.dumps:
-            return "no simulation dumps (File → Set simulation dumps…)"
-        i = self.dump_index()
-        txt = f"dump {i} / {self.n_dumps - 1}  ·  {os.path.basename(self.dumps[i])}"
-        t = self.dump_time_text(i)
-        if t is not None:
-            txt += f"  ·  {t}"
-        return txt + f"  ·  fov {self.live.fov:.1f}°  ·  distance {self.ed.length_text(self.live.distance)}"
+    def legend(self, state):
+        return self.ed.legend(state, self.look)
 
     def set_dump(self, i):
         """Show dump i; a followed sink keeps its place in the view (the camera moves with it)."""
@@ -472,7 +423,7 @@ class ViewMode(QtWidgets.QWidget):
             self.play_timer.stop()
             self.refine_timer.start()
         self.update_proxy()
-        self.panel.refresh()
+        self.refresh()
         self.canvas.update()
 
     def set_play_rate(self, rate):
@@ -516,11 +467,12 @@ class ViewMode(QtWidgets.QWidget):
             self._fit_defaults()
         if not self._framed:
             self._framed = True
-            self.recentre(keep_direction=False)
+            self.live.pos = self.live.target + np.array([0, -2.6, 0.9])  # the first direction
+            self.recentre()
             # the first view's range from its sample: the right one whatever the simulation's units
             nx, ny = self.preview_size(cap=320)
             refit_ranges(self, self.look, self.live, nx, ny)
-            self.panel.refresh()
+            self.refresh()
             self.live_changed()
 
     def on_proxy_ready(self, path, err):
@@ -538,33 +490,12 @@ class ViewMode(QtWidgets.QWidget):
         if msg["meta"]["path"] == self.dump_path() and (proxy is None or msg["meta"]["path"] in proxy.missing):
             self._use_sample({"pos": msg["sample"], "weight": msg["weight"], "size": None, "code": msg["meta"].get("units")}, msg["meta"]["path"])
         self.canvas.update()
-        self.panel.refresh()
+        self.refresh()
 
     # ------------------------------------------------------------------ camera
 
-    def recentre(self, keep_direction=True):
-        """Target the centre of the gas, at a distance that shows most of it."""
-        if self.sample is None:
-            return
-        c = np.median(self.sample, axis=0).astype(float)
-        R = float(np.percentile(np.linalg.norm(self.sample - c, axis=1), 90))
-        st = self.live
-        d = normalize(st.pos - st.target) if keep_direction else normalize([0, -2.6, 0.9])
-        st.target = c
-        st.pos = c + d * R * 2.75 * math.tan(math.radians(22.5)) / math.tan(math.radians(st.fov) / 2)
-        st.follow, st.ride = None, False
-        self.live_changed()
-
     def zoom(self, factor):
-        self.live.fov = float(np.clip(self.live.fov * factor, 1.0, 150.0))
-        self.live_changed()
-
-    def axis_view(self, digit):
-        """Look at the target from an axis, at the same distance (up +Z, or +Y from the top)."""
-        st = self.live
-        d = np.array(AXIS_DIRS[digit], dtype=float)
-        st.pos = st.target + d * st.distance
-        st.up = np.array([0.0, 1.0, 0.0]) if digit == "7" else np.array([0.0, 0.0, 1.0])
+        self.live.zoom(factor)
         self.live_changed()
 
     def follow(self, mode):
@@ -604,16 +535,8 @@ class ViewMode(QtWidgets.QWidget):
         self._fit_quantity.add(name)
         self.ed.update_proxy()
         self._fit_defaults()
-        self.panel.refresh()
+        self.refresh()
         self.live_changed(from_panel=True)
-
-    def set_slice(self, on):
-        """The view as a slice (or not): its ranges refitted (densities on a plane, not columns)."""
-        self.live.slice = bool(on)
-        nx, ny = self.preview_size(cap=320)
-        refit_ranges(self, self.look, self.live, nx, ny)
-        self.panel.refresh()
-        self.live_changed()
 
     def first_shown(self, name):
         """A layer ticked for the first time: its default Σ range fitted when its sample is there."""
@@ -635,12 +558,12 @@ class ViewMode(QtWidgets.QWidget):
                 opts["clim"] = list(f[1])
             self._fit_default.discard(name)
             self._fit_quantity.discard(name)
-            self.panel.refresh()
+            self.refresh()
             self.live_changed()
 
     def toggle_grid(self):
         self.canvas.show_grid = not self.canvas.show_grid
-        self.panel.refresh()
+        self.refresh()
         self.canvas.update()
 
     def toggle_help(self):
@@ -666,12 +589,6 @@ class ViewMode(QtWidgets.QWidget):
         self.canvas.update()
 
     def on_frame(self, msg):
-        if msg.get("keep"):
-            fname = self.exports.pop(msg["id"], None)
-            if fname:
-                save_png(msg["rgb"], fname)
-                self.ed.statusBar().showMessage(f"saved {fname} ({msg['info'].get('total', 0):.1f} s)", 8000)
-            return
         key = self.pending.pop(msg["id"], None)
         if key is None:
             return
@@ -684,29 +601,36 @@ class ViewMode(QtWidgets.QWidget):
 
     def on_error(self, msg):
         self.pending.pop(msg.get("id"), None)
-        self.exports.pop(msg.get("id"), None)
 
     def save_image(self):
         if not self.dumps:
             return
-        name = os.path.splitext(os.path.basename(self.dump_path()))[0]
-        fname, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save image", f"{name}.png", "PNG (*.png)")
-        if not fname:
-            return
         nx = int(self.export_width)
-        ny = max(1, int(round(nx / self.aspect())))
-        rid = self.render_client.request(
-            self.live, self.dump_path(), nx, ny, self.look, keep=True, exposure=self.live_exposure(nx, ny), fmt=self.ed.dump_format()
-        )
-        self.exports[rid] = fname
-        self.ed.statusBar().showMessage(f"rendering {nx}×{ny} image…")
+        self.ed.export_image("Save image", f"{self.dump_name()}.png", self, self.dump_path(), self.look, nx, max(1, int(round(nx / self.aspect()))))
+
+    def dump_name(self):
+        """The shown dump's file name without extension: the exports are named after it."""
+        return os.path.splitext(os.path.basename(self.dump_path()))[0]
+
+    def open_figure(self):
+        """Prepare a scientific figure: its window on the view, its options on top of the panel."""
+        self.panel.figure.open_figure()
+        self.side.show_panel()  # (its options are there)
+        QTimer.singleShot(0, lambda: self.side.scroll.verticalScrollBar().setValue(0))  # (once it is laid out)
+
+    def escape(self):
+        """Esc: close the figure being prepared, else deselect."""
+        if self.panel.figure.on:
+            self.panel.figure.close_figure()
+        else:
+            self.select_target(None)
 
     # ------------------------------------------------------------------ mode switch
 
     def activate(self):
         """The view mode becomes the shown one."""
         self.update_proxy()
-        self.panel.refresh()
+        self.refresh()
         self.canvas.setFocus()
         self.request_refine()
 
@@ -715,8 +639,87 @@ class ViewMode(QtWidgets.QWidget):
             self.toggle_play()
 
 
+class DumpBar(QtWidgets.QWidget):
+    """The dumps, under the view: step, play, the slider, which one is shown and its time."""
+
+    SLIDER_WIDTH = 100  # px, at least
+
+    def __init__(self, vm):
+        super().__init__()
+        self.vm = vm
+        self._updating = False
+        self._widths = [0]  # px of each of the label's texts (_write)
+        row = QtWidgets.QHBoxLayout(self)
+        row.setContentsMargins(8, 7, 8, 7)
+        row.setSpacing(6)
+        self.buttons = {}
+        for name, symbols, fn, tip in (
+            ("first", "|◀◀", lambda: vm.set_dump(0), "first dump (Home)"),
+            ("prev", "|◀", lambda: vm.step_dump(-1), "previous dump (B, ←)"),
+            ("play", "▶", vm.toggle_play, "play through the dumps (P)"),
+            ("next", "▶|", lambda: vm.step_dump(1), "next dump (Space, →)"),
+            ("last", "▶▶|", lambda: vm.set_dump(vm.n_dumps - 1), "last dump (End)"),
+        ):
+            self.buttons[name] = bar_button(row, symbols, fn, tip)
+        self.slider = QtWidgets.QSlider(Qt.Orientation.Horizontal)
+        self.slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # Left / Right stay dump steps
+        self.slider.setMinimumWidth(self.SLIDER_WIDTH)
+        self.slider.valueChanged.connect(lambda i: None if self._updating else vm.set_dump(i))
+        row.addSpacing(8)
+        row.addWidget(self.slider, 1)
+        row.addSpacing(8)
+        self.label = QtWidgets.QLabel()
+        row.addWidget(self.label)
+        self.rate = dspin(0.25, 60, 2, 1, " dumps/s")
+        self.rate.setToolTip("play rate")
+        self.rate.setValue(vm.play_rate)
+        self.rate.valueChanged.connect(vm.set_play_rate)
+        row.addWidget(self.rate)
+
+    def refresh(self):
+        vm = self.vm
+        self._updating = True
+        n, i = vm.n_dumps, vm.dump_index()
+        self.slider.setRange(0, max(n - 1, 0))
+        self.slider.setValue(i)
+        self.slider.setEnabled(n > 1)
+        self._write(self._texts(i, n))
+        self.buttons["play"].show_symbols("⏸" if vm.playing else "▶")
+        self._updating = False
+
+    def _texts(self, i, n):
+        """What the label can say of dump i, the fullest first: the name leaves its room first, then the time."""
+        if not n:
+            return ["no simulation dumps"]
+        index, name, t = f"{i} / {n - 1}", os.path.basename(self.vm.dumps[i]), self.vm.dump_time_text(i)
+        return ["  ·  ".join(p for p in parts if p is not None) for parts in ((index, name, t), (index, t), (index,))]
+
+    def _others(self):
+        """The least width of all but the label [px]."""
+        return self.layout().minimumSize().width() - self.label.minimumWidth()
+
+    def _write(self, texts):
+        """The fullest of the texts that fits."""
+        width = self.label.fontMetrics().horizontalAdvance
+        seen = self._widths if len(self._widths) == len(texts) else [0] * len(texts)
+        self._widths = [max(w, width(t) + 2) for w, t in zip(seen, texts)]  # the widest: the slider keeps its length while playing
+        room = self.width() - self._others()
+        k = next((k for k, w in enumerate(self._widths) if w <= room), len(texts) - 1)
+        self.label.setText(texts[k])
+        self.label.setFixedWidth(self._widths[k])
+
+    def minimumSizeHint(self):
+        """With the shortest text, whatever is written now: the window can always be made that small."""
+        return QtCore.QSize(self._others() + self._widths[-1], super().minimumSizeHint().height())
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._widths = []
+        self.refresh()
+
+
 class ViewPanel(QtWidgets.QWidget):
-    """Side panel of the view mode: dumps, camera, display."""
+    """Side panel of the view mode: the figure being prepared, what is drawn, the camera, the rendering."""
 
     def __init__(self, vm):
         super().__init__()
@@ -724,150 +727,53 @@ class ViewPanel(QtWidgets.QWidget):
         self._updating = False
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(4, 4, 4, 4)
+        self.figure = FigureBox(vm)
 
-        # -- dumps
-        g = QtWidgets.QGroupBox("Dump")
-        v = QtWidgets.QVBoxLayout(g)
-        self.dump_label = QtWidgets.QLabel()
-        self.dump_label.setWordWrap(True)
-        v.addWidget(self.dump_label)
-        self.slider = QtWidgets.QSlider(Qt.Orientation.Horizontal)
-        self.slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # Left / Right stay dump steps
-        self.slider.valueChanged.connect(lambda i: None if self._updating else vm.set_dump(i))
-        v.addWidget(self.slider)
-        row = QtWidgets.QHBoxLayout()
-        self.buttons = {}
-        for name, text, fn in (
-            ("first", "⏮", lambda: vm.set_dump(0)),
-            ("prev", "◀", lambda: vm.step_dump(-1)),
-            ("play", "▶", vm.toggle_play),
-            ("next", "▶|", lambda: vm.step_dump(1)),
-            ("last", "⏭", lambda: vm.set_dump(vm.n_dumps - 1)),
-        ):
-            b = QtWidgets.QPushButton(text)
-            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # Space is "next dump", not "press the button"
-            b.setFixedWidth(42)
-            b.clicked.connect(fn)
-            row.addWidget(b)
-            self.buttons[name] = b
-        v.addLayout(row)
-        self.rate = dspin(0.25, 60, 2, 1, " dumps/s")
-        self.rate.setValue(vm.play_rate)
-        self.rate.valueChanged.connect(vm.set_play_rate)
-        form = QtWidgets.QFormLayout()
-        form.addRow("play rate", self.rate)
-        v.addLayout(form)
-        lay.addWidget(g)
+        # -- what is drawn: a section per layer and the sinks' (inspectors.LookPanels, as in the
+        # movie editor, without keys): Σ ranges and star exposure on the view's camera
+        self.look_panels = LookPanels(self._panel_edited, lambda: vm.look, lambda: vm.live,
+                                      auto_clim=vm.auto_clim, first_shown=vm.first_shown,
+                                      set_quantity=vm.set_quantity, display=vm.ed.layer_display,
+                                      lengths=vm.ed.length_factors, place="view")  # fmt: skip
+        self.sink_look = self.look_panels.sink_look
 
-        # -- camera
-        g = QtWidgets.QGroupBox("Camera")
-        form = QtWidgets.QFormLayout(g)
-        self.fov = dspin(1, 150, 1, 1, "°")
-        self.dist = dspin(1e-6, 1e9, 4, 0.5)
-        self.fov.valueChanged.connect(self._camera_edited)
-        self.dist.valueChanged.connect(self._camera_edited)
-        form.addRow("fov (vertical)", self.fov)
-        form.addRow("distance", self.dist)
-        row = QtWidgets.QHBoxLayout()
-        for text, fn, tip in (
-            ("Front", lambda: vm.axis_view("1"), "look from -Y (1)"),
-            ("Side", lambda: vm.axis_view("3"), "look from +X (3)"),
-            ("Top", lambda: vm.axis_view("7"), "look from +Z (7)"),
-            ("Recentre", vm.recentre, "target the centre of the gas (O)"),
-        ):
-            b = QtWidgets.QPushButton(text)
-            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            b.setToolTip(tip)
-            b.clicked.connect(fn)
-            row.addWidget(b)
-        form.addRow(row)
-        self.slice = QtWidgets.QCheckBox("slice: the plane through the target")
-        self.slice.setToolTip("draw the layers on the plane through the target facing the camera (their density, or\n"
-                              "quantity, there), with the sinks near it; the colour ranges are refitted")  # fmt: skip
-        self.slice.toggled.connect(lambda on: None if self._updating else vm.set_slice(on))
-        form.addRow(self.slice)
-        lay.addWidget(g)
+        # -- camera (its fov and distance, or frame height, are in the tools: frame.ViewTools)
+        self.camera = CameraPanel(vm.ed, vm, "view")
 
         # -- tracking: what clicks pick and what the camera follows (as in the movie editor)
-        self.tracking = TrackingPanel(vm.ed, vm, lambda: vm.look, keys_hint={"look": " (T)", "ride": " (Shift+T)", "stop": " (T)"})
-        lay.addWidget(self.tracking)
+        self.tracking = TrackingPanel(vm.ed, vm, lambda: vm.look, "view", keys_hint={"look": " (T)", "ride": " (Shift+T)", "stop": " (T)"})
+        self.overlays = OverlaysBox(self._look_edited, lambda: vm.look, vm.ed.author, "view")
 
-        # -- display
-        g = QtWidgets.QGroupBox("Display")
-        form = QtWidgets.QFormLayout(g)
-        self.checks = {}
-        row = QtWidgets.QHBoxLayout()
-        c = self.checks["time_label"] = QtWidgets.QCheckBox("time label")
-        c.toggled.connect(self._look_edited)
-        row.addWidget(c)
-        self.grid = QtWidgets.QCheckBox("thirds grid")
-        self.grid.toggled.connect(lambda on: None if self._updating else vm.toggle_grid())
-        row.addWidget(self.grid)
-        form.addRow(row)
+        # -- rendering
+        self.rendering = Section("Rendering", "view/rendering", "sizes of the real renders")
+        form = QtWidgets.QFormLayout(self.rendering.body)
         self.scale = QtWidgets.QComboBox()
         self.scale.addItems(list(RENDER_SCALES))
         self.scale.setToolTip("size of the real render relative to the view (lower: faster)")
-        form.addRow("render size", self.scale)
-        lay.addWidget(g)
-
-        # -- what is drawn: the layers box and a panel per ticked layer (inspectors.LookPanels, as in
-        # the movie editor, without keys): Σ ranges and star exposure on the view's camera
-        self.look_panels = self.layer_look = LookPanels(self._panel_edited, lambda: vm.look, lambda: vm.live,
-                                                        auto_clim=vm.auto_clim, first_shown=vm.first_shown,
-                                                        set_quantity=vm.set_quantity, display=vm.ed.layer_display,
-                                                        lengths=vm.ed.length_factors)  # fmt: skip
-        self.sink_look = sl = self.look_panels.sink_look
-        self.sinks, self.star_racc = sl.mode, sl.thr
-        self.expo = self.look_panels.expo
         self.scale.currentIndexChanged.connect(self._look_edited)
-        lay.addWidget(self.look_panels)
-
-        # -- image
-        g = QtWidgets.QGroupBox("Image")
-        form = QtWidgets.QFormLayout(g)
-        self.width = QtWidgets.QSpinBox()
-        self.width.setRange(64, 16384)
-        self.width.setSingleStep(160)
-        self.width.setSuffix(" px")
-        self.width.setValue(vm.export_width)
-        self.width.valueChanged.connect(lambda w: setattr(vm, "export_width", w))
-        form.addRow("width", self.width)
-        b = QtWidgets.QPushButton("Save image… (Ctrl+E)")
-        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        b.setToolTip("render the view at this width (the view's aspect) and save it as PNG")
-        b.clicked.connect(vm.save_image)
-        form.addRow(b)
-        lay.addWidget(g)
-
+        form.addRow("render size", self.scale)
+        self.export_width = width_spin(vm)
+        form.addRow("image width", self.export_width)
         self.renderer = QtWidgets.QLabel()
         self.renderer.setWordWrap(True)
-        lay.addWidget(self.renderer)
+        form.addRow(self.renderer)
+
+        for w in (self.figure, self.look_panels, self.camera, self.tracking, self.overlays, self.rendering):
+            lay.addWidget(w)
         lay.addStretch(1)
+
+    def summarize_rendering(self):
+        self.rendering.set_summary(f"{self.scale.currentText()} · image {self.vm.export_width} px")
 
     def refresh(self):
         vm = self.vm
         st = vm.live
         self._updating = True
-        n = vm.n_dumps
-        self.slider.setRange(0, max(n - 1, 0))
-        self.slider.setValue(vm.dump_index())
-        self.slider.setEnabled(n > 1)
-        if n:
-            i = vm.dump_index()
-            t = vm.dump_time_text(i)
-            self.dump_label.setText(f"{i} / {n - 1}  ·  {os.path.basename(vm.dumps[i])}" + (f"\n{t}" if t is not None else ""))
-        else:
-            self.dump_label.setText("no simulation dumps")
-        self.buttons["play"].setText("⏸" if vm.playing else "▶")
-        self.fov.setValue(st.fov)
-        self.slice.setChecked(st.slice)
-        self.dist.setValue(st.distance)
+        self.camera.set_state(st)
         self.look_panels.set_layers(vm.ed.dump_layers(), vm.ed.dump_quantities())
         self.look_panels.set_look(vm.look, st)
-        for k, c in self.checks.items():
-            c.setChecked(bool(vm.look[k]))
+        self.overlays.set_look(vm.look)
         self.sink_look.radius.setSpecialValueText(vm.ed.disc_radius_hint(vm.look))
-        self.grid.setChecked(vm.canvas.show_grid)
         self.scale.setCurrentText(next(k for k, v in RENDER_SCALES.items() if v == vm.render_scale))
         self.tracking.refresh()
         name = getattr(vm.render_client, "name", None)
@@ -875,16 +781,8 @@ class ViewPanel(QtWidgets.QWidget):
             name, "renderer: starting…"
         )
         self.renderer.setText(text)
+        self.summarize_rendering()
         self._updating = False
-
-    def _camera_edited(self):
-        if self._updating:
-            return
-        st = self.vm.live
-        st.fov = self.fov.value()
-        if abs(self.dist.value() - st.distance) > 1e-9 * max(st.distance, 1e-30):
-            st.dolly(self.dist.value() / st.distance)
-        self.vm.live_changed(from_panel=True)
 
     def _panel_edited(self, what):
         if what == "state":  # a Σ range, the star exposure: on the view's camera
@@ -897,9 +795,8 @@ class ViewPanel(QtWidgets.QWidget):
             return
         vm = self.vm
         self.look_panels.set_look(vm.look, vm.live)  # the panels of the ticked layers, the controls of the sink mode
-        for k, c in self.checks.items():
-            vm.look[k] = c.isChecked()
         self.sink_look.radius.setSpecialValueText(vm.ed.disc_radius_hint(vm.look))
         vm.render_scale = RENDER_SCALES[self.scale.currentText()]
+        self.summarize_rendering()
         vm.ed.update_proxy()  # a layer ticked: its previews are read too
         vm.live_changed(from_panel=True)

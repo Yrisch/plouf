@@ -28,13 +28,13 @@ besides shamrock itself, which is optional.
    `SHAMROCK_BUILD`. Without shamrock, plouf still runs: the renders use the native
    renderer (see [Rendering without shamrock](#rendering-without-shamrock)) and the
    launcher says so at start.
-2. **Create a python environment** with the dependencies. Use the same python version
+2. **Create a python environment** (Python 3.12 or newer) with the dependencies, from plouf's directory. Use the same python version
    as the one shamrock was built against, or `import shamrock` will fail (plouf then
    falls back to the native renderer):
 
    ```bash
    python3 -m venv ~/venvs/plouf
-   ~/venvs/plouf/bin/pip install numpy scipy numba matplotlib pillow PyQt6 pytest
+   ~/venvs/plouf/bin/pip install -r requirements.txt
    ```
 
    `ffmpeg` on the `PATH` is only needed for `render --mp4`. The first start compiles
@@ -73,37 +73,87 @@ timeline: fly around a dump, step through the dumps, follow a star or the gas, s
 |---|---|
 | **Space** / → , **B** / ← | next / previous dump (Shift: 10 dumps) |
 | Home / End | first / last dump |
-| **P** | play through the dumps (rate in the panel, waits for each dump's gas) |
+| **P** | play through the dumps (rate under the view, waits for each dump's gas) |
 | mouse | LMB orbit · Shift+LMB / MMB pan · RMB look around |
 | wheel | dolly · Ctrl+wheel fov · Alt+wheel dolly zoom |
-| + / - | zoom in / out (fov) |
+| + / - | zoom in / out (fov; orthographic: frame height) |
 | 1 / 3 / 7 | front / side / top view (AZERTY: & / " / è) |
 | WASD/RF, Q/E | fly, roll (AZERTY ZQSD/RF, A/E; Shift ×5) |
 | O | recentre on the gas |
 | C | auto colour range from the gas in view |
 | click, **T**, Shift+T | select a star / core, look at it / ride along with it through the dumps (T again: stop) |
 | G · H · Esc | thirds grid · key help · deselect |
-| Ctrl+E | save the view as a PNG (width in the panel, the view's aspect) |
+| Ctrl+E | save the view as a PNG (*image width* in the Rendering section, the view's aspect) |
+| Ctrl+Shift+E | prepare a [scientific figure](#scientific-figures) (Esc: close it) |
 
-All of them are also in the **Navigate** menu. The panel has the dump slider and
-play controls, the camera (fov, distance, axis views), tracking (what clicks pick, follow), the display (time label, grid,
-*render size*: the real render's size relative to the view, lower is faster), the
-layers (with their Σ ranges), the sinks (with the star exposure) and the image export. Like in the movie editor, the view shows
+All of them are also in the **Navigate** menu. Around the view:
+
+* **on top**, the tools: the Front / Side / Top views (with the axes they show; lit when the camera
+  is on one), Recentre, Orthographic, Slice, the fov and the distance to the target (orthographic:
+  the frame height), and *Save* (an image, a scientific figure);
+* **under it**, the dumps: step, play, the slider, the dump shown and its time, the play rate;
+* **on the right**, the panel: a section per layer (with its Σ range) and the sinks (with the star
+  exposure), the camera (position, target and up), tracking (what clicks pick, follow), the overlays (time, watermark, scale bar,
+  colorbars), the rendering (*render size*: the real render's size relative to the view, lower is
+  faster; *image width*: of what is saved).
+
+Messages (a file saved, a dump loaded, ...) show for a few seconds at the top of the view (both modes).
+
+Like in the movie editor, the view shows
 the instant particle proxy while you move, then the real render when you stop.
+
+The sections of the panels (both modes) fold: click their header. Folded, it says the essential (what
+the camera follows, which overlays are shown, ...); its checkbox draws the layer, the sinks or the overlay;
+**⋯** shows the rarer options. The edge of the panel resizes it when dragged, and hides it or shows it again when
+clicked (the small arrow). What you leave open, the width of the panel and whether it is shown are remembered, for
+each mode.
 
 The view mode has its own camera and look, independent from the movie editor's (switching
 mode does not carry the view over); both share the dumps, the proxy cache and the sink
 trajectories.
 
+### Scientific figures
+
+*Save → Scientific figure…* (Ctrl+Shift+E) makes a figure of a window of the
+view: the picture with its axes, a colorbar per layer drawn on its side and the time. The view
+becomes orthographic (in perspective a position on screen has no coordinates) until the figure
+is closed, which gives the camera back.
+
+* **Window**: drag its edges, its corners, or its inside to move it; *square* and *centred* (on
+  the camera's target) constrain it. The rest of the view turns, pans and zooms the camera as
+  usual. It is rendered on its own, at its *picture width*, not cropped from the
+  screen; the size of the picture in pixels is written on the window, and every pixel of the
+  picture is one of the PNG (which is larger: the axes and colorbars are around it).
+* **Axes**: the simulation coordinates in the display units. Along an axis of the simulation the
+  label is its name (`x [pc]`, decreasing if it is seen from behind); otherwise the combination of
+  coordinates the axis measures, e.g. `0.71 x + 0.71 y [pc]`. The Front / Side / Top views give pure axes.
+* **Options**: the title (empty: none; `$math$` as in matplotlib), the opacity of the time on the
+  picture (0: not written), the font size (in points, for a picture whose longest side is 6 inches),
+  a white or dark background.
+* **Files**: PNG, PDF or SVG (the texts are vectors in the last two), by the file name's extension.
+
+The overlays, the watermark among them, are not drawn on figures.
+
 ## Movie editor
+
+The window is laid out as in the view mode:
 
 | area | what |
 |---|---|
-| left, **world view** | simulation overview (particle splat, stars, cores), the path (coloured by time), every keyframe as a frustum with its number, the live camera in white. Drag the dots to move camera positions, the crosses to move targets (Ctrl: both). |
-| right, **viewfinder** | what the camera sees. Instant particle proxy while you move, then the real render (shamrock or native; layers + stars + cores, same compositor as the movie) ~0.2 s after you stop. Moving again drops a render in progress, so it never slows the view down. |
+| **tools** (top) | those of the view mode, on the movie's camera: Front / Side / Top, Recentre, Orthographic, Slice, fov and distance (or frame height). Then the keys: **◆ Key** (lit when the playhead is on a key), **Delete key**, **Orbit…**. *Save*: the path, the current frame at full resolution, the movie. In a narrow window the first buttons only show their pictures. |
+| **camera view** (middle) | what the camera sees. Instant particle proxy while you move, then the real render (shamrock or native; layers + stars + cores, same compositor as the movie) ~0.2 s after you stop. Moving again drops a render in progress, so it never slows the view down. |
+| **world view** (small window) | simulation overview (particle splat, stars, cores), the path (coloured by time), every keyframe as a frustum with its number, the live camera in white. Drag the dots to move camera positions, the crosses to move targets (Ctrl: both). |
 | **timeline** | keyframes (drag to retime, Shift+drag to stretch the segment before a key, right-click to delete), simulation dump track, playhead (click / drag to scrub). Stretched segments are drawn in orange with their factor. |
-| **camera inspector** | exact numbers for the camera at the playhead (position, target, up, fov, dump, ease); under it the **Tracking** panel (what clicks pick, Look at / Ride along / Stop). |
-| **movie & look** | duration, fps, output resolution, preview resolution, time label; the Layers box (a checkbox per layer and the sinks) and a panel per ticked layer (column layers: Σ range of the key, colormap, opacity, each with a *key* box; sinks: mode, star exposure and extinction of the key, star PSF on/off (off: the proxy dots), spikes, bright star glow, auto exposure, markers / cores). Both bottom panels scroll when they do not fit. |
+| **panel** (right) | in sections: the **camera** (position, target, up), the **keyframe** under the playhead (its dump, ease; key it or delete it), the **movie** (duration, fps, output and preview resolution), **tracking**, a section per layer and the sinks', the **overlays**. |
+
+The world view is a small window over the camera view, moved by the see-through bar at its top: *Swap* exchanges them (to edit the path in large),
+*Hide* leaves the camera view alone (a *World view* button brings it back), its corner resizes it. Where it is, its size
+and whether it is shown are remembered.
+
+**◆ marks what keyframes hold.** Beside a value, full and yellow: the key under the playhead sets it (every
+key has its own Σ range, star exposure, camera, dump). Hollow: it is the movie's, for every key that
+does not set its own; click the ◆ of a colormap, an opacity or the range of a layer other than the gas to make it this
+key's, click again to give it back. Grey: the playhead is between keys, press K to key what is shown.
 
 Started without dumps (`./plouf`), plouf asks for them: select the dumps, or a
 camera path `.json`, which is opened in the movie editor with the dumps it lists.
@@ -183,23 +233,21 @@ The layers drawn are in the look (`"layers"` in the path file): by name, bottom 
 each with `show`, `cmap`, `clim` (`null`: its Σ range is the keys') and `opacity`. The first
 layer shown is opaque; each next one is blended over it, more opaque where it is denser
 (opacity × its colormap position), so gas and dust can be seen together. In both
-panels, the **Layers** box has a checkbox per layer the dumps have (read from the first
-and last dump) that plouf can draw, and one for the **sinks**. Each ticked layer gets its
-own panel under the box: a column layer's has its log Σ range, its colormap and its
-opacity; the sinks panel has the sink mode, the controls of that mode and, with stars,
+modes the panel has a section per layer the dumps have (read from the first
+and last dump) that plouf can draw, and one for the **sinks**; its checkbox draws it. A column layer's has its
+quantity, its log Σ range, its colormap and its opacity; the sinks' has the sink mode, the controls of that mode and, with stars,
 the star exposure and extinction. Σ ranges, star exposure and extinction belong to the
 camera: in the movie editor they are the key's, in the view mode the view's. Each column
 layer's **Auto** button fits its range on that layer in view (C: the gas's). A layer ticked
 for the first time gets a default range fitted on its own particles (used by every key
 that does not set its own), not the gas's. In the movie editor the colormap and the
-opacity each have a *key* box: unticked they edit the movie's value, for every key;
-ticked, this key's own (the colormap then fades from the previous key's over the
-segment), and unticking returns the key to the movie's. Unticking a layer hides its panel
+opacity are the movie's, for every key, until their ◆ is clicked: then this key's own (the
+colormap fades from the previous key's over the segment). Unticking a layer folds its section
 and keeps its settings. The instant views draw every ticked layer that has a preview
 (SPH layers: a sample of their particles, read with the gas's; ticking a layer reads the
 cached dumps again with it), blended like the real render.
 
-Each layer panel has a **quantity** list: the column density (the default), or one of the
+Each layer's section has a **quantity** list: the column density (the default), or one of the
 layer's quantities, its fields (temperature, velocities, ... shown in the display units,
 below) and its density (for SPH, ρ = m (hfact/h)³). A quantity is drawn averaged along each line of sight, weighted by density, as
 splash and sarracen do: ⟨A⟩ = ∫ρA dz / ∫ρ dz, for SPH Σ mA W / Σ mW with the same kernel
@@ -211,8 +259,7 @@ frame's bright ones) are drawn empty, showing the layers under it. Quantities ar
 plouf's own renderer, even with `--engine shamrock` (shamrock draws columns only): the
 first frame of a quantity loads the dump in it.
 
-**Slices.** The **slice** box (the camera panel in the movie editor, per key; the
-Camera box of the view panel in the view mode) draws the layers on the plane through the target, facing the
+**Slices.** The **Slice** button over the view (in a movie, per key) draws the layers on the plane through the target, facing the
 camera, instead of through the whole line of sight: a column layer shows its density
 there (log ρ [g/cm³], the SPH interpolation Σ m W(r, h) at each pixel's point of the
 plane, as the cross sections of splash and sarracen), a quantity its density weighted
@@ -222,6 +269,20 @@ unticking it refits the colour ranges. In a movie a key switches at itself: the 
 before a switch keeps the previous key's ranges, and the ranges of slice keys are
 interpolated among slice keys only (those of column keys among column keys). Slices are
 drawn by plouf's own renderer, even with `--engine shamrock`.
+
+**Orthographic view.** The **Orthographic** button (next to *Slice*, per key in a movie) draws
+the view from infinity, the limit of a fov going to 0 while the camera moves away: the
+lines of sight are parallel, so an object has the same size at any depth and lengths are
+exact everywhere in the picture. The fov and the distance have no meaning of their own
+there: the **frame height** is shown in their place, the height of the picture in the display
+length unit, which the wheel (with Ctrl or not) and, in the view mode, + / - change too. What is at the target
+keeps its size when it is switched, and the fov is kept for the perspective. Between two
+orthographic keys the frame height is what is interpolated. Nothing is behind such a camera: columns go through the whole
+simulation, whatever the camera position. Stars shine as
+from 10 pc (their absolute magnitude), whatever their depth and the zoom; the star exposure
+adjusts them. In
+a movie it switches at keys, like slices, and it is drawn by plouf's own renderer, even
+with `--engine shamrock`.
 
 **Units.** Every number plouf shows (colour ranges, times, distances, the group radius,
 the star / core threshold, the core radius) is in the *display units*, which only change
@@ -250,7 +311,7 @@ particle or a group: following one cell of an AMR grid would make no sense):
 * **Sink**: clicks pick sinks only.
 
 Whatever the method, clicking a star / core picks that sink (white ring), unless the sinks
-are not drawn (their checkbox in the Layers box unticked): then they are not picked and the
+are not drawn (their checkbox unticked): then they are not picked and the
 Sink method is not offered in that mode. Then:
 
 * **Look at**: the camera stays where it is and keeps the target at the centre (tripod).
@@ -334,7 +395,7 @@ the camera must come to rest there: a *hold* (consecutive keys with the same pos
 target, or up: the camera stays exactly still between them, e.g. same place on different
 dumps), and the distance / fov / Σ range / exposure turning back (they never overshoot).
 
-Each key has an **ease** checkbox (camera panel): zero velocity at that key, the camera
+Each key has an **ease** checkbox (Keyframe section): zero velocity at that key, the camera
 settles into it and starts again from rest (first and last keys of a shot, a pause).
 
 A key's `stretch` is the factor its segment (to the next key) was stretched by: the
@@ -368,7 +429,7 @@ camera stays level; only a roll (Q/E) changes it.
     only as large as the visible part of that star's PSF; sizes scale with the frame width, so a draft and the final movie look the same;
   * colour preserving asinh stretch of the intensity (Lupton et al. 2004), highlights fade
     to white; `exposure` (dex, per key) shifts it;
-  * `glow_gamma` (*bright star glow γ* in the Movie panel, default 1): tames the stars
+  * `glow_gamma` (*bright star glow γ* behind the ⋯ of the sinks' section, default 1): tames the stars
     brighter than white. With the physical flux (γ = 1) a star seen 100 times closer is
     10⁴ times brighter: its centre is white anyway, so only its halo and spikes grow, up
     to a large white disc. With γ < 1 a star whose peak pixel would be *x* times white
@@ -393,10 +454,31 @@ camera stays level; only a roll (Q/E) changes it.
     the sink modes open in this mode, so they render as before;
   * `stars`: every sink is a star (photometry from its mass).
 
-  The *sinks* checkbox of the Layers box (`show_sinks`) draws them or not (not drawn: still
+  The checkbox of the *Sinks* section (`show_sinks`) draws them or not (not drawn: still
   selectable and followable); the old mode `hidden` loads as that checkbox unticked.
-* time label (`time_label`): simulation time in the bottom right corner, `label_size` px
-  high on a 1080 px tall frame (default 36), scaled with the output height.
+* overlays (`overlays`), the marks written over the picture, in the renders and the instant
+  views; the *Overlays* section has a checkbox and the options of each: `show`, `size` (px on a
+  1080 px tall frame, scaled with the output height), `anchor` (`"top left"`, `"top"`, ...,
+  `"bottom right"`), `orientation` (`"horizontal"`, or `"vertical"`: the texts read upwards;
+  default horizontal, but for the colorbars) and `opacity`:
+  * `time`: the simulation time (default: shown, 36 px, bottom right);
+  * `watermark`: who made the picture: a `text`, then a © (default: shown, 24 px, above the
+    time, opacity 0.7). New paths and views are signed with the last watermark entered, else
+    the name of git's user (`git config user.name`), else the name of the OS account. It is
+    saved in the path file, so a movie keeps its author's name wherever it is rendered (and so
+    does the file: clear the text before sharing one that should not carry it). Empty: no
+    watermark. Paths from before the watermark have none until it is ticked;
+  * `scale_bar`: a round length in the display unit (default: off, bottom left). In
+    perspective a length on screen is only exact at one depth: the bar is right on the
+    plane through the camera's target; in an orthographic view and on a slice, everywhere;
+  * `colorbar`: the colour range of each layer drawn, with what it shows and its display unit
+    (default: off, right), following the keys' ranges and colormap fades. Vertical
+    by default, several bars side by side; horizontal, they are under each other.
+
+  Marks at the same place are stacked. They are white with a thin dark outline, readable over
+  bright gas.
+
+  The options `time_label` and `label_size` of older path files are read as the `time` overlay's.
 
 ### Rendering without shamrock
 
@@ -471,6 +553,9 @@ The two eyes are derived from the path's camera at render time:
 * the star exposure (auto exposure included) is the mono camera's, the same for both eyes,
   and the time label is at the same place in both.
 
+The eyes of an orthographic key are turned by ±`angle`/2 around the target instead (moving
+sideways shows no depth with parallel lines of sight), without shift.
+
 On a large screen keep the angle moderate: gas far behind the target is up to about
 `angle / horizontal fov` of the image width apart between the eyes. VR stereo
 (fixed eye separation, headset projection) is a different mode, not done yet.
@@ -488,7 +573,7 @@ src/plouf/
                         instant views draw, per layer kind), proxycache.py
   kernels/              numba kernels: sph.py (SPH stamps), splat.py (proxy), image.py (colours), stars.py (PSF)
   scenes/               a dump rendered as columns: shamrock/ (through shamrock), native/ (plouf's own renderers)
-  render/               compose.py (gas, cores, labels), stars.py (star layer), proxy.py (instant views),
+  render/               compose.py (gas, cores), overlays.py (time, watermark, scale bar, colorbars), figure.py (scientific figures), legend.py, colormaps.py, stars.py (star layer), proxy.py (instant views),
                         frame.py (full frame), server.py (the editor's render process)
   gui/                  app.py (main window, modes), viewmode (view mode), worldview, viewfinder, timeline, inspectors,
                         workers, keymaps, qtutil

@@ -20,7 +20,7 @@ _F32 = np.float32
 
 
 @njit(nogil=True, cache=True)
-def _deposit(pts, size, w, w0, basis, p0, cx, cy, scale, znear, nx, ny, nlev, sig_per_size, sig_min, buf, offs, gw, gh, counts):
+def _deposit(pts, size, w, w0, basis, p0, z0, cx, cy, scale, znear, nx, ny, nlev, sig_per_size, sig_min, buf, offs, gw, gh, counts):
     f32 = np.float32
     dx, dy, dz = basis[0], basis[1], basis[2]
     rx, ry, rz = basis[3], basis[4], basis[5]
@@ -30,7 +30,7 @@ def _deposit(pts, size, w, w0, basis, p0, cx, cy, scale, znear, nx, ny, nlev, si
         ax = f32(pts[i, 0]) - p0[0]
         ay = f32(pts[i, 1]) - p0[1]
         az = f32(pts[i, 2]) - p0[2]
-        z = ax * dx + ay * dy + az * dz
+        z = z0 + (ax * dx + ay * dy + az * dz)
         if not z > znear:
             continue
         ipix = scale / z
@@ -70,12 +70,13 @@ def _deposit(pts, size, w, w0, basis, p0, cx, cy, scale, znear, nx, ny, nlev, si
         counts[cls] += 1
 
 
-def class_grids(pts, size, weights, basis, p0, cx, cy, scale, znear, nx, ny, nlev, sig_per_size, sig_min):
+def class_grids(pts, size, weights, basis, p0, z0, cx, cy, scale, znear, nx, ny, nlev, sig_per_size, sig_min):
     """
     The deposited grid of each size class, coarse level L (pixels 2^L wide) holding classes
     2L and 2L + 1 (class 1 is folded into 0): a list of 2 nlev + 2 float32 (my, mx) arrays,
     None for an empty class. The camera as numbers: basis (9,) the view direction, right
-    and up vectors, p0 (3,) its position, (cx, cy) the screen centre [px, lens shift
+    and up vectors, p0 (3,) its position, z0 added to the depths along the view direction
+    (an orthographic camera: a null direction and z0 the one depth of all), (cx, cy) the screen centre [px, lens shift
     included], scale = pixels per tan unit; a point at depth z has the screen width
     size z^-1 scale sig_per_size [px] (at least sig_min). weights: scalar or one per point.
     """
@@ -89,7 +90,7 @@ def class_grids(pts, size, weights, basis, p0, cx, cy, scale, znear, nx, ny, nle
     w = np.asarray(weights, dtype=_F32) if np.ndim(weights) else np.zeros(0, _F32)
     _deposit(
         np.asarray(pts), np.asarray(size), w, _F32(0.0 if np.ndim(weights) else weights),
-        np.asarray(basis, _F32), np.asarray(p0, _F32), _F32(cx), _F32(cy), _F32(scale), _F32(znear),
+        np.asarray(basis, _F32), np.asarray(p0, _F32), _F32(z0), _F32(cx), _F32(cy), _F32(scale), _F32(znear),
         nx, ny, nlev, _F32(sig_per_size), _F32(sig_min), buf, offs, gw, gh, counts,
     )  # fmt: skip
     grids = []

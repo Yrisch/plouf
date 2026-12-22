@@ -19,16 +19,17 @@ import time
 
 import numpy as np
 from PyQt6 import QtWidgets
-from PyQt6.QtCore import QPointF, Qt, QTimer
+from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QPainter, QPen
 
 from ..path.camera import ZNEAR, normalize, project
 from ..path.campath import normalize_look
 from ..data.units import time_label
 from ..render.compose import sinks_in_slice
+from ..render.overlays import patches
 from ..render.proxy import proxy_frame, sample_cgs, splat_layer
 from .keymaps import KEYMAPS, key_char, keymap_hint
-from .qtutil import draw_dots, fit_rect, rgb32_to_qimage
+from .qtutil import draw_dots, fit_rect, rgb32_to_qimage, rgba_to_qimage
 from .workers import LatestWorker
 
 
@@ -39,6 +40,7 @@ FPS_WINDOW_S = 1.0  # frame rate: the new images shown in the last second
 
 
 class Viewfinder(QtWidgets.QWidget):
+    MESSAGE_TOP = 40  # px from the top: under the HUD's two lines
 
     def __init__(self, ed):
         super().__init__()
@@ -57,6 +59,7 @@ class Viewfinder(QtWidgets.QWidget):
         self.show_fps = False  # count the images shown (frame rate in the HUD; nothing counted when off)
         self._shown = collections.deque(maxlen=240)  # perf_counter time of each new image shown
         self._last_img = None
+        self._overlays = (None, [])  # (what they show, [(x, y, QImage)]): the overlays drawn last
         self.proxy_ms = None  # time the worker took to draw the last proxy [ms]
         self._view = None  # what the proxy shows, to tell a changing view from a still one
         self._cancelled = set()  # render requests already cancelled
@@ -64,6 +67,7 @@ class Viewfinder(QtWidgets.QWidget):
         self._settle = QTimer(self, singleShot=True, interval=PROXY_SETTLE_MS)
         self._settle.timeout.connect(self._settled)
         self.show_grid = False
+        self.hud_room = (0, 0, 0)  # px at the left and right of the top, and from the top, under something else (inset.InsetViews)
 
     def _settled(self):
         self._fast = False
@@ -186,6 +190,7 @@ class Viewfinder(QtWidgets.QWidget):
         mode = self._paint_image(p, rect)
         self._paint_marks(p, rect)
         self._paint_hud(p, rect, mode)
+        self._paint_message(p, rect)
 
     def _drop_stale_render(self):
         """The render in progress is for a view that is gone (moved, next dump, playing): cancel it."""
@@ -204,17 +209,37 @@ class Viewfinder(QtWidgets.QWidget):
             p.drawImage(rect, ed.preview_img)
             self._count_frame(ed.preview_img)
             self._shown_cam = ed.live  # the render is of the current view (preview_valid)
+            self._paint_overlays(p, rect)
             name = ed.preview_info.get("engine", "render").upper()
             return f"{name} {ed.preview_img.width()}×{ed.preview_img.height()} · {ed.preview_info.get('total', 0):.2f} s"
         img = self.proxy_image(rect)
         self._shown_cam = self._proxy_cam if img is not None else None
         if img is not None:
             p.drawImage(rect, img)  # the stars are on it (_draw_stars)
+            self._paint_overlays(p, rect)
             self._count_frame(img)
         mode = "PROXY" + ("  ·  rendering…" if ed.render_client and ed.render_client.busy else "")
         if ed.proxy_status():
             mode += "  ·  " + ed.proxy_status()
         return mode
+
+    def _paint_overlays(self, p, rect):
+        """
+        The look's overlays over the proxy or the preview render, at the view's own resolution:
+        the text stays sharp and still whatever the image's (exports and movies have them drawn
+        by compose). Redrawn only when what they show changes.
+        """
+        dpr = self.devicePixelRatioF()
+        nx, ny = max(1, round(rect.width() * dpr)), max(1, round(rect.height() * dpr))
+        look, legend = self.look(), self.ed.legend(self._shown_cam or self.ed.live)
+        key = (json.dumps(look["overlays"], sort_keys=True), legend, nx, ny)
+        if self._overlays[0] != key:
+            self._overlays = (key, [(x, y, rgba_to_qimage(px)) for x, y, px in patches(look, legend, nx, ny)])
+        p.save()
+        p.setClipRect(rect)
+        for x, y, img in self._overlays[1]:
+            p.drawImage(QRectF(rect.left() + x / dpr, rect.top() + y / dpr, img.width() / dpr, img.height() / dpr), img)
+        p.restore()
 
     def _count_frame(self, img):
         """A paint showing img: a new frame if it is not the image painted last (repaints of the same image do not count)."""
@@ -253,26 +278,41 @@ class Viewfinder(QtWidgets.QWidget):
             p.setPen(QPen(QColor(255, 255, 255, 40), 1, Qt.PenStyle.DashLine))
             p.drawRect(rect.adjusted(rect.width() * 0.05, rect.height() * 0.05, -rect.width() * 0.05, -rect.height() * 0.05))
 
+    def _hud_ends(self, rect):
+        """The lines written at the top of the picture: their ends in x, and the y they start from."""
+        left, right, top = self.hud_room
+        return max(rect.left(), left) + 8, min(rect.right(), self.width() - right) - 8, max(rect.top(), top)
+
+    def _bottom_room(self, rect):
+        """Width for the line written at the bottom left of the picture: to its end, or to the overlays on its right."""
+        dpr = self.devicePixelRatioF()
+        over = [x / dpr for x, y, img in self._overlays[1] if (y + img.height()) / dpr > rect.height() - 24 and x / dpr > rect.width() / 3]
+        return min([rect.width(), *over]) - 16
+
     def _paint_hud(self, p, rect, mode):
         ed = self.ed
+        left, right, top = self._hud_ends(rect)
         p.setPen(QColor(220, 220, 220))
         f = p.font()
         f.setPointSizeF(9)
         p.setFont(f)
-        p.drawText(QPointF(rect.left() + 8, rect.top() + 16), mode)
+        p.drawText(QPointF(left, top + 16), mode)
         if self.hasFocus():
             p.setPen(QColor(160, 160, 170))
-            p.drawText(QPointF(rect.left() + 8, rect.top() + 32), keymap_hint(ed.keyboard))
+            p.drawText(QPointF(left, top + 32), keymap_hint(ed.keyboard))
             p.setPen(QColor(220, 220, 220))
         meta = ed.meta
         frame = int(round(ed.t * ed.path.fps))
-        info = f"t = {ed.t:6.2f} s  ·  frame {frame}"
+        info = [f"t = {ed.t:6.2f} s", f"frame {frame}"]
         if ed.path.dumps:
             di = ed.path.dump_index(ed.live)
-            info += f"  ·  dump {di} {os.path.basename(ed.path.dumps[di])}"
+            info.append(f"dump {di} {os.path.basename(ed.path.dumps[di])}")
         if meta:
-            info += f"  ·  {time_label(meta['time'], meta['units'], self.look().get('units'))[4:]}"
-        p.drawText(QPointF(rect.left() + 8, rect.bottom() - 8), info)
+            info.append(time_label(meta["time"], meta["units"], self.look().get("units"))[4:])
+        room, sep = self._bottom_room(rect), "  ·  "
+        while len(info) > 1 and p.fontMetrics().horizontalAdvance(sep.join(info)) > room:
+            info.pop()
+        p.drawText(QPointF(rect.left() + 8, rect.bottom() - 8), sep.join(info))
         on = ed.key_index()
         if on is not None:
             p.setPen(QColor(255, 210, 60))
@@ -283,11 +323,27 @@ class Viewfinder(QtWidgets.QWidget):
         else:
             p.setPen(QColor(160, 160, 170))
             txt = "interpolated"
-        p.drawText(QPointF(rect.right() - p.fontMetrics().horizontalAdvance(txt) - 8, rect.top() + 16), txt)
+        p.drawText(QPointF(right - p.fontMetrics().horizontalAdvance(txt), top + 16), txt)
         if ed.live.follow is not None:
             p.setPen(QColor(80, 230, 230))
             txt = f"◎ {ed.target_label(ed.live.follow)} · {'ride along' if ed.live.ride else 'look at'}"
-            p.drawText(QPointF(rect.right() - p.fontMetrics().horizontalAdvance(txt) - 8, rect.top() + 32), txt)
+            p.drawText(QPointF(right - p.fontMetrics().horizontalAdvance(txt), top + 32), txt)
+
+    def _paint_message(self, p, rect):
+        """The window's last message, while it lasts: the window has no status bar (Editor.show_status_bar)."""
+        bar = self.window().statusBar()
+        if not bar.isHidden() or not bar.currentMessage():
+            return
+        left, right, top = self._hud_ends(rect)
+        fm = p.fontMetrics()
+        text = fm.elidedText(bar.currentMessage(), Qt.TextElideMode.ElideRight, int(0.8 * (right - left)))
+        box = QRectF(0, 0, fm.horizontalAdvance(text) + 24, fm.height() + 10)
+        box.moveCenter(QPointF((left + right) / 2, top + self.MESSAGE_TOP + box.height() / 2))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(0, 0, 0, 190))
+        p.drawRoundedRect(box, 5, 5)
+        p.setPen(QColor(230, 230, 235))
+        p.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
 
     def _draw_stars(self, img, st, pos, mass, exposure, pc_per_unit):
         """
@@ -376,8 +432,8 @@ class Viewfinder(QtWidgets.QWidget):
         mods = ev.modifiers()
         live = self.ed.live
         if mods & Qt.KeyboardModifier.ControlModifier:
-            live.fov = float(np.clip(live.fov * 0.93**steps, 1.0, 150.0))
-        elif mods & Qt.KeyboardModifier.AltModifier:
+            live.zoom(0.93**steps)
+        elif mods & Qt.KeyboardModifier.AltModifier and not live.ortho:  # (orthographic: nothing to see of it)
             # dolly zoom: keep the target plane the same size on screen
             steps = (ev.angleDelta().x() or ev.angleDelta().y()) / 120
             new_fov = float(np.clip(live.fov * 0.93**steps, 2.0, 140.0))

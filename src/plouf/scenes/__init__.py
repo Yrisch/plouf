@@ -31,8 +31,11 @@ render process) only sees this interface:
                                                row first, lens shift honoured (camera.project)
     plane_cgs(layer, quantity, slice)          cgs value of the code unit of what column draws
                                                (the colour ranges are in cgs: data/units.py)
+    display(layer, quantity, units, slice)     (unit label, cgs value of the display unit) of it
     column_to_points(origin, pts, state, check)  gas column [Msun/pc^2] between the camera
                                                and each point (star extinction)
+    quantities, slices, orthographic           True if column also draws a layer's quantities, slice
+                                               cameras, orthographic cameras (missing: left to native)
 
 check: called between steps; it raises Cancelled to drop the render (render/server.py).
 """
@@ -41,7 +44,7 @@ import importlib
 
 import numpy as np
 
-from ..data.quantities import plane_cgs
+from ..data.quantities import display, plane_cgs
 from ..data.readers import get_reader
 
 ENGINES = ("auto", "shamrock", "native")
@@ -165,21 +168,38 @@ class LayerScenes:
         The column density of a layer (None: the main one) [M☉/pc²], or one of its
         quantities averaged along the rays (data/quantities.py); with a slice camera, the
         density [g/cm³] or the quantity on its plane. An engine that only draws columns
-        leaves quantities and slices to a native scene of the layer.
+        leaves quantities, slices and orthographic cameras to a native scene of the layer.
         """
         name = self.main if layer is None else layer
         sc = self.scenes[name]
-        if (quantity is not None and not getattr(sc, "quantities", False)) or (state.slice and not getattr(sc, "slices", False)):
+        if (quantity is not None and not getattr(sc, "quantities", False)) or not self._draws(sc, state):
             sc = self._quantity_scene(name)
         return sc.column(state, nx, ny, check) if quantity is None else sc.column(state, nx, ny, check, quantity=quantity)
+
+    @staticmethod
+    def _draws(sc, state):
+        """True if a scene can draw what this camera sees (a scene without the attribute: columns in perspective only)."""
+        return (not state.slice or getattr(sc, "slices", False)) and (not state.ortho or getattr(sc, "orthographic", False))
+
+    def column_to_points(self, origin, pts, state=None, check=None):
+        """Gas column in front of points (the main scene's, or a native one's if it cannot draw this camera)."""
+        sc = self.main_scene
+        if state is not None and state.ortho and not getattr(sc, "orthographic", False):
+            sc = self._quantity_scene(self.main)
+        return sc.column_to_points(origin, pts, state=state, check=check)
 
     def plane_cgs(self, layer=None, quantity=None, slice=False):
         """cgs value of the unit of a layer's map from column() (code units, data/quantities.py)."""
         dump, main = self.structure[1], self.structure[2]
         return plane_cgs(dump[main if layer is None else layer], quantity, dump.units, slice)
 
+    def display(self, layer=None, quantity=None, units=None, slice=False):
+        """(unit label, cgs value of the display unit) of a layer's map from column() (data/quantities.py)."""
+        dump, main = self.structure[1], self.structure[2]
+        return display(dump[main if layer is None else layer], quantity, units, dump.units, slice)
+
     def _quantity_scene(self, name):
-        """A native scene of the layer, for its quantities and slices (the layer's own engine draws columns only), loaded with the same dump."""
+        """A native scene of the layer, for its quantities, slices and orthographic views (the layer's own engine draws columns in perspective only), loaded with the same dump."""
         key = ("quantities", name)
         sc = self.scenes.get(key)
         if sc is None:

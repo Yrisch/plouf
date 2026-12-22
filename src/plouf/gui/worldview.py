@@ -17,7 +17,7 @@ from ..path.camera import ZNEAR, CamState, frustum_corners, normalize, project, 
 from ..render.compose import gas_rgb
 from ..render.proxy import splat_column
 from .keymaps import KEYMAPS
-from .qtutil import draw_dots, np_to_qimage
+from .qtutil import AXIS_COLORS, draw_dots, np_to_qimage
 
 
 def slerp(a, b, s, fallback_axis):
@@ -39,6 +39,7 @@ class WorldView(QtWidgets.QWidget):
         self.ed = ed
         self.view = CamState(pos=[0, -90, 45], target=[0, 0, 0], up=[0, 0, 1], fov=40)
         self.setMinimumSize(300, 240)
+        self.hud_room = (0, 0, 0)  # px at the left and right of the top, and from the top, under something else (inset.InsetViews)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
         self._drag = None
@@ -53,7 +54,7 @@ class WorldView(QtWidgets.QWidget):
 
     ANIM_TIME = 0.3
     GIZMO_R = 30  # axis length in pixels
-    GIZMO_AXES = ((0, "X", QColor(240, 80, 80)), (1, "Y", QColor(110, 220, 110)), (2, "Z", QColor(90, 150, 255)))
+    GIZMO_AXES = tuple((i, name, QColor(*AXIS_COLORS[name])) for i, name in enumerate("XYZ"))
 
     # -- helpers
 
@@ -151,12 +152,12 @@ class WorldView(QtWidgets.QWidget):
         cs = frustum_corners(st, aspect, length)
         pen = QPen(color, width)
         p.setPen(pen)
-        for c in cs:
-            self._line3(p, st.pos, c)
+        d, r, u = st.basis()
+        for c in cs:  # edges from the camera; orthographic: parallel, a box
+            self._line3(p, c - d * length if st.ortho else st.pos, c)
         for i in range(4):
             self._line3(p, cs[i], cs[(i + 1) % 4])
         # little triangle on the top edge shows "up" (roll)
-        d, r, u = st.basis()
         top = (cs[0] + cs[1]) / 2
         h = np.linalg.norm(cs[0] - cs[1]) * 0.15
         tri = [cs[0] * 0.7 + cs[1] * 0.3, top + u * h, cs[0] * 0.3 + cs[1] * 0.7]
@@ -246,7 +247,10 @@ class WorldView(QtWidgets.QWidget):
 
         self._gizmo(p)
         p.setPen(QColor(150, 150, 160))
-        p.drawText(8, 16, "WORLD  ·  drag: orbit  shift: pan  wheel: zoom  F: frame  1/3/7 or click an axis: views")
+        left, right, top = self.hud_room
+        text = "WORLD  ·  drag: orbit  shift: pan  wheel: zoom  F: frame  1/3/7 or click an axis: views"
+        if p.fontMetrics().horizontalAdvance(text) <= self.width() - left - right - 16:  # (its title bar names it otherwise)
+            p.drawText(left + 8, top + 16, text)
 
     def _sink_rings(self, p):
         ed = self.ed

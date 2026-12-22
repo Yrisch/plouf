@@ -6,6 +6,11 @@ markers = [
     "shamrock: need the shamrock python module and a real dump (PLOUF_TEST_DUMP)",
 ]
 
-# Dependencies (no [project] table: plouf runs from its launcher, see README "Installation"):
-# numpy, scipy, numba (the kernels in src/plouf/kernels/), matplotlib, pillow, PyQt6, pytest;
-# shamrock optional.
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E9", "F"]  # mistakes only (syntax, undefined or unused names), not the style
+
+# Dependencies: requirements.txt (no [project] table: plouf runs from its launcher, see README
+# "Installation"); shamrock optional.

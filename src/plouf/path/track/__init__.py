@@ -82,10 +82,10 @@ def is_sink(target):
     return target is not None and not isinstance(target, str)
 
 
-def pick_center(pos, weight, origin, direction, radius, iterations=4):
+def pick_center(pos, weight, origin, direction, radius, iterations=4, start=0.0):
     """
     The point a click picks in a cloud of points (a preview sample: pos (n, 3), weight (n,)
-    or a scalar): among the points within radius of the ray origin + s direction (s > 0),
+    or a scalar): among the points within radius of the ray origin + s direction (s > start),
     the heaviest stretch of the ray (bins of one radius), refined to the centre of mass of
     the points within radius of it. None when the ray meets no point. Same units as pos.
     """
@@ -95,7 +95,7 @@ def pick_center(pos, weight, origin, direction, radius, iterations=4):
     d = d / np.linalg.norm(d)
     rel = pos - np.asarray(origin, dtype=float)
     s = rel @ d
-    near = (s > 0) & (np.sum(rel**2, axis=1) - s**2 < radius**2)
+    near = (s > start) & (np.sum(rel**2, axis=1) - s**2 < radius**2)
     if not near.any() or not np.isfinite(radius) or radius <= 0:
         return None
     sn, wn = s[near], w[near]

@@ -132,6 +132,21 @@ def time_label(time, code, units, digits=2):
     return f"t = {t:.{digits}f} {unit_label(u, (0, 0, 1))}".replace(" code", " (code)")
 
 
+def number(x):
+    """A round number as text: "0.05", "200", "2×10⁻⁵"."""
+    if x == 0 or 1e-3 <= abs(x) < 1e5:
+        return f"{x:g}"
+    m, e = f"{x:e}".split("e")
+    m = f"{float(m):g}"
+    power = f"10{_sup(int(e))}"
+    return m.replace("1", "") + power if m in ("1", "-1") else f"{m}×{power}"
+
+
+def length_label(x, unit):
+    """ "0.5 pc": a round length already in the display unit of that name (unit_label)."""
+    return f"{number(x)} {'(code)' if unit == CODE else unit}"
+
+
 # the units of a quantity's colour range in files from before the units (path version 1), by dimensions
 _LEGACY = {(1, 0, 0): PC_CM, (0, 1, 0): MSUN_G, (0, 0, 1): MYR_S, (0, 0, -1): 1 / MYR_S, (1, 0, -1): KM_CM, (2, 0, -2): KM_CM**2, (-3, 1, 0): 1.0}
 

@@ -42,6 +42,7 @@ VIEW_KEYS = {
     "help": ["H"],
     "deselect": ["Escape"],
     "save_image": ["Ctrl+E"],
+    "figure": ["Ctrl+Shift+E"],
 }
 AXIS_VIEWS = ("1", "3", "7")  # front (from -Y), side (from +X), top (from +Z), as in the world view
 

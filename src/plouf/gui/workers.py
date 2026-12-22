@@ -145,6 +145,7 @@ class LatestWorker:
 class RenderClient(QtCore.QObject):
     loaded = pyqtSignal(object)
     frame = pyqtSignal(object)
+    saved = pyqtSignal(object)  # {"id", "file", "info"}: an export is written
     error = pyqtSignal(object)
     status = pyqtSignal(str)
     cancelled = pyqtSignal(object)  # {"id"}: a render dropped because the view changed (cancel)
@@ -167,7 +168,8 @@ class RenderClient(QtCore.QObject):
         self.timer.timeout.connect(self._poll)
         self.timer.start(15)
 
-    def request(self, state, dump, nx, ny, look, keep=False, exposure=None, fmt=None):
+    def request(self, state, dump, nx, ny, look, save=None, exposure=None, fmt=None, figure=None):
+        """Ask for a frame (signal frame), or with save (a file name) for an export written there (signal saved), as a scientific figure with its options (figure). Returns its id."""
         self.last_id += 1
         self.conn.send(
             {
@@ -178,13 +180,14 @@ class RenderClient(QtCore.QObject):
                 "nx": int(nx),
                 "ny": int(ny),
                 "look": dict(look),
-                "keep": keep,
+                "save": save,
+                "figure": figure,
                 "exposure": exposure,
                 "format": fmt,
                 "gen": self.generation.value,
             }
         )
-        if not keep:
+        if save is None:
             self.busy = True
         return self.last_id
 
@@ -210,6 +213,10 @@ class RenderClient(QtCore.QObject):
                     if msg["id"] == self.last_id:
                         self.busy = False
                     self.frame.emit(msg)
+                elif t == "saved":
+                    if msg["id"] == self.last_id:
+                        self.busy = False
+                    self.saved.emit(msg)
                 elif t == "error":
                     self.busy = False
                     self.error.emit(msg)
