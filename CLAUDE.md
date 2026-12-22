@@ -48,7 +48,7 @@ src/plouf/
 | module | role | may import |
 |---|---|---|
 | `constants.py` | physical constants (cgs; SI ones `_SI` / `_W` / `_M` for the star photometry), `LEGACY_UNITS` and `DEFAULT_CODE_UNITS`, `DEFAULT_CLIM` (cgs), `SINK_MODES`, `STAR_MAX_RACC_PC` (default star / core threshold of the cluster mode) | — |
-| `path/camera.py` | `CamState`, camera maths (`basis`, orbit/turntable/look/level, `_keep_hint`), `project`, `depth`, `ray`, `unproject_delta`, `frustum_corners`, `stereo_eyes` | numpy |
+| `path/camera.py` | `CamState`, camera maths (`basis`, orbit/turntable/look/level, `_keep_hint`), `project`, `depth`, `ray`, `unproject_delta`, `window_state` (a window of an orthographic view), `frustum_corners`, `stereo_eyes` | numpy |
 | `path/campath.py` | `SerialHermite`, `Smoothstep`, `Keyframe`, `CameraPath` (keys → state at t, following, `retime_segment`), `make_orbit`, `DEFAULT_LOOK` (`"layers"`: per layer `show` / `cmap` / `clim` / `opacity`), `normalize_look` (old `show_gas` / `cmap` → the gas layer), `layer_look`, `layer_looks` | path |
 | `data/model.py` | what a dump holds, whatever the code: `Dump` (units, time, layers), `Layer` (name, `kind`: `sph` / `points` / `unknown`, `n`, `fields`, `meta`, lazy `read(*fields)`, standard quantities `get("pos", "size", "alive", "id", "mass", "vel", "density")`; `read` / `get` take `at=` element indices to read only those), `Field` (dtype, unit dimensions, or the physical `unit` of a field not in code units) | — |
 | `data/quantities.py` | what a layer can be drawn as besides its column (`quantities(layer)`: its float fields and `density`), `dims_of` / `plane_dims` / `plane_cgs` (a map's dimensions, cgs value of its code unit), `display` (its display unit label and cgs value), `read_quantity` (stored values), `default_scale`, `label` | numpy, constants, units |
@@ -67,12 +67,13 @@ src/plouf/
 | `render/colormaps.py` | `lut`, `lut8` (colour tables of a colormap or a fade), `quantize` | numpy, matplotlib |
 | `render/legend.py` | `Legend`: what a frame says beside its picture (time, frame height, a `Colorbar` per layer drawn) in the display units, plain data; `make_legend` | path, data |
 | `render/overlays.py` | the marks over the picture: `OVERLAYS` (name → function giving a `Mark`), `patches` (placed RGBA images, for `compose` and the viewfinder), `draw_overlays` | path, data, colormaps, Pillow |
+| `render/figure.py` | scientific figures: `save_figure` / `make_figure` (matplotlib without pyplot, laid out in pixels), `axes_of`, `axis_name`, `DEFAULT_FIGURE`, `FORMATS` | colormaps, matplotlib |
 | `render/compose.py` | `gas_index`, sink discs (`disc_cover`, `sink_discs`), `compose` (exact; one layer: the uint8 / `shade` paths, several: `blend_layers` in float64), `save_png` | kernels, path |
 | `render/proxy.py` | instant views only: `splat_column`, `splat_sph`, float-bits colour tables (`gas_index_fast`, `lut32`), `proxy_frame` | kernels, path, compose |
 | `render/stars.py` | `StarLight` (photometry, PSF look constants, stretch, dots, auto exposure), `star_exposure` | kernels, path |
-| `render/frame.py` | `FrameRenderer`: scene column + sinks + stars + `compose` | render, data |
+| `render/frame.py` | `FrameRenderer`: scene column + sinks + stars + `compose`; `legend` | render, data |
 | `render/server.py` | `server_main` (the editor's render process) | scenes, render, data |
-| `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `viewmode` (`ViewMode`, `ViewCanvas`, `ViewPanel`), `worldview`, `viewfinder`, `timeline`, `inspectors` (panels, dialogs; `CameraModes`: the orthographic and slice boxes, both modes; `TrackingPanel`: the method clicks pick targets with, a group's radius, Look at / Ride along / Stop, both modes; `LookPanels`: the Layers box and a panel per ticked layer, the sinks' being `SinkLook`, shared by both modes; `OverlaysBox`: the overlays' options, shared by both modes; `Editor.dump_layers` gives the layer rows), `workers` (render process client `RenderClient`, tracks thread, `LatestWorker` for the proxy), `author` (who signs the new looks), `keymaps`, `qtutil` | everything (of `scenes/`: `ENGINES` and `drawable_kinds` only, never a scene) |
+| `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `viewmode` (`ViewMode`, `ViewCanvas`, `ViewPanel`), `worldview`, `viewfinder`, `timeline`, `inspectors` (panels, dialogs; `CameraModes`: the orthographic and slice boxes, both modes; `TrackingPanel`: the method clicks pick targets with, a group's radius, Look at / Ride along / Stop, both modes; `LookPanels`: the Layers box and a panel per ticked layer, the sinks' being `SinkLook`, shared by both modes; `OverlaysBox`: the overlays' options, shared by both modes; `Editor.dump_layers` gives the layer rows), `workers` (render process client `RenderClient`, tracks thread, `LatestWorker` for the proxy), `author` (who signs the new looks), `figure` (the scientific figure of the view mode: `ExportWindow`, `FigureBox`), `keymaps`, `qtutil` | everything (of `scenes/`: `ENGINES` and `drawable_kinds` only, never a scene) |
 | `render_movie.py` | batch renderer | path, data, scenes, render |
 
 Imports inside the package are relative. Dependency rules:
@@ -303,13 +304,20 @@ Imports inside the package are relative. Dependency rules:
    Only `CamState.frame_height` is seen of fov and distance (degenerate): the GUI shows it in
    their place (`inspectors.FrameHeight`), `zoom` changes it by the distance (the fov is kept for
    the perspective), and `evaluate` interpolates it, not the two apart.
+24. **Scientific figures** (`render/figure.py`, view mode only) are orthographic only, their axes
+   the simulation coordinates (`axes_of` agrees with `project`), their picture a real render of
+   the window (`window_state`, invariant 15) without any overlay (no watermark), drawn pixel for
+   pixel, their texts from the same `Legend` as the overlays. The render process writes them
+   (a request with `"save"` and `"figure"`, the options). matplotlib's default style is
+   forced: a user's matplotlibrc never changes them.
 
 ## Extending
 
 * **New overlay**: a function in `render/overlays.py` returning a `Mark` (its box and how to
   paint it), registered in `OVERLAYS`; its default options in `campath.DEFAULT_OVERLAYS`; its
   name in `inspectors.OverlaysBox.NAMES`. What it writes goes in `Legend`, filled by
-  `make_legend`. Placing, the dark outline, opacity, blending, the instant views
+  `make_legend`. It is painted lying: turning it (`orientation`), placing, the dark
+  outline, opacity, blending, the instant views
   and the panel need nothing more.
 * **Heavy loop**: a per particle / pixel / star loop goes in `kernels/<domain>.py` as an
   `@njit(nogil=True, cache=True)` function (`parallel=True` only for render-sized work

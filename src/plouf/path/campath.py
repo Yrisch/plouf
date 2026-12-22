@@ -177,13 +177,14 @@ DEFAULT_LAYER_LOOK = {
 
 # options of the marks drawn over the picture (look["overlays"], render/overlays.py), by name
 DEFAULT_OVERLAYS = {
-    # size: height in px on a 1080 px tall frame (scaled with the frame height); anchor: overlays.ANCHORS
-    "time": {"show": True, "size": 36.0, "anchor": "bottom right", "opacity": 1.0},
+    # size: height in px on a 1080 px tall frame (scaled with the frame height); anchor:
+    # overlays.ANCHORS; orientation: overlays.ORIENTATIONS (vertical: reading upwards)
+    "time": {"show": True, "size": 36.0, "anchor": "bottom right", "orientation": "horizontal", "opacity": 1.0},
     # text: signed with a © (overlays.watermark_mark), empty: nothing drawn. New looks get their
     # author's name (gui/author.py)
-    "watermark": {"show": True, "size": 24.0, "anchor": "bottom right", "opacity": 0.7, "text": ""},
-    "scale_bar": {"show": False, "size": 30.0, "anchor": "bottom left", "opacity": 1.0},
-    "colorbar": {"show": False, "size": 26.0, "anchor": "right", "opacity": 1.0},
+    "watermark": {"show": True, "size": 24.0, "anchor": "bottom right", "orientation": "horizontal", "opacity": 0.7, "text": ""},
+    "scale_bar": {"show": False, "size": 30.0, "anchor": "bottom left", "orientation": "horizontal", "opacity": 1.0},
+    "colorbar": {"show": False, "size": 26.0, "anchor": "right", "orientation": "vertical", "opacity": 1.0},
 }
 # keys of looks from before the overlays -> (overlay, option)
 OLD_OVERLAY_KEYS = {"time_label": ("time", "show"), "label_size": ("time", "size")}

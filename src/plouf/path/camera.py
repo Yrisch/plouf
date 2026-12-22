@@ -317,6 +317,18 @@ def project(state, pts, nx, ny):
     return sx, sy, z
 
 
+def window_state(state, x, y, height):
+    """
+    The camera of a window of an orthographic view: its centre (from the view's, y down) and
+    height in units of the frame's. The same plane through the target, the same scale.
+    """
+    s = state.copy()
+    k = s.frame_height / s.distance  # (pan is in units of the distance)
+    s.pan(x * k, -y * k)
+    s.frame_height *= height
+    return s
+
+
 def depth(state, pts):
     """Depth of points along the view direction, from the camera position (negative: behind it), whatever the projection."""
     return (np.asarray(pts, dtype=np.float64) - state.pos) @ state.basis()[0]

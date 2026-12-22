@@ -84,6 +84,7 @@ timeline: fly around a dump, step through the dumps, follow a star or the gas, s
 | click, **T**, Shift+T | select a star / core, look at it / ride along with it through the dumps (T again: stop) |
 | G · H · Esc | thirds grid · key help · deselect |
 | Ctrl+E | save the view as a PNG (width in the panel, the view's aspect) |
+| Ctrl+Shift+E | prepare a [scientific figure](#scientific-figures) (Esc: close it) |
 
 All of them are also in the **Navigate** menu. The panel has the dump slider and
 play controls, the camera (fov, distance, axis views), tracking (what clicks pick, follow), the display (grid,
@@ -94,6 +95,28 @@ the instant particle proxy while you move, then the real render when you stop.
 The view mode has its own camera and look, independent from the movie editor's (switching
 mode does not carry the view over); both share the dumps, the proxy cache and the sink
 trajectories.
+
+### Scientific figures
+
+*Scientific figure…* (Image box of the panel, Ctrl+Shift+E) makes a figure of a window of the
+view: the picture with its axes, a colorbar per layer drawn on its side and the time. The view
+becomes orthographic (in perspective a position on screen has no coordinates) until the figure
+is closed, which gives the camera back.
+
+* **Window**: drag its edges, its corners, or its inside to move it; *square* and *centred* (on
+  the camera's target) constrain it. The rest of the view turns, pans and zooms the camera as
+  usual. It is rendered on its own, at the *width* of the Image box, not cropped from the
+  screen; the size of the picture in pixels is written on the window, and every pixel of the
+  picture is one of the PNG (which is larger: the axes and colorbars are around it).
+* **Axes**: the simulation coordinates in the display units. Along an axis of the simulation the
+  label is its name (`x [pc]`, decreasing if it is seen from behind); otherwise the combination of
+  coordinates the axis measures, e.g. `0.71 x + 0.71 y [pc]`. The Front / Side / Top views give pure axes.
+* **Options**: the title (empty: none; `$math$` as in matplotlib), the opacity of the time on the
+  picture (0: not written), the font size (in points, for a picture whose longest side is 6 inches),
+  a white or dark background.
+* **Files**: PNG, PDF or SVG (the texts are vectors in the last two), by the file name's extension.
+
+The overlays, the watermark among them, are not drawn on figures.
 
 ## Movie editor
 
@@ -412,7 +435,8 @@ camera stays level; only a roll (Q/E) changes it.
 * overlays (`overlays`), the marks written over the picture, in the renders and the instant
   views; the *Overlays* box has a checkbox and the options of each: `show`, `size` (px on a
   1080 px tall frame, scaled with the output height), `anchor` (`"top left"`, `"top"`, ...,
-  `"bottom right"`) and `opacity`:
+  `"bottom right"`), `orientation` (`"horizontal"`, or `"vertical"`: the texts read upwards;
+  default horizontal, but for the colorbars) and `opacity`:
   * `time`: the simulation time (default: shown, 36 px, bottom right);
   * `watermark`: who made the picture: a `text`, then a © (default: shown, 24 px, above the
     time, opacity 0.7). New paths and views are signed with the last watermark entered, else
@@ -424,12 +448,13 @@ camera stays level; only a roll (Q/E) changes it.
     perspective a length on screen is only exact at one depth: the bar is right on the
     plane through the camera's target; in an orthographic view and on a slice, everywhere;
   * `colorbar`: the colour range of each layer drawn, with what it shows and its display unit
-    (default: off, right), following the keys' ranges and colormap fades.
+    (default: off, right), following the keys' ranges and colormap fades. Vertical
+    by default, several bars side by side; horizontal, they are under each other.
 
   Marks at the same place are stacked. They are white with a thin dark outline, readable over
   bright gas.
 
-  The options `time_label` and `label_size` of older path files are read as this overlay's.
+  The options `time_label` and `label_size` of older path files are read as the `time` overlay's.
 
 ### Rendering without shamrock
 
@@ -524,7 +549,7 @@ src/plouf/
                         instant views draw, per layer kind), proxycache.py
   kernels/              numba kernels: sph.py (SPH stamps), splat.py (proxy), image.py (colours), stars.py (PSF)
   scenes/               a dump rendered as columns: shamrock/ (through shamrock), native/ (plouf's own renderers)
-  render/               compose.py (gas, cores), overlays.py (time, watermark, scale bar, colorbars), legend.py, colormaps.py, stars.py (star layer), proxy.py (instant views),
+  render/               compose.py (gas, cores), overlays.py (time, watermark, scale bar, colorbars), figure.py (scientific figures), legend.py, colormaps.py, stars.py (star layer), proxy.py (instant views),
                         frame.py (full frame), server.py (the editor's render process)
   gui/                  app.py (main window, modes), viewmode (view mode), worldview, viewfinder, timeline, inspectors,
                         workers, keymaps, qtutil

@@ -43,9 +43,9 @@ class StubRenderClient(QtCore.QObject):
         self.tracks_path = None
         self.name = "stub"
 
-    def request(self, state, dump, nx, ny, look, save=None, exposure=None, fmt=None):
+    def request(self, state, dump, nx, ny, look, save=None, exposure=None, fmt=None, figure=None):
         self.requests.append(dict(state=state.to_dict(), dump=dump, nx=nx, ny=ny, look=dict(look), save=save, exposure=exposure,
-                                  fmt=fmt))  # fmt: skip
+                                  fmt=fmt, figure=figure))  # fmt: skip
         return len(self.requests)
 
     def answer(self, i=-1):
@@ -246,8 +246,9 @@ def test_overlays_box_edits_the_look_in_both_modes(qapp, viewer):
         r = box.rows["time"]
         r["size"].setValue(60)
         r["anchor"].setCurrentText("top left")
+        r["orientation"].setCurrentText("vertical")
         r["opacity"].setValue(0.5)
-        assert look()["overlays"]["time"] == {"show": True, "size": 60, "anchor": "top left", "opacity": 0.5}
+        assert look()["overlays"]["time"] == {"show": True, "size": 60, "anchor": "top left", "orientation": "vertical", "opacity": 0.5}
         r["show"].setChecked(False)
         assert look()["overlays"]["time"]["show"] is False and r["body"].isHidden()
     cv = viewer.canvas
@@ -569,6 +570,124 @@ def test_view_renders_and_saves_images(qapp, viewer, sim, tmp_path, monkeypatch)
     assert r["save"] == f and r["nx"] == 320 and r["ny"] == round(320 / viewer.aspect())
     be.answer()
     assert f in viewer.ed.statusBar().currentMessage()
+
+
+def test_export_window():
+    """gui/figure.py ExportWindow: grabbed, moved and resized, in the view, square and centred when asked."""
+    from plouf.gui.figure import MIN_SIZE, ExportWindow
+
+    asp = 1.6
+    w = ExportWindow(asp)
+    box = lambda: (w.x - w.w / 2, w.x + w.w / 2, w.y - w.h / 2, w.y + w.h / 2)  # noqa: E731
+    assert w.handle(0, 0, 0.02) == (0, 0) and w.handle(0.64, 0, 0.02) == (1, 0) and w.handle(-0.65, -0.41, 0.02) == (-1, -1)
+    assert w.handle(0.7, 0, 0.02) is None
+    w.resize((1, 1), 0.2, 0.1, asp)
+    assert box() == pytest.approx((-0.64, 0.2, -0.4, 0.1))  # the opposite corner stays
+    w.resize((-1, 0), 5.0, 0.3, asp)
+    assert w.w == MIN_SIZE and box()[1] == pytest.approx(0.2)  # not past the opposite edge
+    w.move(10, 10, asp)
+    assert box()[1] == pytest.approx(asp / 2) and box()[3] == pytest.approx(0.5)  # stays in the view
+    rng = np.random.default_rng(0)
+    for square in (False, True):
+        for centred in (False, True):
+            w.square, w.centred = square, centred
+            w.fit(asp)
+            for _ in range(200):
+                h = tuple(rng.integers(-1, 2, 2))
+                before = box()
+                if h == (0, 0):
+                    w.move(*rng.normal(size=2), asp)
+                else:
+                    w.resize(h, *rng.normal(scale=0.5, size=2), asp)
+                    if not centred:
+                        for i, hd in enumerate(h):
+                            if hd:
+                                k = 2 * i + (0 if hd > 0 else 1)
+                                assert box()[k] == pytest.approx(before[k])
+                x0, x1, y0, y1 = box()
+                assert x0 >= -asp / 2 - 1e-9 and x1 <= asp / 2 + 1e-9 and y0 >= -0.5 - 1e-9 and y1 <= 0.5 + 1e-9
+                assert min(w.w, w.h) >= MIN_SIZE and (not square or w.w == w.h) and (not centred or w.x == w.y == 0)
+    w.fit(0.5)  # the view got narrower
+    assert w.w == w.h <= 0.5
+
+
+def test_scientific_figure(qapp, viewer, sim, tmp_path, monkeypatch):
+    """Opened: orthographic, the window on the view; saved: that window at full resolution; closed: the camera of before."""
+    from PyQt6.QtTest import QTest
+
+    be, box, cv = viewer.ed.render_client, viewer.panel.figure, viewer.canvas
+    before = viewer.live.copy()
+    assert box.isHidden() and not viewer.live.ortho
+    viewer.actions["figure"].trigger()
+    assert box.on and not box.isHidden() and viewer.live.ortho and not viewer.panel.modes.ortho.isEnabled()
+    assert viewer.live.frame_height == pytest.approx(before.frame_height)
+
+    def drag(*pts, button=Qt.MouseButton.LeftButton):
+        p = [QtCore.QPoint(round(cv.width() / 2 + x * cv.height()), round(cv.height() / 2 + y * cv.height())) for x, y in pts]
+        QTest.mousePress(cv, button, pos=p[0])
+        for q in p[1:]:
+            QTest.mouseMove(cv, q)
+        QTest.mouseRelease(cv, button, pos=p[-1])
+
+    w, cam = box.area, viewer.live.copy()
+    drag((w.w / 2, 0.4), (0.3, 0.2))  # its corner
+    assert (w.x + w.w / 2, w.y + w.h / 2) == pytest.approx((0.3, 0.2), abs=0.01)
+    x, y = w.x, w.y
+    drag((x, y), (x + 0.1, y + 0.05))  # its inside
+    assert (w.x, w.y) == pytest.approx((x + 0.1, y + 0.05), abs=0.01)
+    assert viewer.live.same_view(cam)
+    drag((w.x, 0.45), (w.x + 0.1, 0.45), (w.x + 0.2, 0.45))  # out of it: the view turns
+    assert not viewer.live.same_view(cam)
+    assert wait(qapp, lambda: cv.grab() and cv.proxy_ready())
+    assert cv._overlays[1] == []  # the overlays are not in the figure, nor on the view now
+
+    viewer.panel.width.setValue(1000)
+    size = box.picture_size()  # written on the window
+    assert size == (1000, round(1000 * w.h / w.w))
+    box.square.setChecked(True)
+    box.centred.setChecked(True)
+    assert w.w == w.h and w.x == w.y == 0
+    box.title_edit.setText("My figure")
+    box.time_opacity.setValue(0.5)
+    box.font_size.setValue(14)
+    box.background.setCurrentText("dark")
+    viewer.panel.width.setValue(400)
+    asked = {}
+    f = str(tmp_path / "fig")
+
+    def dialog(parent, title, name, filters):
+        asked.update(name=name, filters=filters)
+        return f, "PDF (*.pdf)"
+
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName", staticmethod(dialog))
+    n = len(be.requests)
+    box.save_button.click()
+    r = be.requests[-1]
+    assert len(be.requests) == n + 1 and r["save"] == f + ".pdf" and (r["nx"], r["ny"]) == (400, 400) == box.picture_size()
+    assert asked == {"name": "sim_00000_figure.png", "filters": "PNG (*.png);;PDF (*.pdf);;SVG (*.svg)"}
+    assert r["figure"] == {"title": "My figure", "time_opacity": 0.5, "font_size": 14, "dark": True}
+    assert r["state"]["ortho"] and np.allclose(r["state"]["target"], viewer.live.target)
+    from plouf.path.camera import CamState
+
+    assert CamState.from_dict(r["state"]).frame_height == pytest.approx(w.h * viewer.live.frame_height)
+    assert r["look"]["slice_sinks"] * w.h == pytest.approx(viewer.look["slice_sinks"])  # the sinks a slice of the view shows
+    (tmp_path / "fig.pdf").write_text("mine")  # a name completed into an existing file: not overwritten
+    box.save_button.click()
+    assert len(be.requests) == n + 1 and "already exists" in viewer.ed.statusBar().currentMessage()
+
+    viewer.actions["deselect"].trigger()  # Esc
+    assert not box.on and box.isHidden() and viewer.panel.modes.ortho.isEnabled()
+    assert viewer.live.same_view(before)
+    assert wait(qapp, lambda: cv.grab() and cv.proxy_ready())
+    cv.grab()
+    assert cv._overlays[1]  # back
+    # another dump meanwhile: only the projection comes back
+    viewer.open_figure()
+    viewer.live.dolly(0.5)
+    viewer.set_dump(2)
+    pos = viewer.live.pos.copy()
+    box.close_button.click()
+    assert not viewer.live.ortho and viewer.live.dump == 2 and np.allclose(viewer.live.pos, pos)
 
 
 def test_opening_a_path_switches_to_the_movie_editor(viewer, sim, tmp_path):

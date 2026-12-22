@@ -277,6 +277,16 @@ def test_render_process_drops_stale_renders_but_not_exports(sim, tmp_path):
         assert got[1]["type"] == "cancelled"
         assert got[2]["type"] == "saved" and got[2]["file"] == str(tmp_path / "f.png")  # written by the render process
         assert Image.open(tmp_path / "f.png").size == (32, 18)
+        # a scientific figure: larger than its picture; one that fails is reported, and the process goes on
+        ortho = {**st, "ortho": True}
+        conn.send({**base, "state": ortho, "id": 4, "save": str(tmp_path / "fig.png"), "figure": {"title": "T"}})
+        while (m := conn.recv()).get("id") != 4:
+            pass
+        assert m["type"] == "saved" and Image.open(tmp_path / "fig.png").size > (32, 18)
+        conn.send({**base, "state": ortho, "id": 5, "save": str(tmp_path / "no" / "fig.pdf"), "figure": {}})
+        while (m := conn.recv()).get("id") != 5:
+            pass
+        assert m["type"] == "error"
         conn.send({**base, "id": 3, "gen": 1})  # a preview: the same picture without the overlays (drawn by the editor)
         while (m := conn.recv()).get("id") != 3:
             pass

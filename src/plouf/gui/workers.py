@@ -168,8 +168,8 @@ class RenderClient(QtCore.QObject):
         self.timer.timeout.connect(self._poll)
         self.timer.start(15)
 
-    def request(self, state, dump, nx, ny, look, save=None, exposure=None, fmt=None):
-        """Ask for a frame (signal frame), or with save (a file name) for an export written there (signal saved). Returns its id."""
+    def request(self, state, dump, nx, ny, look, save=None, exposure=None, fmt=None, figure=None):
+        """Ask for a frame (signal frame), or with save (a file name) for an export written there (signal saved), as a scientific figure with its options (figure). Returns its id."""
         self.last_id += 1
         self.conn.send(
             {
@@ -181,6 +181,7 @@ class RenderClient(QtCore.QObject):
                 "ny": int(ny),
                 "look": dict(look),
                 "save": save,
+                "figure": figure,
                 "exposure": exposure,
                 "format": fmt,
                 "gen": self.generation.value,

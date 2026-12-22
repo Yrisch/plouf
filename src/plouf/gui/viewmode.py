@@ -30,9 +30,10 @@ from ..path.camera import CamState, normalize
 from ..path.campath import layer_look, layer_looks
 from ..data.quantities import default_scale
 from ..render.proxy import sample_cgs, splat_layer
+from .figure import FigureBox
 from .inspectors import CameraModes, FrameHeight, LookPanels, OverlaysBox, TrackingPanel, dspin
 from .keymaps import keymap_hint, view_shortcuts
-from .qtutil import np_to_qimage
+from .qtutil import fit_rect, np_to_qimage
 from .viewfinder import Viewfinder
 
 RENDER_SCALES = {"25 %": 0.25, "50 %": 0.5, "75 %": 0.75, "100 %": 1.0}  # render size / view size
@@ -56,6 +57,7 @@ HELP = (  # (keys, action) rows of the key help (H); "{fly}" is the layout's fly
     ("Esc", "deselect"),
     ("G", "thirds grid"),
     ("Ctrl+E", "save image"),
+    ("Ctrl+Shift+E", "scientific figure: its window on the view (Esc: close)"),
     ("H", "this help"),
 )
 
@@ -170,6 +172,41 @@ class ViewCanvas(Viewfinder):
             txt += f"  ·  proxy {self.proxy_ms:.0f} ms"
         return txt
 
+    # -- the window of a scientific figure (gui/figure.py), over the view: navigation goes on outside it
+
+    @property
+    def figure(self):
+        """The FigureBox while a figure is prepared, else None."""
+        box = self.ed.panel.figure
+        return box if box.on else None
+
+    def _paint_overlays(self, p, rect):
+        if self.figure is None:  # (a figure has its own texts)
+            super()._paint_overlays(p, rect)
+
+    def _paint_marks(self, p, rect):
+        super()._paint_marks(p, rect)
+        if self.figure is not None:
+            self.figure.paint(p, rect)
+
+    def _view_rect(self):
+        return fit_rect(self.width(), self.height(), self.ed.aspect())
+
+    def mousePressEvent(self, ev):
+        left = ev.button() == Qt.MouseButton.LeftButton and ev.modifiers() == Qt.KeyboardModifier.NoModifier
+        if left and self.figure is not None and self.figure.press(ev.position(), self._view_rect()):
+            self.setFocus()
+        else:
+            super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev):
+        if self._drag is not None or self.figure is None or not self.figure.drag(ev.position(), self._view_rect()):
+            super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        if self.figure is None or not self.figure.release():
+            super().mouseReleaseEvent(ev)
+
     def _fps_tick(self):
         if self.fps_text() != self._fps_text:
             self.update()
@@ -245,7 +282,7 @@ class ViewMode(QtWidgets.QWidget):
 
         self.canvas = ViewCanvas(self)
         self.panel = ViewPanel(self)
-        scroll = QtWidgets.QScrollArea()
+        self.panel_scroll = scroll = QtWidgets.QScrollArea()
         scroll.setWidget(self.panel)
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -284,11 +321,12 @@ class ViewMode(QtWidgets.QWidget):
             None,
             ("look_at", "Look at the selected sink / stop", lambda: self.follow("stop" if self.live.follow is not None else "look")),
             ("ride", "Ride along the selected sink", lambda: self.follow("ride")),
-            ("deselect", "Deselect", lambda: self.select_target(None)),
+            ("deselect", "Deselect", self.escape),
             None,
             ("grid", "Thirds grid", self.toggle_grid),
             ("help", "Key help", self.toggle_help),
             ("save_image", "Save image…", self.save_image),
+            ("figure", "Scientific figure…", self.open_figure),
         )
         for it in items:
             if it is None:
@@ -682,9 +720,24 @@ class ViewMode(QtWidgets.QWidget):
     def save_image(self):
         if not self.dumps:
             return
-        name = os.path.splitext(os.path.basename(self.dump_path()))[0]
         nx = int(self.export_width)
-        self.ed.export_image("Save image", f"{name}.png", self, self.dump_path(), self.look, nx, max(1, int(round(nx / self.aspect()))))
+        self.ed.export_image("Save image", f"{self.dump_name()}.png", self, self.dump_path(), self.look, nx, max(1, int(round(nx / self.aspect()))))
+
+    def dump_name(self):
+        """The shown dump's file name without extension: the exports are named after it."""
+        return os.path.splitext(os.path.basename(self.dump_path()))[0]
+
+    def open_figure(self):
+        """Prepare a scientific figure: its window on the view, its options in the panel."""
+        self.panel.figure.open_figure()
+        QTimer.singleShot(0, lambda: self.panel_scroll.ensureWidgetVisible(self.panel.figure))  # (once it is laid out)
+
+    def escape(self):
+        """Esc: close the figure being prepared, else deselect."""
+        if self.panel.figure.on:
+            self.panel.figure.close_figure()
+        else:
+            self.select_target(None)
 
     # ------------------------------------------------------------------ mode switch
 
@@ -809,14 +862,21 @@ class ViewPanel(QtWidgets.QWidget):
         self.width.setSingleStep(160)
         self.width.setSuffix(" px")
         self.width.setValue(vm.export_width)
-        self.width.valueChanged.connect(lambda w: setattr(vm, "export_width", w))
+        self.width.valueChanged.connect(self._width_edited)
         form.addRow("width", self.width)
         b = QtWidgets.QPushButton("Save image… (Ctrl+E)")
         b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         b.setToolTip("render the view at this width (the view's aspect) and save it as PNG")
         b.clicked.connect(vm.save_image)
         form.addRow(b)
+        b = QtWidgets.QPushButton("Scientific figure…")
+        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        b.setToolTip("a window of the view (made orthographic) with axes and colorbars (Ctrl+Shift+E)")
+        b.clicked.connect(vm.open_figure)
+        form.addRow(b)
         lay.addWidget(g)
+        self.figure = FigureBox(vm)
+        lay.addWidget(self.figure)
 
         self.renderer = QtWidgets.QLabel()
         self.renderer.setWordWrap(True)
@@ -855,6 +915,10 @@ class ViewPanel(QtWidgets.QWidget):
         )
         self.renderer.setText(text)
         self._updating = False
+
+    def _width_edited(self, w):
+        self.vm.export_width = w
+        self.vm.canvas.update()  # the window of a figure shows its size
 
     def _camera_edited(self):
         if self._updating:

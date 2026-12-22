@@ -18,6 +18,7 @@ from ..path.camera import CamState
 from ..path.campath import layer_looks
 from ..scenes import Cancelled, make_scene
 from .compose import save_png
+from .figure import save_figure
 from .frame import FrameRenderer
 
 RENDER_NICE = 10  # the editor's render process runs at a lower priority: the GUI (proxy views) comes first
@@ -29,7 +30,8 @@ def server_main(conn, sycl_cfg="0:0", sample_n=400_000, engine="auto", generatio
 
     requests:  {"cmd": "render", "id", "dump", "state", "nx", "ny", "look", "exposure" (optional),
                 "format" (optional, the dump format), "gen" (optional),
-                "save" (optional): the file to write the frame in (an export), instead of sending it back}
+                "save" (optional): the file to write the frame in (an export), instead of sending it back,
+                "figure" (optional, with "save"): write it as a scientific figure with these options (render/figure.py)}
                {"cmd": "tracks", "path"}  (sink tracks cache, see path/track/sinks.py)
                {"cmd": "quit"}
     replies:   {"type": "engine", "name"} once ready (the scene's engine: "shamrock" or "native")
@@ -103,11 +105,14 @@ def server_main(conn, sycl_cfg="0:0", sample_n=400_000, engine="auto", generatio
                 state = CamState.from_dict(m["state"])
                 timings = {}
                 t0 = time.perf_counter()
-                rgb = renderer.render(state, m["nx"], m["ny"], m["look"], timings, m.get("exposure"), check=check, overlays=bool(m.get("save")))
+                rgb = renderer.render(state, m["nx"], m["ny"], m["look"], timings, m.get("exposure"), check=check, overlays=bool(m.get("save")) and m.get("figure") is None)
                 timings["total"] = time.perf_counter() - t0
                 timings["engine"] = scene.name
                 if m.get("save"):
-                    save_png(rgb, m["save"])
+                    if m.get("figure") is not None:
+                        save_figure(m["save"], rgb, state, renderer.legend(state, m["look"]), m["figure"])
+                    else:
+                        save_png(rgb, m["save"])
                     conn.send({"type": "saved", "id": m["id"], "file": m["save"], "info": timings})
                 else:
                     conn.send({"type": "frame", "id": m["id"], "rgb": rgb, "info": timings})

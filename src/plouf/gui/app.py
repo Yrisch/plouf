@@ -62,6 +62,7 @@ from ..path.track.sinks import cache_path, split_sinks
 from ..path.track import PICK_PIXELS, is_sink, make_target, methods_for, pick_center, target_key, target_method
 from ..path.camera import ZNEAR, CamState, project, ray
 from ..path.campath import CameraPath, layer_look, layer_looks, make_orbit
+from ..render.figure import FORMATS
 from ..render.legend import make_legend
 from ..render.proxy import splat_column
 from ..render.stars import StarLight, star_exposure
@@ -1327,12 +1328,23 @@ class Editor(QtWidgets.QMainWindow):
             name = f"frame_{int(round(self.t * self.path.fps)):05d}.png"
             self.export_image("Export frame", name, self, self.path.dump_path(self.live), self.path.look, *self.path.resolution)
 
-    def export_image(self, title, name, owner, dump, look, nx, ny):
-        """Ask for a file name and have the render process write the view of owner (a mode: its live camera, exposure) there."""
-        fname, _ = QtWidgets.QFileDialog.getSaveFileName(self, title, name, "PNG (*.png)")
+    def export_image(self, title, name, owner, dump, look, nx, ny, state=None, figure=None):
+        """
+        Ask for a file name and have the render process write the view of owner there (a mode:
+        its live camera, or state, and its exposure); figure: as a scientific figure with these options (render/figure.py).
+        """
+        formats = ("png",) if figure is None else FORMATS
+        fname, kind = QtWidgets.QFileDialog.getSaveFileName(self, title, name, ";;".join(f"{f.upper()} (*.{f})" for f in formats))
         if not fname:
             return
-        self.render_client.request(owner.live, dump, nx, ny, look, save=fname, exposure=owner.live_exposure(nx, ny), fmt=self.dump_format())
+        ext = os.path.splitext(fname)[1][1:].lower()
+        if not ext or (figure is not None and ext not in formats):  # no format in the name: the one chosen in the dialog
+            fname += "." + next((f for f in formats if f"*.{f}" in kind), formats[0])
+            if os.path.exists(fname):  # the dialog did not ask about this one
+                self.statusBar().showMessage(f"not saved: {fname} already exists", 8000)
+                return
+        self.render_client.request(state or owner.live, dump, nx, ny, look, save=fname, exposure=owner.live_exposure(nx, ny),
+                                   fmt=self.dump_format(), figure=figure)  # fmt: skip
         self.statusBar().showMessage(f"rendering {nx}×{ny} image…")
 
     def on_saved(self, msg):

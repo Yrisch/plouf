@@ -17,7 +17,7 @@ from ..data.quantities import label as range_label
 from ..path.camera import cmap_weights
 from ..path.track import METHODS
 from ..path.campath import DEFAULT_LAYER_LOOK, DEFAULT_OVERLAYS, layer_at, layer_look
-from ..render.overlays import ANCHORS
+from ..render.overlays import ANCHORS, ORIENTATIONS
 
 RESOLUTIONS = {
     "1280x720 (720p)": (1280, 720),
@@ -804,7 +804,7 @@ class OverlaysBox(QtWidgets.QGroupBox):
         self.on_edit, self.get_look, self.author = on_edit, get_look, author
         self.setToolTip("what is written over the picture, in the renders and the instant views")
         lay = QtWidgets.QVBoxLayout(self)
-        self.rows = {}  # overlay -> {"show", "size", "anchor", "opacity", "body" (the options, shown when it is ticked)}
+        self.rows = {}  # overlay -> {"show", "size", "anchor", "orientation", "opacity", "body" (the options, shown when it is ticked)}
         for name in DEFAULT_OVERLAYS:
             text, tip = self.NAMES[name]
             show = QtWidgets.QCheckBox(text)
@@ -813,6 +813,9 @@ class OverlaysBox(QtWidgets.QGroupBox):
             size.setToolTip("height in pixels of a 1080 px tall frame (scaled with the output height)")
             anchor = QtWidgets.QComboBox()
             anchor.addItems(ANCHORS)
+            orientation = QtWidgets.QComboBox()
+            orientation.addItems(ORIENTATIONS)
+            orientation.setToolTip("vertical: its texts read upwards")
             body = QtWidgets.QWidget()
             form = QtWidgets.QFormLayout(body)
             form.setContentsMargins(16, 0, 0, 0)
@@ -821,13 +824,15 @@ class OverlaysBox(QtWidgets.QGroupBox):
                 form.addRow("text", self.text)
             form.addRow("size", size)
             form.addRow("position", anchor)
+            form.addRow("orientation", orientation)
             form.addRow("opacity", opacity)
             lay.addWidget(show)
             lay.addWidget(body)
-            self.rows[name] = {"show": show, "size": size, "anchor": anchor, "opacity": opacity, "body": body}
+            self.rows[name] = {"show": show, "size": size, "anchor": anchor, "orientation": orientation, "opacity": opacity, "body": body}
             show.toggled.connect(lambda x, n=name: self._edit(n, "show", x))
             size.valueChanged.connect(lambda x, n=name: self._edit(n, "size", x))
             anchor.currentTextChanged.connect(lambda x, n=name: self._edit(n, "anchor", x))
+            orientation.currentTextChanged.connect(lambda x, n=name: self._edit(n, "orientation", x))
             opacity.valueChanged.connect(lambda x, n=name: self._edit(n, "opacity", x))
 
     def _watermark_text(self):
@@ -861,6 +866,7 @@ class OverlaysBox(QtWidgets.QGroupBox):
             r["show"].setChecked(bool(opts["show"]))
             r["size"].setValue(opts["size"])
             r["anchor"].setCurrentText(opts["anchor"])
+            r["orientation"].setCurrentText(opts["orientation"])
             r["opacity"].setValue(opts["opacity"])
             r["body"].setVisible(bool(opts["show"]))
         self._updating = False

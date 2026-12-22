@@ -5,15 +5,17 @@
 
 """The marks over the picture (render/overlays.py) and what they say (render/legend.py)."""
 
+import itertools
+
 import numpy as np
 import pytest
 
 from plouf.data.units import length_label, number
 from plouf.path.camera import CamState, project
 from plouf.path.campath import DEFAULT_OVERLAYS, CameraPath, new_look
-from plouf.render.colormaps import lut
+from plouf.render.colormaps import lut, quantize
 from plouf.render.legend import Colorbar, Legend, make_legend
-from plouf.render.overlays import ANCHORS, COLORBAR_HEIGHT, SCALE_BAR_MAX, draw_overlays, patches, round_below, text_font, ticks
+from plouf.render.overlays import ANCHORS, COLORBAR_LENGTH, ORIENTATIONS, SCALE_BAR_MAX, draw_overlays, patches, round_below, text_font, ticks
 
 PC = {"udist": 3.086e18, "umass": 1.989e33, "utime": 3.15e13}
 
@@ -134,7 +136,7 @@ def test_colorbar_ticks_are_at_their_colours():
     for cmap in ("viridis", (("inferno", 0.25), ("viridis", 0.75))):
         cb = Colorbar("log Σ [g/cm²]", -3.3, 0.9, cmap)
         (x, y, px), = patches(only("colorbar"), Legend(colorbars=(cb,)), nx, ny)
-        h = round(COLORBAR_HEIGHT * ny)
+        h = round(COLORBAR_LENGTH * ny)
         assert 0 <= x and x + px.shape[1] - 26 <= nx  # (its margin is transparent)
         top = (ny - h) / 2 - y
         for v, _ in ticks(cb.lo, cb.hi):
@@ -142,6 +144,58 @@ def test_colorbar_ticks_are_at_their_colours():
             idx = layer_index(np.array([[v]]) * 0 + 10.0**v, {"clim": (cb.lo, cb.hi)}, None)[0, 0]
             np.testing.assert_allclose(px[row, 26 + 3, :3], lut(cmap)[idx] * 255, atol=5)
             assert px[row, 26 + 3, 3] == 255
+
+
+def test_lying_colorbar():
+    """Ticks at their colours, no texts touching each other, all of it in the frame; several bars under each other."""
+    ny, nx = 1080, 1920
+    text = Colorbar("vx [km/s]", -2.5e5, 2.5e5, "viridis")  # wide values
+    for size in (26, 60):
+        for cb in (Colorbar("log Σ [g/cm²]", -3.3, 0.9, "viridis"), text):
+            look = only("colorbar", orientation="horizontal", anchor="bottom", size=size)
+            (x, y, px), = patches(look, Legend(colorbars=(cb,)), nx, ny)
+            n = round(COLORBAR_LENGTH * ny)
+            bar = round(0.7 * size)
+            row = size + round(1.4 * size) + bar // 3  # in the bar, above its ticks (after the margin)
+            ref = quantize(lut("viridis"))
+            ends = [int(np.flatnonzero((px[row, :, :3] == ref[k]).all(axis=1))[i]) for k, i in ((0, 0), (255, -1))]
+            assert ends[1] - ends[0] + 1 == n and x + (ends[0] + ends[1]) / 2 == pytest.approx(nx / 2, abs=size)
+            white = (px[size + round(1.4 * size) + bar - 2, :, :3] == 255).all(axis=1)
+            at = np.flatnonzero(white[ends[0] + 3 : ends[1] - 3]) + 3  # its ticks
+            values = cb.lo + (at + 0.5) / n * (cb.hi - cb.lo)
+            candidates = [v for least in (3, 2, 1) for v, _ in ticks(cb.lo, cb.hi, least)]
+            assert len(at) and all(min(abs(v - c) for c in candidates) < 0.01 * (cb.hi - cb.lo) for v in values)
+            texts = (px[size + round(1.8 * size) + bar :, :, :3] > 200).all(axis=2) & (px[size + round(1.8 * size) + bar :, :, 3] > 200)
+            inked = np.flatnonzero(texts.any(axis=0))
+            assert 1 <= (np.diff(inked) > 0.3 * size).sum() + 1 <= 8  # separate texts
+    (_, _, one), = patches(only("colorbar", orientation="horizontal"), Legend(colorbars=(text,)), nx, ny)
+    (_, _, two), = patches(only("colorbar", orientation="horizontal"), Legend(colorbars=(text, text)), nx, ny)
+    assert two.shape[1] == one.shape[1] and two.shape[0] > 1.5 * one.shape[0]
+
+
+@pytest.mark.parametrize("ny", [270, 1080])
+def test_vertical_marks_are_the_lying_ones_turned(ny):
+    """Every overlay: the same mark a quarter turn anticlockwise, at its anchor; the scale bar keeps its length. The colorbar has its own upright layout."""
+    leg = Legend("t = 1.0 Myr", 3.0, "pc", (Colorbar("a", 0, 1, "inferno"),))
+    nx = ny * 16 // 9
+
+    def drawn(name, orientation, anchor):
+        look = only(name, orientation=orientation, anchor=anchor, opacity=1.0, **({"text": "Me"} if name == "watermark" else {}))
+        img = draw_overlays(np.zeros((ny, nx, 3), np.uint8), look, leg)
+        ys, xs = np.nonzero(img.any(axis=2))
+        return img[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1], (xs.min(), nx - 1 - xs.max(), ys.min(), ny - 1 - ys.max())
+
+    for name in DEFAULT_OVERLAYS:
+        for anchor in ("top left", "bottom right"):
+            (a, _), (b, edges) = (drawn(name, o, anchor) for o in ("horizontal", "vertical"))
+            assert b.shape[0] > b.shape[1] and a.shape[1] > a.shape[0]
+            size = DEFAULT_OVERLAYS[name]["size"] * ny / 1080
+            near = (edges[0], edges[2]) if anchor == "top left" else (edges[1], edges[3])
+            assert all(0.4 * size <= e <= 2 * size + 2 for e in near)
+            if name != "colorbar":
+                turned = np.rot90(a)
+                assert np.abs(np.subtract(turned.shape, b.shape)).max() <= 1  # (the position's fraction of a pixel)
+                assert abs(turned.astype(float).mean() / b.mean() - 1) < 0.05
 
 
 def test_marks_are_readable_on_any_background():
@@ -161,9 +215,11 @@ def test_marks_are_readable_on_any_background():
 
 def test_marks_at_one_anchor_do_not_overlap():
     leg = Legend("t = 1.0 Myr", 3.0, "pc", (Colorbar("a", 0, 1, "inferno"), Colorbar("b", 0, 1, "magma")))
-    for anchor in ANCHORS:
+    for anchor, orientation in itertools.product(ANCHORS, ORIENTATIONS):
         look = {"overlays": {n: {"show": True, "anchor": anchor} for n in DEFAULT_OVERLAYS}}
         look["overlays"]["watermark"]["text"] = "Me"
+        for o in look["overlays"].values():
+            o["orientation"] = orientation
         seen = np.zeros((1080, 1920), int)
         for x, y, px in patches(look, leg, 1920, 1080):
             ys, xs = np.nonzero(px[..., 3])
