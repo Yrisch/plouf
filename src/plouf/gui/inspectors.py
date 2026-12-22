@@ -578,10 +578,17 @@ class TrackingPanel(Section):
             lines.append(f"selected: {owner.target_label(sel)}")
         if not lines:
             what = {"particle": "a particle", "group": "a group of particles"}.get(method)
+            titles = ed.layer_titles()
+            title = lambda name: layer_title(titles.get(name, name)).lower()  # noqa: E731
+            others = " or ".join(title(name) for name in ed.followable_layers())
+            where = title(ed.pick_layer(look)) if what else ""
             if "sink" in methods:
-                hint = f"click a star / core, or the gas for {what}" if what else "click a star / core"
+                hint = f"click a star / core, or the {where} for {what}" if what else "click a star / core"
+            elif what:
+                hint = f"click the {where} for {what}"
             else:
-                hint = f"click the gas for {what}" if what else "nothing to follow (sinks not drawn)"
+                hint = f"nothing to follow: draw the {others}" if others else "nothing to follow"
+                hint += " (sinks not drawn)" if ed.has_sinks() else ""
             if ed.tracks is None and not what:
                 hint = ed.tracks_status
             lines.append(f"<span style='color:#888'>{hint}</span>")

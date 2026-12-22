@@ -493,15 +493,55 @@ def test_dumps_without_gas(qapp, tmp_path, monkeypatch):
 
 
 def test_a_grid_in_the_window(qapp, tmp_path, monkeypatch):
-    """Data without an instant view (yet): the real render is asked for at once, again if the window is resized meanwhile."""
+    """
+    Gas cells, dark matter and stars: framed, with an instant view and ranges of their own; what is not on a grid can be followed
+    once drawn. Without an instant view (a new kind of data), the real render is asked for at once, again if the window is resized meanwhile.
+    """
     from ramses import octree, write_output
 
+    from plouf.data import previews
+    from plouf.gui import app as gui_app
+    from plouf.path.camera import project
+
     tree = octree(lambda x, level: x[..., 0] < 0.5, 2, 3)
-    dumps = [write_output(tmp_path, 1, tree, lambda x, level: [1 + x[:, 0], *np.zeros((3, len(x))), x[:, 1]])]
+    rng = np.random.default_rng(4)
+    clump = 0.5 + 0.02 * rng.normal(size=(3, 300))
+    p = [*clump, *np.zeros((3, 300)), np.full(300, 1e-3), np.arange(1, 301, dtype="<i4"), np.full(300, 3, "<i4"), np.where(np.arange(300) < 100, -1.0, 0.0), np.zeros(300)]
+    dumps = [write_output(tmp_path, i, tree, lambda x, level: [1 + x[:, 0], *np.zeros((3, len(x))), x[:, 1]], p, nstar=100, time=0.1 * i) for i in (1, 2)]
+    ed = make_editor(qapp, types.SimpleNamespace(dumps=dumps), monkeypatch)
+    try:
+        vm, rows = ed.viewmode, ed.viewmode.panel.look_panels.rows
+        assert ed.dump_layers() == [("gas", "amr"), ("dark_matter", "particles"), ("stars", "particles")]
+        assert wait(qapp, lambda: vm.sample is not None and ed.path.tracks is not None)
+        np.testing.assert_allclose(vm.live.target, [0.5, 0.5, 0.5], atol=0.13)  # (cells of 1/4 and 1/8)
+        assert vm.sample_values["whole"] and ed.track_methods(vm.look) == []  # nothing on a grid to follow
+        vm.panel.refresh()
+        assert "draw the dark matter or stars" in vm.panel.tracking.label.text()
+        rows["dark_matter"]["show"].setChecked(True)
+        assert wait(qapp, lambda: "dark_matter" in vm.layer_samples and vm.look["layers"]["dark_matter"]["clim"] is not None)
+        assert vm.look["layers"]["dark_matter"]["clim"] != list(vm.live.clim)  # fitted on it
+        assert ed.track_methods(vm.look) == ["particle", "group"] and ed.pick_layer(vm.look) == "dark_matter"
+        assert "click the dark matter for" in vm.panel.tracking.label.text()
+        sx, sy, _ = project(vm.live, np.full((1, 3), 0.5), 320, 180)
+        key = vm.pick_target(vm.live, 320, 180, sx[0], sy[0])
+        assert ed.targets[key]["layer"] == "dark_matter"
+        np.testing.assert_allclose(ed.targets[key]["center"], 0.5, atol=0.05)
+        vm.select_target(key)
+        assert wait(qapp, lambda: ed.path.has(key))
+        rows["stars"]["show"].setChecked(True)
+        assert ed.pick_layer(vm.look) == "stars"  # the uppermost
+        ed.set_mode("movie")  # its first range fitted too (the brightest columns: the frames differ)
+        assert wait(qapp, lambda: ed.sample is not None)
+        assert ed.live.clim[1] == pytest.approx(vm.live.clim[1], abs=0.3)
+    finally:
+        close_editor(qapp, ed)
+
+    monkeypatch.delitem(previews.PREVIEWS, "amr")
+    cache = gui_app.ProxyCache  # read by threads: the worker processes have their own list
+    monkeypatch.setattr(gui_app, "ProxyCache", lambda *a, **k: cache(*a, **{**k, "processes": False}))
     ed = make_editor(qapp, types.SimpleNamespace(dumps=dumps), monkeypatch)
     try:
         vm, client = ed.viewmode, ed.render_client
-        assert ed.dump_layers() == [("gas", "amr")] and ed.track_methods() == []  # nothing on a grid to follow
         assert wait(qapp, lambda: dumps[0] in ed.proxy.missing and client.requests)
         n = len(client.requests)
         ed.resize(ed.width() + 160, ed.height() + 90)

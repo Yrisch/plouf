@@ -73,7 +73,7 @@ from .frame import ViewTools, build_frame
 from .inset import InsetViews
 from .inspectors import OrbitDialog, RenderDialog
 from .keymaps import KEYMAPS, keymap_hint
-from .livecamera import LiveCamera, fit_clim, sample_entries, set_layer_clim, set_scale
+from .livecamera import LiveCamera, fit_clim, mass_sphere, refit_ranges, sample_entries, set_layer_clim, set_scale
 from .moviepanel import MoviePanel
 from .qtutil import np_to_qimage
 from .timeline import TimeBar
@@ -512,14 +512,27 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
 
     def track_methods(self, look=None):
         """
-        The tracking methods offered: those of the kind of the main layer (where clicks pick), and sinks if
+        The tracking methods offered: those of the kind of the layer clicks pick in (pick_layer), and sinks if
         there are and the look (default the movie's) draws them (sinks not drawn are not picked).
         """
         look = self.path.look if look is None else look
-        kinds = [k for name, k in self.dump_layers() if name == MAIN_LAYER]
+        kinds = [k for name, k in self.dump_layers() if name == self.pick_layer(look)]
         if self.has_sinks() and look.get("show_sinks", True):
             kinds.append("points")
         return methods_for(kinds)
+
+    def pick_layer(self, look=None):
+        """
+        The layer (as the looks name it) where clicks pick particles and groups: the main one, or if it has none (cells) the
+        uppermost of those drawn that has; None: no such layer.
+        """
+        drawn = [name for name, _ in layer_looks(self.path.look if look is None else look)]
+        followable = self.followable_layers()
+        return next((name for name in (MAIN_LAYER, *reversed(drawn)) if name in followable), None)
+
+    def followable_layers(self):
+        """The layers (as the looks name them) whose elements a camera can follow."""
+        return [name for name, kind in self.dump_layers() if methods_for([kind])]
 
     def pick_method(self, look=None):
         """The method clicks pick with in a mode of this look: the one chosen, if offered there, else the first offered."""
@@ -874,9 +887,10 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
         if first:
             self.world.frame_all()
             if not self.path.keyframes:
-                c = np.median(self.sample, axis=0)
-                R = np.percentile(np.linalg.norm(self.sample - c, axis=1), 90)
+                c, R = mass_sphere(self.sample, self.weight, 0.9)
                 self.live = CamState(pos=c + np.array([0, -2.6, 0.9]) * R, target=c, up=[0, 0, 1])
+                nx, ny = self.preview_size(cap=320)  # and its colour range, whatever the simulation's units (as the view mode)
+                refit_ranges(self, self.path.look, self.live, nx, ny)
                 self.live_dirty = True
                 self.refine_timer.start()
                 self.refresh_all()
@@ -967,24 +981,23 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
         i = int(np.argmin(d))
         return int(ids[i]) if d[i] <= radius else None
 
-    def pick_target(self, state, w, h, x, y, sample=None, look=None):
+    def pick_target(self, state, w, h, x, y, owner=None, look=None):
         """
         What a click at (x, y) of a view of the camera state picks: the sink drawn there,
-        else, with the particle or group method, the gas the ray crosses (sample =
-        (positions, weights, dump index), default the movie editor's): its particle nearest
-        the gas there, or the particles within group_radius of it; else None. look: the
+        else, with the particle or group method, the matter the ray crosses (pick_layer's, in the samples
+        of owner, the mode; default the movie editor): its particle nearest
+        the middle of it, or the particles within group_radius of that; else None. look: the
         mode's (default the movie's): sinks it does not draw are not picked.
         """
         sink = self.pick_sink(state, w, h, x, y, look=look)
         method = self.pick_method(look)
         if sink is not None or method not in ("particle", "group"):
             return sink
-        if sample is None:
-            idx = self.path.dumps.index(self.proxy_path) if self.proxy_path in self.path.dumps else None
-            sample = (self.sample, self.weight, idx)
-        pos, weight, dump = sample
-        if pos is None or dump is None:
+        owner, layer = owner or self, self.pick_layer(look)
+        s = {"pos": owner.sample, "weight": owner.weight} if layer == MAIN_LAYER else owner.layer_samples.get(layer)
+        if s is None or s["pos"] is None or owner.proxy_path not in self.path.dumps:
             return None
+        pos, weight, dump = s["pos"], s["weight"], self.path.dumps.index(owner.proxy_path)
         if method == "group":
             r = self.group_radius(state) / self.pc_per_unit()
         else:  # PICK_PIXELS around the ray at the distance of the camera's target
@@ -993,7 +1006,7 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
         c = pick_center(pos, weight, *ray(state, x, y, w, h), r, start=start)
         if c is None:
             return None
-        t = make_target(method, self.main_layer(), dump, c, self.group_radius(state))
+        t = make_target(method, self.main_layer() if layer == MAIN_LAYER else layer, dump, c, self.group_radius(state))
         key = target_key(t)
         self.targets[key] = t
         self.path.targets[key] = t

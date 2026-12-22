@@ -83,15 +83,6 @@ class NativeAMRScene(NativeScene):
         return {k: np.ascontiguousarray(g[name][alive], dtype=float)
                 for k, name in (("pos", "pos"), ("width", "size"), ("mass", "mass"), ("density", "density"))}, alive  # fmt: skip
 
-    def gas_sample(self, n=400_000, seed=0):
-        """Points of equal masses, each at random in a cell picked by its mass: they show the gas, as SPH particles would."""
-        g = self.elements
-        rng = np.random.default_rng(seed)
-        total = np.cumsum(g["mass"])
-        i = np.minimum(np.searchsorted(total, rng.random(n) * total[-1]), len(total) - 1)
-        pos = g["pos"][i] + (rng.random((n, 3)) - 0.5) * g["width"][i, None]
-        return pos.astype(np.float32), float(total[-1]) / n
-
     def draw_column(self, state, nx, ny, check, values):
         g = self.elements
         return column_render(g["pos"], g["width"], g["density"], state, nx, ny, check, values=values)

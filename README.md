@@ -196,11 +196,16 @@ first). A green strip under the timeline dump track marks the frames whose gas i
 memory. Scrubbing and playing (~15 fps) show the gas of every frame at once; the
 renderer only loads a dump for the real preview when you stop, and for the renders. The
 view mode uses the same cache (current dump first, then the next ones). The sample is the
-preview of SPH data; for a kind of data without a preview of its own the viewfinder
+preview of particles, a coarser grid that of AMR cells (below); for a kind of data without a preview of its own the viewfinder
 shows the real render once it is done, and meanwhile the render process's own sample of
 the loaded dump if its renderer gives one.
 
-The sample is the 400k living particles with the lowest fixed random rank of their id
+For AMR cells (`data/previews/amr.py`) the preview is a coarser grid of at most 400k cells: the blocks of the octree under some
+mass are merged into one cell, so the detail stays where the matter is and all the mass is there. Each cell is drawn as a
+Gaussian a little wider than it: smoother than the real render, usually within 0.1 dex of it. About 1 s per output of 2 to
+3M cells to read and merge, in the background.
+
+The sample of particles is the 400k living ones with the lowest fixed random rank of their id
 (`iorig` in Phantom): the same particles from one dump to the next, an accreted one is
 replaced by the next ranked one, so the proxy does not flicker. Each sampled particle keeps
 its smoothing length, grown by (N / 400k)^(1/3) for the sampling, and is drawn as a Gaussian
@@ -239,8 +244,8 @@ for files, pick any file of the outputs. Its layers:
 * **gas**, the leaf cells of the octree, each a uniform cube: see [the native renderer](#rendering-without-shamrock). It is the
   main layer; without gas, the dark matter is.
 
-Not there yet for the gas cells: the instant views (while the camera moves, a sample of points stands for the gas, and the
-other layers show once the render is done) and following a group of gas.
+A camera cannot follow gas cells (they do not move with the gas), but it can follow dark matter and stars: tick one of
+those layers, clicks then pick in the uppermost one drawn.
 The gas variables have the names the run wrote (`hydro_file_descriptor.txt`), else those of the usual hydro and
 MHD layouts (`metallicity` if the particles have one; what is not known: `scalar_1`, ...). A cosmological run is in
 comoving coordinates, its times are ages of the universe. Not read: RAMSES's sinks, gravity files, and 1D / 2D runs.
@@ -260,7 +265,7 @@ that does not set its own), not the gas's. In the movie editor the colormap and 
 opacity are the movie's, for every key, until their ◆ is clicked: then this key's own (the
 colormap fades from the previous key's over the segment). Unticking a layer folds its section
 and keeps its settings. The instant views draw every ticked layer that has a preview
-(SPH layers: a sample of their particles, read with the gas's; ticking a layer reads the
+(particles: a sample of them, cells: a coarser grid; read with the gas's; ticking a layer reads the
 cached dumps again with it), blended like the real render.
 
 Each layer's section has a **quantity** list: the column density (the default), or one of the
@@ -315,8 +320,9 @@ used by `render` for the time label.
 ## Tracking: following a star, a core, a particle or a group
 
 The **Tracking** panel (both modes, one choice for both) sets what a click picks to follow,
-among the methods the loaded layers offer (sinks for the sink layer; for SPH layers a
-particle or a group: following one cell of an AMR grid would make no sense):
+among the methods the loaded layers offer (sinks for the sink layer; for SPH, dark matter and star layers a
+particle or a group: following one cell of an AMR grid would make no sense). Particles are picked in the main
+layer, or if it is a grid in the uppermost layer drawn that has some:
 
 * **Particle** (default): clicking the gas picks the gas particle nearest the gas under the
   click; it is followed like a sink, with its own positions and velocities, and held in

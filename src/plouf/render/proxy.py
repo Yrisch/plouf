@@ -74,10 +74,10 @@ def splat_sph(pts, h, weights, state, nx, ny, dtype=np.float64):
         pts, h, weights, np.concatenate((d, r, u)), state.pos, z0, 0.5 * nx * (1.0 - state.shift), 0.5 * ny,
         ny / (2 * math.tan(math.radians(state.fov) / 2)), ZNEAR, nx, ny, nlev, SPLAT_SIGMA_H, SPLAT_SIGMA_MIN,
     )  # fmt: skip
-    acc = None
+    acc = grids[-1]  # the widest, on the coarsest grid
     for L in range(nlev, -1, -1):  # coarse to fine: upsample what is accumulated, add this level
         mx, my = -(-nx // 2**L), -(-ny // 2**L)
-        if acc is not None:
+        if acc is not None and L < nlev:
             acc = _upsample2(acc)[:my, :mx]
         for k in (0, 1):
             img = grids[2 * L + k]
@@ -107,12 +107,14 @@ def thinned(weight, k):
 
 def splat_layer(s, state, nx, ny, k=1, quantity=None, dtype=np.float32):
     """
-    A layer's map in the instant views from its sample s ({"pos", "weight", "size" or None,
-    and "values", "quantity" when it carries a quantity's values; previews/), every k-th
+    A layer's map in the instant views from its sample s ({"pos", "weight", "size" or None, "whole" if none of its points
+    can be left out: k is then 1, and "values", "quantity" when it carries a quantity's values; previews/), every k-th
     point (k times heavier): its column [code units, sample_cgs], or a quantity averaged along the rays,
     density weighted like the real render (sum w A / sum w, NaN where empty). None when the
     sample does not carry that quantity (read again: nothing to show of it yet).
     """
+    if s.get("whole"):
+        k = 1
     pos, size, w = s["pos"][::k], s.get("size"), thinned(s["weight"], k)
     if quantity is not None and s.get("quantity") != quantity:
         return None

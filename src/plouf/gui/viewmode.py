@@ -318,9 +318,8 @@ class ViewMode(LiveCamera, QtWidgets.QWidget):
         return self.ed.display_sinks(self.live.dump, self.look)
 
     def pick_target(self, state, w, h, x, y):
-        """A sink, else a group of particles around the gas under the click (this mode's sample), else None."""
-        idx = self.dumps.index(self.proxy_path) if self.proxy_path in self.dumps else None
-        return self.ed.pick_target(state, w, h, x, y, (self.sample, self.weight, idx), look=self.look)
+        """What a click picks (Editor.pick_target) in this mode's samples and look."""
+        return self.ed.pick_target(state, w, h, x, y, self, look=self.look)
 
     def target_position(self, target, dump=None):
         return self.ed.target_position(target, self.live.dump if dump is None else dump)

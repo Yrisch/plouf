@@ -16,10 +16,11 @@ views draw), "time", "load_time" (filled here) and:
 
     type "points"   "pos" (m, 3) float32 [code units], "size" (m,) float32 [code units]
                     or None (then a plain splat), "weight" [code mass per point, or (m,) one each],
-                    "nalive": elements the sample stands for
+                    "nalive": elements the sample stands for, "whole": True if every point must be
+                    drawn (cells side by side; else the views may draw half of them, heavier)
 
-SPH particles make one (previews/sph.py); moving mesh cells could make points too; AMR
-grids would rather give their coarse levels, a type of their own.
+SPH particles make one (previews/sph.py), and so do AMR grids, their small cells merged (previews/amr.py);
+moving mesh cells could too.
 
 The preview of a dump is that of its main (gas) layer; "layers" holds those of the other
 layers asked for (the ticked ones), {name: preview} (only layers whose kind gives points).
@@ -35,6 +36,7 @@ import numpy as np
 PREVIEWS = {  # layer kind -> module in this package
     "sph": "sph",
     "particles": "sph",
+    "amr": "amr",
 }
 
 

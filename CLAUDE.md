@@ -55,18 +55,18 @@ src/plouf/
 | `data/units.py` | display units: `CHOICES` per kind (length, mass, time, velocity, density, column), `PRESETS`, `detect(code)` (nearest to the dumps' code units), `normalize`, `unit_cgs`, `unit_label`, `time_label`, `migrate_quantity_ranges` (version-1 paths) | constants |
 | `data/readers/` | dump readers, one module per simulation code: `base.py` (`DumpReader`: `name`, `sniff`, `open` → `Dump`; `read_sinks`, `read_gas` generic, from the standard quantities), `fortran.py` (`FortranFile`), `phantom.py` (`PhantomReader`: layers from the blocks and particle types), `ramses.py` (`RamsesReader`: an output's folder; the leaf cells, kind `amr`, dark matter and stars; the places of the records computed from the octs' counts, checked with the files' sizes); `__init__.py`: `READERS`, `detect`, `find_dumps` (a folder's), `resolve_format`, `get_reader` | numpy, data |
 | `path/track/` | what a camera follows (the only part of `path/` that reads dumps, through `data/`): `__init__.py` (targets: `make_target`, `target_key`, `target_method`, `is_sink`; `METHODS`, `KIND_METHODS` / `methods_for` (layer kind → methods), `pick_center` (the point a click picks in a sample), `Track` base, shared `hermite` / `hold_dead`, `read_members` / `pick_elements` (slot reads checked with ids), `build_target`); `sinks.py` (`SinkTracks`: every sink in every dump, `raw_at` / `sinks_at(dump, look)`, `split_sinks` (sink modes), npz cache); `particle.py` (`ParticleTrack`); `group.py` (`GroupTrack`: sequential mean-shift centre, threads) | numpy, data, constants |
-| `data/previews/` | what the instant views draw of a dump, per layer kind (optional): `PREVIEWS` (kind → module), `make_preview(fmt, path, n, layers)` (`None`: the kind has none; the main layer's preview, with those of the other `layers` asked for in its `"layers"`); `sph.py`: `particle_rank`, `preview` (fixed-rank sample with grown smoothing lengths, type `points`) | data, constants |
+| `data/previews/` | what the instant views draw of a dump, per layer kind (optional): `PREVIEWS` (kind → module), `make_preview(fmt, path, n, layers)` (`None`: the kind has none; the main layer's preview, with those of the other `layers` asked for in its `"layers"`); `sph.py`: `particle_rank`, `preview` (fixed-rank sample with grown smoothing lengths, type `points`); `amr.py`: `octree_keys`, `merged`, `preview` (a coarser grid: blocks of the octree under a threshold of mass drawn as one cell, points too, `whole`: none can be left out) | data, constants |
 | `data/proxycache.py` | `ProxyCache(fmt, ...)`: previews in an LRU (`set_layers`: the other layers they carry, the drawn ones; another set empties the cache), prefetch by reader threads, in worker processes for the editor; `missing` (path → error, or `None` for a kind without preview); does not look inside a preview | data |
 | `kernels/sph.py` | M4 column kernel (`kernel_column`, `F_Q2` table, `stamp_q2`), `deposit_stamps` (any widths, bands of rows in parallel), `deposit_whole`, `slice_deposit` (3D kernel on a plane; parallel bands or serial) | numpy, numba |
 | `kernels/amr.py` | `cell_columns` (length of each pixel's ray in cubic cells: rays at the pixel centres, on finer pixels for small cells, the smallest spread), `columns_between` (segments), `cell_slice`; the view as numbers | numpy, numba |
-| `kernels/splat.py` | the proxy splat's per point pass (`class_grids`: project, size class, bilinear deposit; serial, nogil) | numpy, numba |
+| `kernels/splat.py` | the proxy splat's per point pass (`class_grids`: project, size class, bilinear deposit; the points wider than the coarsest class drawn one by one; serial, nogil) | numpy, numba |
 | `kernels/image.py` | `upsample_add` (cubic, as scipy zoom; `interpolate=False`: positive B-spline weights), `weighted_mean` (a quantity's num / den, NaN where nothing is seen), `gas_index`, `gather`, `shade` | numpy, scipy, numba |
 | `kernels/stars.py` | `moffat`, `psf`, `psf_table`, `stamp_stars`, `stretch` | numpy, numba |
 | `scenes/__init__.py` | the scene interface (docstring), `ENGINES`, `SCENES` registry (engine, kind) → class, `resolve_engine`, `make_scene` → `LayerScenes` (a scene per layer drawn, by its kind; the gas one is the main scene: time, units, sinks, extinction; `main_only` engines leave other layers to native), `Cancelled`, `alive_sinks` | data |
 | `scenes/shamrock/` | `init_shamrock` (the only `import shamrock`, lazy); `sph.py`: `ShamrockSPHScene` (Phantom dump in a shamrock SPH model) | shamrock, path, scenes |
 | `scenes/native/base.py` | `NativeScene`: what the native scenes share (loading, units, sinks, quantities, `column`); a subclass reads its elements and draws columns, slices and columns to points; `density_weighted` | kernels, data, scenes |
 | `scenes/native/sph.py` | `column_render`, `slice_render`, `column_to_points`, `NativeSPHScene`, `NativeParticlesScene` (kind `particles`, the same kernels) | kernels, path, data, scenes |
-| `scenes/native/amr.py` | `column_render`, `slice_render`, `column_to_points`, `NativeAMRScene` (leaf cells; no preview yet: `gas_sample` gives points that follow the mass) | kernels, path, data, scenes |
+| `scenes/native/amr.py` | `column_render`, `slice_render`, `column_to_points`, `NativeAMRScene` (leaf cells) | kernels, path, data, scenes |
 | `render/colormaps.py` | `lut`, `lut8` (colour tables of a colormap or a fade), `quantize` | numpy, matplotlib |
 | `render/legend.py` | `Legend`: what a frame says beside its picture (time, frame height, a `Colorbar` per layer drawn) in the display units, plain data; `make_legend` | path, data |
 | `render/overlays.py` | the marks over the picture: `OVERLAYS` (name → function giving a `Mark`), `patches` (placed RGBA images, for `compose` and the viewfinder), `draw_overlays` | path, data, colormaps, Pillow |
@@ -166,7 +166,8 @@ Imports inside the package are relative. Dependency rules:
    is the one place that resolves targets (`has` / `track` / `position` / `anchor`: sinks
    from `tracks`, the others from `target_tracks`); it keeps their definitions as dicts
    (`targets`, saved: only those the keys follow, `used_targets`; old `"groups"` load).
-   The methods a layer offers come from its kind (`KIND_METHODS`). Every track is held
+   The methods a layer offers come from its kind (`KIND_METHODS`); clicks pick in `Editor.pick_layer` (the main
+   layer, or if it is a grid the uppermost drawn that has methods). Every track is held
    where its target is gone (accreted). A group's centre is tracked in dump order from
    its own dump (mean shift from the previous centre carried by the velocity) and the
    group is gone where its part is gone: never let it jump to far members (following all
@@ -179,6 +180,9 @@ Imports inside the package are relative. Dependency rules:
    accreted particles are replaced by the next ranked ones so the sample keeps *n*
    particles and does not flicker. Weight = living gas mass / n (code mass), or one per point where the masses differ
    (`point_weights`; `render/proxy.py thinned` takes every k-th of either).
+   A grid's preview (`previews/amr.py`) keeps all the mass in at most *n* cells that fill the space: `"whole"`, so
+   nothing thins it (`splat_layer`'s k, the world view, `fit_clim`). Views are framed by mass (`livecamera.mass_sphere`),
+   not by number of points: most cells may be void.
 8. **Resolution independence of stars**: PSF sizes are defined on a 1920 px frame and
    scaled by `nx / REF_WIDTH`, so drafts (`--scale`) look like the final movie.
 9. **Stars without PSF look like the proxy**: `StarLight.dots` gives brightness, colour,
@@ -354,7 +358,7 @@ Imports inside the package are relative. Dependency rules:
   column test like `test_native_sph.py`. Optionally a preview for the instant views,
   `data/previews/<kind>.py` registered in `PREVIEWS`: points with a size (type `points`,
   splatted like the SPH sample: moving mesh cells could), or a type of its own the
-  viewfinder must learn to draw (AMR coarse levels); without one the viewfinder shows the
+  viewfinder must learn to draw; without one the viewfinder shows the
   real render when done, meanwhile the scene's `gas_sample` if it has one. Nothing in `path/`,
   `render/` or `gui/` should need to know the paradigm.
 * **New shamrock solver**: `scenes/shamrock/<kind>.py` (load the dump into the solver,

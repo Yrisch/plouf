@@ -216,9 +216,6 @@ def test_the_scene_of_a_ramses_output(tmp_path):
     st = camera(ortho=True, distance=5.0, target=(1, 1, 1))
     area = pixel_size(st, st.distance, 60) ** 2
     assert sc.column(st, 60, 60).sum() * area == pytest.approx(0.75 * 8, rel=0.01)
-    pos, weight = sc.gas_sample(20000)  # the mass, wherever the cells are small
-    assert pos.shape == (20000, 3) and weight * len(pos) == pytest.approx(6) and (pos[:, 1] < 1.5 + 1e-6).all()
-    np.testing.assert_allclose(np.histogram(pos[:, 0], 4, (0, 2))[0] / len(pos), 0.25, atol=0.02)
     front = camera(ortho=True, distance=2.0, direction=(0, 1, 0), target=(1, 1, 1))
     x = 1 + (np.arange(60) + 0.5 - 30) * pixel_size(front, 2.0, 60)
     inside = (x > 0.1) & (x < 1.9)
@@ -229,3 +226,85 @@ def test_the_scene_of_a_ramses_output(tmp_path):
     look = normalize_look({**DEFAULT_LOOK, "layers": {"gas": {"show": True}, "dark_matter": {"show": True, "cmap": "viridis"}}})
     rgb = FrameRenderer(sc).render(st, 60, 60, look)
     assert np.asarray(rgb).shape[:2] == (60, 60) and np.ptp(np.asarray(rgb)) > 50
+
+
+# ---------------------------------------------------------------------- the preview (data/previews/amr.py)
+
+
+def cells_dump(pos, width, density):
+    """A dump of these cells, whatever wrote them."""
+    from plouf.data.model import Dump, Field, Layer
+
+    q = {"pos": pos, "size": width, "mass": density * width**3, "alive": np.ones(len(pos), bool), "density": density}
+    gas = Layer("gas", "amr", len(pos), {"density": Field("density", "<f8", (-3, 1, 0)), "x_": Field("x_", "<f8")},
+                lambda names, at: {"density": density, "x_": pos[:, 0]}, {}, lambda what, at=None: {w: q[w] for w in what}, tuple(q))  # fmt: skip
+    return Dump("cells", "made up", 0.0, {"udist": 1.0, "umass": 1.0, "utime": 1.0}, {"gas": gas})
+
+
+@pytest.fixture(scope="module")
+def fine():
+    """A finer grid: 6 levels, dense where it is fine."""
+    pos, level = leaves(octree(lambda x, level: np.linalg.norm(x - [0.4, 0.5, 0.6], axis=-1) < 0.5**level * 3, 3, 8))
+    return pos + [5.0, -3.0, 0.0], 0.5**level, 1 / (0.01 + np.linalg.norm(pos - [0.4, 0.5, 0.6], axis=1)) ** 2
+
+
+@pytest.mark.parametrize("n", [100, 1000, 3000])
+def test_the_preview_is_a_coarser_grid(fine, n):
+    """At most n cells, blocks of the octree (each cell of the dump in one of them), light ones; with the mass of the dump."""
+    from plouf.data.previews.amr import merged, octree_keys, preview
+
+    pos, width, density = fine
+    mass = density * width**3
+    assert len(pos) > 3000
+    keys, root = octree_keys(pos, width)
+    assert root == 1.0
+    order = np.argsort(keys)
+    starts, wide = merged(keys[order], width[order], mass[order], root, n)
+    assert n / 9 < len(starts) <= n and starts[0] == 0 and (np.diff(starts) > 0).all()
+    group = np.repeat(np.arange(len(starts)), np.diff(np.r_[starts, len(pos)]))
+    corner = pos.min(axis=0) - width[np.argmin(pos, axis=0)] / 2
+    block = np.floor((pos[order] - corner) / wide[group][:, None] + 1e-9)
+    np.testing.assert_array_equal(block, block[starts][group])  # all in the same block of that width
+    np.testing.assert_allclose(np.bincount(group, width[order] ** 3), wide**3)  # and they fill it
+    total = np.bincount(group, mass[order])
+    several = np.bincount(group) > 1
+    # one threshold: the merged blocks are lighter, and the block around each cell drawn is not
+    around = np.floor((pos[order][starts] - corner) / (2 * wide[:, None]) + 1e-9)
+    heavy = [mass[(np.floor((pos - corner) / (2 * w) + 1e-9) == b).all(axis=1)].sum() for w, b in zip(wide, around)]
+    assert several.any() and total[several].max() <= min(heavy) * (1 + 1e-9)
+
+    p = preview(cells_dump(*fine), cells_dump(*fine)["gas"], n, "x_")
+    assert p["whole"] and p["nalive"] == len(pos) and len(p["pos"]) == len(p["size"]) == len(starts)
+    assert p["weight"].sum(dtype=float) == pytest.approx(mass.sum(), rel=1e-5)
+    centre = (mass[:, None] * pos).sum(axis=0) / mass.sum()
+    np.testing.assert_allclose((p["weight"][:, None] * p["pos"]).sum(axis=0) / mass.sum(), centre, rtol=1e-4)
+    np.testing.assert_allclose(p["values"], p["pos"][:, 0], atol=1e-5)  # averaged by mass, as the centres
+
+
+def test_small_or_odd_grids_have_previews(fine):
+    from plouf.data.previews.amr import preview
+
+    d = cells_dump(*fine)
+    p = preview(d, d["gas"], 10**6)
+    np.testing.assert_allclose(p["pos"], fine[0], rtol=1e-6)  # few cells: all of them
+    keep = fine[0][:, 0] < 5.3  # not a cube, and some empty cells
+    pos, width, density = (v[keep] for v in fine)
+    d = cells_dump(pos, width, np.where(pos[:, 1] > -2.6, 0.0, density))
+    p = preview(d, d["gas"], 500)
+    assert len(p["pos"]) <= 500 and np.isfinite(p["pos"]).all() and p["weight"].sum() == pytest.approx(d["gas"].get("mass")["mass"].sum(), rel=1e-5)
+
+
+@pytest.mark.parametrize("cut", [False, True])
+def test_the_instant_view_looks_like_the_render(fine, cut):
+    from plouf.data.previews.amr import preview
+    from plouf.render.proxy import splat_layer
+
+    d = cells_dump(*fine)
+    p = preview(d, d["gas"], 4000)
+    st = camera(target=(5.4, -2.5, 0.6), slice=cut)
+    st.fov = 15
+    ref = (amr.slice_render if cut else amr.column_render)(*fine, st, 120, 90)
+    im = splat_layer(p, st, 120, 90)
+    np.testing.assert_array_equal(splat_layer(p, st, 120, 90, k=2), im)  # its cells fill the space: none left out
+    dex = np.abs(np.log10(im / ref))
+    assert np.median(dex) < 0.05 and np.percentile(dex, 90) < 0.2
