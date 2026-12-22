@@ -90,6 +90,19 @@ class ExportWindow:
         self.fit(aspect)
 
 
+def width_spin(vm):
+    """The width of the exports of the view mode [px] (vm.export_width, shown by every such box)."""
+    spin = QtWidgets.QSpinBox()
+    spin.setRange(64, 16384)
+    spin.setSingleStep(160)
+    spin.setSuffix(" px")
+    spin.setKeyboardTracking(False)
+    spin.setValue(vm.export_width)
+    spin.setToolTip("width in pixels of what is saved: the image, or the picture of a scientific figure")
+    spin.valueChanged.connect(vm.set_export_width)
+    return spin
+
+
 class FigureBox(QtWidgets.QGroupBox):
     """
     The figure being prepared in the view mode vm (hidden otherwise, on: False). While it is,
@@ -112,6 +125,8 @@ class FigureBox(QtWidgets.QGroupBox):
         row.addWidget(self.square)
         row.addWidget(self.centred)
         form.addRow("window", row)
+        self.picture_width = width_spin(vm)
+        form.addRow("picture width", self.picture_width)
         self.title_edit = QtWidgets.QLineEdit()
         self.title_edit.setPlaceholderText("no title")
         self.title_edit.returnPressed.connect(self.title_edit.clearFocus)
@@ -129,7 +144,7 @@ class FigureBox(QtWidgets.QGroupBox):
         form.addRow("background", self.background)
         row = QtWidgets.QHBoxLayout()
         self.save_button, self.close_button = QtWidgets.QPushButton("Save figure…"), QtWidgets.QPushButton("Close (Esc)")
-        self.save_button.setToolTip("render the window, its width the image width above, and write the figure (PNG, PDF or SVG)")
+        self.save_button.setToolTip("render the window and write the figure (PNG, PDF or SVG)")
         self.close_button.setToolTip("back to the camera before the figure")
         for b, fn in ((self.save_button, self.save), (self.close_button, self.close_figure)):
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -169,7 +184,7 @@ class FigureBox(QtWidgets.QGroupBox):
 
     def _show(self):
         self.setVisible(self.on)
-        self.vm.panel.modes.ortho.setEnabled(not self.on)  # a figure is orthographic
+        self.vm.tools.ortho.setEnabled(not self.on)  # a figure is orthographic
         self.vm.canvas.setMouseTracking(self.on)  # the cursor tells what would be grabbed
         self.vm.canvas.unsetCursor()
 

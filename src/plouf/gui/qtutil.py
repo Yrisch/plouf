@@ -9,6 +9,8 @@ import numpy as np
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QImage, QPen, QPolygonF
 
+AXIS_COLORS = {"X": (240, 80, 80), "Y": (110, 220, 110), "Z": (90, 150, 255)}  # RGB of the simulation's axes, everywhere
+
 
 def np_to_qimage(rgb):
     rgb = np.ascontiguousarray(rgb, dtype=np.uint8)

@@ -164,6 +164,7 @@ class Editor(QtWidgets.QMainWindow):
         self.render_client.error.connect(self.on_error)
         self.render_client.status.connect(lambda m: self.statusBar().showMessage(m, 5000))
 
+        self._set_palette()
         self._build_ui()
         self.render_client.frame.connect(self.viewmode.on_frame)
         self.render_client.error.connect(self.viewmode.on_error)
@@ -191,6 +192,27 @@ class Editor(QtWidgets.QMainWindow):
             QTimer.singleShot(200, self.add_dumps)
 
     # ------------------------------------------------------------------ ui
+
+    @staticmethod
+    def _set_palette():
+        """The dark colours. Before any widget is made: those with a style sheet keep the palette they are made with."""
+        pal = QtGui.QPalette()
+        for role, col in (
+            (QtGui.QPalette.ColorRole.Window, QColor(36, 37, 43)),
+            (QtGui.QPalette.ColorRole.WindowText, QColor(220, 220, 225)),
+            (QtGui.QPalette.ColorRole.Base, QColor(26, 27, 32)),
+            (QtGui.QPalette.ColorRole.AlternateBase, QColor(40, 41, 48)),
+            (QtGui.QPalette.ColorRole.Text, QColor(220, 220, 225)),
+            (QtGui.QPalette.ColorRole.PlaceholderText, QColor(140, 140, 150)),
+            (QtGui.QPalette.ColorRole.Button, QColor(48, 49, 56)),
+            (QtGui.QPalette.ColorRole.ButtonText, QColor(220, 220, 225)),
+            (QtGui.QPalette.ColorRole.Highlight, QColor(70, 120, 200)),
+            (QtGui.QPalette.ColorRole.HighlightedText, QColor(255, 255, 255)),
+            (QtGui.QPalette.ColorRole.ToolTipBase, QColor(48, 49, 56)),
+            (QtGui.QPalette.ColorRole.ToolTipText, QColor(220, 220, 225)),
+        ):
+            pal.setColor(role, col)
+        QtWidgets.QApplication.instance().setPalette(pal)
 
     def _build_ui(self):
         self.resize(1600, 980)
@@ -272,6 +294,7 @@ class Editor(QtWidgets.QMainWindow):
         self.progress.setMaximumWidth(260)
         self.progress.hide()
         self.statusBar().addPermanentWidget(self.progress)
+        self.statusBar().messageChanged.connect(lambda _: self.viewmode.canvas.update())
 
         tb = self.toolbar = self.addToolBar("main")
         tb.setMovable(False)
@@ -360,24 +383,6 @@ class Editor(QtWidgets.QMainWindow):
             s.activated.connect(fn)
             self.movie_shortcuts.append(s)
 
-        pal = QtGui.QPalette()
-        for role, col in (
-            (QtGui.QPalette.ColorRole.Window, QColor(36, 37, 43)),
-            (QtGui.QPalette.ColorRole.WindowText, QColor(220, 220, 225)),
-            (QtGui.QPalette.ColorRole.Base, QColor(26, 27, 32)),
-            (QtGui.QPalette.ColorRole.AlternateBase, QColor(40, 41, 48)),
-            (QtGui.QPalette.ColorRole.Text, QColor(220, 220, 225)),
-            (QtGui.QPalette.ColorRole.PlaceholderText, QColor(140, 140, 150)),
-            (QtGui.QPalette.ColorRole.Button, QColor(48, 49, 56)),
-            (QtGui.QPalette.ColorRole.ButtonText, QColor(220, 220, 225)),
-            (QtGui.QPalette.ColorRole.Highlight, QColor(70, 120, 200)),
-            (QtGui.QPalette.ColorRole.HighlightedText, QColor(255, 255, 255)),
-            (QtGui.QPalette.ColorRole.ToolTipBase, QColor(48, 49, 56)),
-            (QtGui.QPalette.ColorRole.ToolTipText, QColor(220, 220, 225)),
-        ):
-            pal.setColor(role, col)
-        QtWidgets.QApplication.instance().setPalette(pal)
-
     def set_mode(self, mode):
         """Show the view / navigate mode ("view") or the movie editor ("movie")."""
         if mode == self.mode:
@@ -399,12 +404,17 @@ class Editor(QtWidgets.QMainWindow):
         self.viewmode.set_enabled(not movie)
         self.nav_menu.menuAction().setVisible(not movie)
         self.toolbar.setVisible(movie)
+        self.show_status_bar()
         if movie:
             self.refresh_all()
             self.viewfinder.setFocus()
             self.request_refine()
         else:
             self.viewmode.activate()
+
+    def show_status_bar(self):
+        """The status bar, in the movie editor or while a movie renders (its progress); else its messages are written on the view (ViewCanvas)."""
+        self.statusBar().setVisible(self.mode == "movie" or not self.progress.isHidden())
 
     def refresh_all(self):
         self.update_proxy()
@@ -639,7 +649,7 @@ class Editor(QtWidgets.QMainWindow):
             self.path.set_target_track(key, tr)
             self.statusBar().showMessage(f"{target_method(key)} track read: {tr.describe(self.live.dump)}", 5000)
         self.path_edited()
-        self.viewmode.panel.refresh()
+        self.viewmode.refresh()
 
     def main_layer(self):
         """The layer of the instant views' sample (the gas), where particles and groups are picked."""
@@ -762,7 +772,7 @@ class Editor(QtWidgets.QMainWindow):
         self.path_edited()
         self.commit()
         self.update_units_menu()
-        self.viewmode.panel.refresh()
+        self.viewmode.refresh()
         self.statusBar().showMessage(f"units: {describe_units(self.units)}", 4000)
 
     def build_units_menu(self, um):
@@ -1490,6 +1500,7 @@ class Editor(QtWidgets.QMainWindow):
         self.progress.setRange(0, dlg.last.value() + 1 - dlg.first.value())
         self.progress.setValue(0)
         self.progress.show()
+        self.show_status_bar()
         self.movie_proc.start(sys.executable, cmd)
         self.statusBar().showMessage("movie render started: " + " ".join(cmd), 8000)
 
@@ -1506,7 +1517,8 @@ class Editor(QtWidgets.QMainWindow):
 
     def _movie_done(self, code, status):
         self.progress.hide()
-        self.statusBar().showMessage(f"movie render finished (exit code {code})", 0)
+        self.show_status_bar()
+        self.statusBar().showMessage(f"movie render finished (exit code {code})", 15000)
         self.movie_proc = None
 
     def stop_movie(self):

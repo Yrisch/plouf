@@ -17,7 +17,7 @@ from ..path.camera import ZNEAR, CamState, frustum_corners, normalize, project, 
 from ..render.compose import gas_rgb
 from ..render.proxy import splat_column
 from .keymaps import KEYMAPS
-from .qtutil import draw_dots, np_to_qimage
+from .qtutil import AXIS_COLORS, draw_dots, np_to_qimage
 
 
 def slerp(a, b, s, fallback_axis):
@@ -53,7 +53,7 @@ class WorldView(QtWidgets.QWidget):
 
     ANIM_TIME = 0.3
     GIZMO_R = 30  # axis length in pixels
-    GIZMO_AXES = ((0, "X", QColor(240, 80, 80)), (1, "Y", QColor(110, 220, 110)), (2, "Z", QColor(90, 150, 255)))
+    GIZMO_AXES = tuple((i, name, QColor(*AXIS_COLORS[name])) for i, name in enumerate("XYZ"))
 
     # -- helpers
 

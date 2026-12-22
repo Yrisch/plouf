@@ -73,7 +73,7 @@ timeline: fly around a dump, step through the dumps, follow a star or the gas, s
 |---|---|
 | **Space** / → , **B** / ← | next / previous dump (Shift: 10 dumps) |
 | Home / End | first / last dump |
-| **P** | play through the dumps (rate in the panel, waits for each dump's gas) |
+| **P** | play through the dumps (rate under the view, waits for each dump's gas) |
 | mouse | LMB orbit · Shift+LMB / MMB pan · RMB look around |
 | wheel | dolly · Ctrl+wheel fov · Alt+wheel dolly zoom |
 | + / - | zoom in / out (fov; orthographic: frame height) |
@@ -83,13 +83,23 @@ timeline: fly around a dump, step through the dumps, follow a star or the gas, s
 | C | auto colour range from the gas in view |
 | click, **T**, Shift+T | select a star / core, look at it / ride along with it through the dumps (T again: stop) |
 | G · H · Esc | thirds grid · key help · deselect |
-| Ctrl+E | save the view as a PNG (width in the panel, the view's aspect) |
+| Ctrl+E | save the view as a PNG (*image width* in the Rendering section, the view's aspect) |
 | Ctrl+Shift+E | prepare a [scientific figure](#scientific-figures) (Esc: close it) |
 
-All of them are also in the **Navigate** menu. The panel has the dump slider and
-play controls, the camera (fov, distance, axis views), tracking (what clicks pick, follow), the display (grid,
-*render size*: the real render's size relative to the view, lower is faster), the
-layers (with their Σ ranges), the sinks (with the star exposure), the overlays (time, watermark, scale bar, colorbars) and the image export. Like in the movie editor, the view shows
+All of them are also in the **Navigate** menu. Around the view:
+
+* **on top**, the tools: the Front / Side / Top views (with the axes they show; lit when the camera
+  is on one), Recentre, Orthographic, Slice, the fov and the distance to the target (orthographic:
+  the frame height), and *Save* (an image, a scientific figure);
+* **under it**, the dumps: step, play, the slider, the dump shown and its time, the play rate;
+* **on the right**, the panel: a section per layer (with its Σ range) and the sinks (with the star
+  exposure), the camera (position, target and up), tracking (what clicks pick, follow), the overlays (time, watermark, scale bar,
+  colorbars), the rendering (*render size*: the real render's size relative to the view, lower is
+  faster; *image width*: of what is saved).
+
+Messages (a file saved, a dump loaded, ...) show for a few seconds at the top of the view.
+
+Like in the movie editor, the view shows
 the instant particle proxy while you move, then the real render when you stop.
 
 The sections of the panels (both modes) fold: click their header. Folded, it says the essential (what
@@ -102,14 +112,14 @@ trajectories.
 
 ### Scientific figures
 
-*Scientific figure…* (Image box of the panel, Ctrl+Shift+E) makes a figure of a window of the
+*Save → Scientific figure…* (Ctrl+Shift+E) makes a figure of a window of the
 view: the picture with its axes, a colorbar per layer drawn on its side and the time. The view
 becomes orthographic (in perspective a position on screen has no coordinates) until the figure
 is closed, which gives the camera back.
 
 * **Window**: drag its edges, its corners, or its inside to move it; *square* and *centred* (on
   the camera's target) constrain it. The rest of the view turns, pans and zooms the camera as
-  usual. It is rendered on its own, at the *width* of the Image box, not cropped from the
+  usual. It is rendered on its own, at its *picture width*, not cropped from the
   screen; the size of the picture in pixels is written on the window, and every pixel of the
   picture is one of the PNG (which is larger: the axes and colorbars are around it).
 * **Axes**: the simulation coordinates in the display units. Along an axis of the simulation the
@@ -239,7 +249,7 @@ plouf's own renderer, even with `--engine shamrock` (shamrock draws columns only
 first frame of a quantity loads the dump in it.
 
 **Slices.** The **slice** box (the camera panel in the movie editor, per key; the
-Camera box of the view panel in the view mode) draws the layers on the plane through the target, facing the
+button over the view in the view mode) draws the layers on the plane through the target, facing the
 camera, instead of through the whole line of sight: a column layer shows its density
 there (log ρ [g/cm³], the SPH interpolation Σ m W(r, h) at each pixel's point of the
 plane, as the cross sections of splash and sarracen), a quantity its density weighted
@@ -254,7 +264,7 @@ drawn by plouf's own renderer, even with `--engine shamrock`.
 the view from infinity, the limit of a fov going to 0 while the camera moves away: the
 lines of sight are parallel, so an object has the same size at any depth and lengths are
 exact everywhere in the picture. The fov and the distance have no meaning of their own
-there: the panel shows the **frame height** instead, the height of the picture in the display
+there: the **frame height** is shown in their place, the height of the picture in the display
 length unit, which the wheel (with Ctrl or not) and + / - change too. What is at the target
 keeps its size when the box is ticked or unticked, and the fov is kept for the perspective. Between two
 orthographic keys the frame height is what is interpolated. Nothing is behind such a camera: columns go through the whole

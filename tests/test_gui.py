@@ -370,7 +370,7 @@ def test_movie_export_goes_through_the_render_process(editor, tmp_path, monkeypa
 
 def test_up_buttons_set_up_exactly(editor):
     editor.live.up = np.array([0.1, 0.2, 0.9])
-    editor.cam_insp._set_up(2)
+    editor.cam_insp.vectors._set_up(2)
     np.testing.assert_array_equal(editor.live.up, [0, 0, 1])
 
 
@@ -480,7 +480,7 @@ def test_step_through_the_dumps(qapp, viewer, sim):
     assert viewer.dump_index() == 4  # clamped to the last dump
     viewer.actions["first"].trigger()
     assert viewer.dump_index() == 0
-    assert viewer.panel.slider.value() == 0
+    assert viewer.player.slider.value() == 0
 
 
 def test_space_and_b_keys(qapp, viewer):
@@ -527,9 +527,9 @@ def test_follow_a_sink_through_the_dumps(viewer):
 
 
 def test_play_through_the_dumps_stops_at_the_end(qapp, viewer):
-    viewer.panel.rate.setValue(60)
+    viewer.player.rate.setValue(60)
     viewer.actions["play"].trigger()
-    assert viewer.playing and viewer.panel.buttons["play"].text() == "⏸"
+    assert viewer.playing and viewer.player.buttons["play"].text() == "⏸"
     assert wait(qapp, lambda: not viewer.playing, 10)
     assert viewer.dump_index() == 4
 
@@ -564,7 +564,7 @@ def test_view_renders_and_saves_images(qapp, viewer, sim, tmp_path, monkeypatch)
 
     f = str(tmp_path / "view.png")
     monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: (f, "")))
-    viewer.panel.width.setValue(320)
+    viewer.panel.export_width.setValue(320)
     viewer.actions["save_image"].trigger()
     r = be.requests[-1]
     assert r["save"] == f and r["nx"] == 320 and r["ny"] == round(320 / viewer.aspect())
@@ -619,7 +619,7 @@ def test_scientific_figure(qapp, viewer, sim, tmp_path, monkeypatch):
     before = viewer.live.copy()
     assert box.isHidden() and not viewer.live.ortho
     viewer.actions["figure"].trigger()
-    assert box.on and not box.isHidden() and viewer.live.ortho and not viewer.panel.modes.ortho.isEnabled()
+    assert box.on and not box.isHidden() and viewer.live.ortho and not viewer.tools.ortho.isEnabled()
     assert viewer.live.frame_height == pytest.approx(before.frame_height)
 
     def drag(*pts, button=Qt.MouseButton.LeftButton):
@@ -641,7 +641,7 @@ def test_scientific_figure(qapp, viewer, sim, tmp_path, monkeypatch):
     assert wait(qapp, lambda: cv.grab() and cv.proxy_ready())
     assert cv._overlays[1] == []  # the overlays are not in the figure, nor on the view now
 
-    viewer.panel.width.setValue(1000)
+    viewer.panel.export_width.setValue(1000)
     size = box.picture_size()  # written on the window
     assert size == (1000, round(1000 * w.h / w.w))
     box.square.setChecked(True)
@@ -651,7 +651,7 @@ def test_scientific_figure(qapp, viewer, sim, tmp_path, monkeypatch):
     box.time_opacity.setValue(0.5)
     box.font_size.setValue(14)
     box.background.setCurrentText("dark")
-    viewer.panel.width.setValue(400)
+    viewer.panel.export_width.setValue(400)
     asked = {}
     f = str(tmp_path / "fig")
 
@@ -676,7 +676,7 @@ def test_scientific_figure(qapp, viewer, sim, tmp_path, monkeypatch):
     assert len(be.requests) == n + 1 and "already exists" in viewer.ed.statusBar().currentMessage()
 
     viewer.actions["deselect"].trigger()  # Esc
-    assert not box.on and box.isHidden() and viewer.panel.modes.ortho.isEnabled()
+    assert not box.on and box.isHidden() and viewer.tools.ortho.isEnabled()
     assert viewer.live.same_view(before)
     assert wait(qapp, lambda: cv.grab() and cv.proxy_ready())
     cv.grab()
@@ -1021,6 +1021,114 @@ def test_section(qapp):
     assert not state(c)[0]
     c.check.setChecked(True)
     assert state(c)[0]
+
+
+def test_view_mode_tools_and_dump_bar(qapp, viewer):
+    """The tools over the view act on its camera and follow it, the dump bar under it; the exports' width is one value."""
+    tools, st = viewer.tools, viewer.live
+    buttons = {b.text(): b for b in tools.findChildren(QtWidgets.QToolButton)}
+    lit = lambda: [b.text() for b in tools.axis_views.values() if b.isChecked()]  # noqa: E731
+    e = dict(zip("xyz", np.eye(3)))
+    for text, d, right, up in (("Front", e["y"], "x", "z"), ("Side", -e["x"], "y", "z"), ("Top", -e["z"], "x", "y")):
+        for _ in range(2):  # again: stays lit
+            buttons[text].click()
+            np.testing.assert_allclose(st.basis(), [d, e[right], e[up]], atol=1e-9)
+            assert lit() == [text] and f"{right} to the right, {up} up" in buttons[text].toolTip()
+    for b in tools.axis_views.values():  # the axes' picture is whole, not cut at its edges
+        img = b.icon().pixmap(b.iconSize()).toImage()
+        w, h = img.width(), img.height()
+        assert not any(img.pixelColor(x, y).alpha() for x in range(w) for y in (0, h - 1))
+        assert not any(img.pixelColor(x, y).alpha() for x in (0, w - 1) for y in range(h))
+    st.turntable(0.01, 0.0)
+    viewer.live_changed()
+    assert lit() == []  # not along the axis any more
+    st.target = st.target + 1.0
+    buttons["Recentre"].click()
+    assert np.abs(st.target).max() < 0.5
+    buttons["Orthographic"].click()
+    assert st.ortho
+    buttons["Slice"].click()
+    assert st.slice
+    buttons["Slice"].click()
+    assert "Grid" not in buttons
+    assert tools.grab().toImage().pixelColor(tools.width() - 3, 3).lightness() < 80  # the dark palette, there too
+    viewer.actions["grid"].trigger()  # by its key, G
+    assert viewer.canvas.show_grid
+    viewer.toggle_grid()
+    assert [a.text() for a in tools.save.menu().actions()] == ["Save image…", "Scientific figure…"]
+    assert all(b.focusPolicy() == Qt.FocusPolicy.NoFocus for b in buttons.values())  # the keys stay the view's
+
+    bar = viewer.player
+    bar.buttons["next"].click()
+    assert viewer.dump_index() == 1 == bar.slider.value() and "sim_00001" in bar.label.text() and "t = " in bar.label.text()
+    bar.slider.setValue(3)
+    assert viewer.dump_index() == 3
+
+    viewer.panel.export_width.setValue(1234)
+    assert viewer.export_width == 1234 == viewer.panel.figure.picture_width.value()
+    viewer.panel.figure.picture_width.setValue(900)
+    assert viewer.export_width == 900 == viewer.panel.export_width.value() and "900 px" in viewer.panel.rendering._summary
+
+
+def test_messages_are_on_the_view_without_a_status_bar(viewer):
+    """The view mode has no status bar: its messages are painted on the view while they last; it is back for the movie editor and a movie's progress."""
+    ed, cv = viewer.ed, viewer.canvas
+    bar = ed.statusBar()
+    assert bar.isHidden()
+
+    def image():
+        img = cv.grab().toImage().convertToFormat(QtGui.QImage.Format.Format_RGB888)
+        return img.copy(0, 0, img.width(), 45)
+
+    bar.clearMessage()
+    viewer.preview_key = None
+    plain = image()
+    bar.showMessage("saved a file")
+    assert image() != plain
+    bar.clearMessage()
+    assert image() == plain
+    ed.progress.show()
+    ed.show_status_bar()
+    assert not bar.isHidden()
+    ed.progress.hide()
+    ed.show_status_bar()
+    assert bar.isHidden()
+    ed.set_mode("movie")
+    assert not bar.isHidden()
+    ed.set_mode("view")
+    assert bar.isHidden()
+
+
+def test_camera_numbers_in_the_view_mode(viewer):
+    """Position, target and up, typed: only the number typed changes."""
+    st, v = viewer.live, viewer.panel.vectors
+    pos, target = st.pos + 1.23456789e-5, st.target.copy()
+    st.pos = pos.copy()
+    viewer.refresh()
+    v.boxes["pos"][0].setValue(2.5)
+    np.testing.assert_array_equal(st.pos, [2.5, *pos[1:]])
+    np.testing.assert_array_equal(st.target, target)
+    v._set_up(0)
+    np.testing.assert_array_equal(st.up, [1, 0, 0])
+
+
+def test_fov_and_distance_in_the_tools(viewer):
+    """Typed over the view: the fov alone, the distance along the line of sight (display unit), without touching the other."""
+    st, tools = viewer.live, viewer.tools
+    st.fov = 44.4321
+    viewer.live_changed()
+    d, target = st.basis()[0].copy(), st.target.copy()
+    assert tools.dist.suffix() == " pc" and tools.dist.value() == pytest.approx(st.distance, rel=1e-3)
+    tools.dist.setValue(2.0)
+    per = viewer.ed.length_factors()[2]
+    assert st.distance * per == pytest.approx(2.0) and st.fov == 44.4321  # not rounded to what is displayed
+    np.testing.assert_allclose(st.basis()[0], d, atol=1e-12)
+    np.testing.assert_array_equal(st.target, target)
+    dist = st.distance
+    tools.fov.setValue(30.0)
+    assert st.fov == 30.0 and st.distance == dist
+    viewer.zoom(0.5)
+    assert tools.fov.value() == pytest.approx(st.fov) == pytest.approx(15.0)
 
 
 def test_section_headers_are_apart(qapp, viewer):
@@ -1418,7 +1526,7 @@ def test_slices_in_both_modes(qapp, editor):
     assert wait(qapp, lambda: vm.sample is not None)
     vm.live.pos, vm.live.target = np.array([0.0, -6, 0]), np.zeros(3)
     column = vm.live.clim
-    vm.panel.modes.slice.setChecked(True)
+    vm.tools.slice.setChecked(True)
     assert vm.live.slice and vm.live.clim[1] < column[0] - 5  # log g/cm^3 of a pc-sized ball of ~Msun: far below log Σ
     assert vm.panel.look_panels.rows["gas"]["clim_label"].text() == "log ρ [g/cm³]"
     cv = vm.canvas
@@ -1430,7 +1538,7 @@ def test_slices_in_both_modes(qapp, editor):
     vm.request_refine()
     assert wait(qapp, lambda: ed.render_client.requests)
     assert ed.render_client.requests[-1]["state"].get("slice") is True
-    vm.panel.modes.slice.setChecked(False)
+    vm.tools.slice.setChecked(False)
     assert not vm.live.slice and vm.live.clim[0] > -10
     # the movie: a key made a slice
     ed.set_mode("movie")
@@ -1454,12 +1562,12 @@ def test_display_units(qapp, viewer, tmp_path):
     r = vm.panel.look_panels.rows["gas"]
     clim = vm.live.clim
     assert r["lo"].value() == pytest.approx(clim[0] - LOG_MSUN_PC2, abs=0.006)  # stored in cgs, shown in M☉/pc²
-    assert "t = " in vm.panel.dump_label.text() and "Myr" in vm.panel.dump_label.text()
+    assert "t = " in vm.player.label.text() and "Myr" in vm.player.label.text()
     ed.unit_actions[("column", "g/cm²")].trigger()
     ed.unit_actions[("length", "au")].trigger()
     assert vm.live.clim == clim and r["lo"].value() == pytest.approx(clim[0], abs=0.006)  # the same range, shown in g/cm²
     assert r["clim_label"].text() == "log Σ [g/cm²]" and ed.unit_actions[("length", "au")].isChecked()
-    assert "au" in vm.info_text()
+    assert vm.tools.dist.suffix() == " au"
     # lengths kept in pc shown in au: the group radius, by default 2% of the distance to the target
     assert ed.group_radius_pc is None and ed.group_radius(vm.live) == pytest.approx(0.02 * vm.live.distance * ed.pc_per_unit())
     combo = r["quantity"]
@@ -1469,7 +1577,7 @@ def test_display_units(qapp, viewer, tmp_path):
     items = {combo.itemData(i): combo.itemText(i) for i in range(combo.count())}
     assert items["vx"] == "vx [au/yr]"
     ed.set_units(preset="disc")
-    assert ed.units["time"] == "yr" and "yr" in vm.panel.dump_label.text()
+    assert ed.units["time"] == "yr" and "yr" in vm.player.label.text()
     ed.set_units(preset="auto")
     assert ed.units["length"] == "pc"
     f = str(tmp_path / "p.json")
@@ -1496,21 +1604,21 @@ def test_orthographic_in_both_modes(qapp, editor):
     ed.set_mode("view")
     assert wait(qapp, lambda: vm.sample is not None)
     clim, dist, fov = vm.live.clim, vm.live.distance, vm.live.fov
-    vm.panel.modes.ortho.setChecked(True)
+    vm.tools.ortho.setChecked(True)
     assert vm.live.ortho and (vm.live.clim, vm.live.distance, vm.live.fov) == (clim, dist, fov)
     assert wait(qapp, lambda: vm.canvas.proxy_ready())
     vm.request_refine()
     assert ed.render_client.requests[-1]["state"]["ortho"] is True
-    pan = vm.panel  # the frame height replaces fov and distance, in the display unit
-    assert pan.fov.isHidden() and pan.dist.isHidden() and not pan.height.isHidden()
-    assert pan.height.value() == pytest.approx(vm.live.frame_height, rel=1e-3) and pan.height.suffix() == " pc"
-    pan.height.setValue(2.0)
-    assert vm.live.frame_height == pytest.approx(2.0) and vm.live.fov == fov and "frame height 2 pc" in vm.info_text()
+    pan = vm.tools  # the frame height replaces fov and distance, in the display unit
+    assert pan.fov.isHidden() and pan.dist.isHidden() and not pan.frame_height.isHidden()
+    assert pan.frame_height.value() == pytest.approx(vm.live.frame_height, rel=1e-3) and pan.frame_height.suffix() == " pc"
+    pan.frame_height.setValue(2.0)
+    assert vm.live.frame_height == pytest.approx(2.0) and vm.live.fov == fov
     vm.zoom(0.5)
-    assert vm.live.frame_height == pytest.approx(1.0) and pan.height.value() == pytest.approx(1.0)
-    pan.modes.ortho.setChecked(False)
-    assert not pan.fov.isHidden() and not pan.dist.isHidden() and pan.height.isHidden() and vm.live.fov == fov
-    pan.modes.ortho.setChecked(True)
+    assert vm.live.frame_height == pytest.approx(1.0) and pan.frame_height.value() == pytest.approx(1.0)
+    vm.tools.ortho.setChecked(False)
+    assert not pan.fov.isHidden() and not pan.dist.isHidden() and pan.frame_height.isHidden() and vm.live.fov == fov
+    vm.tools.ortho.setChecked(True)
     vm.live.pos = vm.live.target + (vm.live.pos - vm.live.target) * 0.05  # inside the gas: a sink behind the camera is still picked
     vm.live.fov = 150.0
     ids, pts = ed.sink_points(vm.live.dump)

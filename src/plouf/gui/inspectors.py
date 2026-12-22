@@ -592,31 +592,16 @@ class CameraInspector(QtWidgets.QGroupBox):
         lay.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.header = QtWidgets.QLabel()
         lay.addRow(self.header)
-        self.vec = {}
-        for name in ("pos", "target", "up"):
-            row = QtWidgets.QHBoxLayout()
-            boxes = []
-            for _ in range(3):
-                b = dspin(-1e5, 1e5, 3, 0.5 if name != "up" else 0.05)
-                b.valueChanged.connect(self._edited)
-                row.addWidget(b)
-                boxes.append(b)
-            self.vec[name] = boxes
-            if name == "up":
-                for axis in "XYZ":
-                    b = QtWidgets.QToolButton()
-                    b.setText("+" + axis)
-                    b.setToolTip(f"set the up direction exactly to +{axis} (the camera keeps its view direction)")
-                    b.clicked.connect(lambda _=False, a=axis: self._set_up("XYZ".index(a)))
-                    row.addWidget(b)
-            lay.addRow(name, row)
+        self.vectors = CameraVectors(ed, ed, lay)
+        self.vec = self.vectors.boxes
         self.fov = dspin(1, 150, 2, 1, "°")
         self.dump = dspin(0, 1e5, 2, 1)
         self.dump_label = QtWidgets.QLabel()
         for w in (self.fov, self.dump):
             w.valueChanged.connect(self._edited)
         lay.addRow("fov (vertical)", self.fov)
-        self.height = FrameHeight(ed, ed, lay, (self.fov,))
+        self.frame_height = CameraLength(ed, ed, "frame_height")
+        lay.addRow("frame height", self.frame_height)
         drow = QtWidgets.QHBoxLayout()
         drow.addWidget(self.dump)
         drow.addWidget(self.dump_label, 1)
@@ -648,17 +633,6 @@ class CameraInspector(QtWidgets.QGroupBox):
         self.ed.live_changed()
         self.ed.commit()
 
-    def _set_up(self, axis):
-        st = self.ed.live
-        up = np.zeros(3)
-        up[axis] = 1.0
-        if abs(st.basis()[0] @ up) > 0.999:
-            self.ed.statusBar().showMessage("the camera looks along this axis: pick another up direction", 4000)
-            return
-        st.up = up
-        self.ed.live_changed()
-        self.ed.commit()
-
     def refresh(self):
         ed = self.ed
         on = ed.key_index()
@@ -670,10 +644,7 @@ class CameraInspector(QtWidgets.QGroupBox):
             self.header.setText("interpolated camera — edit it then press K to key it")
         st = ed.live
         self._updating = True
-        for name in ("pos", "target", "up"):
-            v = getattr(st, name)  # up as typed: Camera3d orthogonalises it to the view direction
-            for b, x in zip(self.vec[name], v):
-                b.setValue(float(x))
+        self.vectors.set_state(st)
         self.fov.setValue(st.fov)
         self.dump.setMaximum(max(len(ed.path.dumps) - 1, 0))
         self.dump.setValue(st.dump)
@@ -681,7 +652,9 @@ class CameraInspector(QtWidgets.QGroupBox):
             self.dump_label.setText(os.path.basename(ed.path.dumps[ed.path.dump_index(st)]))
         self.ease.setChecked(st.ease)
         self.modes.set_state(st)
-        self.height.set_state(st)
+        self.frame_height.set_state(st)
+        self.form.setRowVisible(self.frame_height, st.ortho)
+        self.form.setRowVisible(self.fov, not st.ortho)
         self._updating = False
 
     def _edited(self):
@@ -690,13 +663,6 @@ class CameraInspector(QtWidgets.QGroupBox):
         # only the edited field: the others would be rounded to the displayed decimals
         st = self.ed.live
         w = self.sender()
-        for name, boxes in self.vec.items():
-            if w in boxes:
-                v = getattr(st, name).copy()
-                v[boxes.index(w)] = w.value()
-                if name == "up" and np.linalg.norm(v) < 1e-12:
-                    return  # transient (0, 0, 0) while typing
-                setattr(st, name, v)
         if w is self.fov:
             st.fov = w.value()
         elif w is self.dump:
@@ -707,44 +673,104 @@ class CameraInspector(QtWidgets.QGroupBox):
         self.ed.commit()
 
 
-class FrameHeight(QtWidgets.QDoubleSpinBox):
+class CameraVectors:
     """
-    The scale of an orthographic camera, the height of the frame in the display length unit: a
-    row added to a camera panel's form, in place of the perspective's rows (fov, distance), which
-    mean nothing else then. ed: the Editor (units); owner: the mode, whose live camera it edits.
+    The camera's position, target and up vector [code units], as rows added to a camera panel's
+    form (both modes). ed: the Editor; owner: the mode, whose live camera they edit.
     """
 
-    def __init__(self, ed, owner, form, perspective):
-        super().__init__()
+    def __init__(self, ed, owner, form):
         self._updating = False
-        self.ed, self.owner, self.form, self.perspective = ed, owner, form, perspective
-        self.setKeyboardTracking(False)
-        self.setToolTip("height of the picture (wheel, + / -): the scale of an orthographic view")
-        self.valueChanged.connect(self._edited)
-        form.addRow("frame height", self)
+        self.ed, self.owner = ed, owner
+        self.boxes = {}  # "pos", "target", "up" -> its 3 spin boxes
+        for name in ("pos", "target", "up"):
+            row = QtWidgets.QHBoxLayout()
+            self.boxes[name] = [dspin(-1e5, 1e5, 3, 0.5 if name != "up" else 0.05) for _ in range(3)]
+            for i, b in enumerate(self.boxes[name]):
+                b.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)  # share the panel's width
+                b.valueChanged.connect(lambda x, n=name, i=i: self._edited(n, i, x))
+                row.addWidget(b, 1)
+            if name == "up":
+                for i, axis in enumerate("XYZ"):
+                    b = QtWidgets.QToolButton()
+                    b.setText("+" + axis)
+                    b.setToolTip(f"set the up direction exactly to +{axis} (the camera keeps its view direction)")
+                    b.clicked.connect(lambda _=False, i=i: self._set_up(i))
+                    row.addWidget(b)
+            form.addRow(name, row)
 
     def set_state(self, state):
         self._updating = True
-        self.form.setRowVisible(self, state.ortho)
-        for w in self.perspective:
-            self.form.setRowVisible(w, not state.ortho)
+        for name, boxes in self.boxes.items():  # up as typed: Camera3d orthogonalises it to the view direction
+            for b, x in zip(boxes, getattr(state, name)):
+                b.setValue(float(x))
+        self._updating = False
+
+    def _edited(self, name, i, x):
+        """One number typed: only it changes, the others are not rounded to what is displayed."""
+        if self._updating:
+            return
+        v = getattr(self.owner.live, name).copy()
+        v[i] = x
+        if name == "up" and np.linalg.norm(v) < 1e-12:
+            return  # transient (0, 0, 0) while typing
+        setattr(self.owner.live, name, v)
+        self.owner.live_changed()
+        self.owner.commit()
+
+    def _set_up(self, axis):
+        st = self.owner.live
+        up = np.zeros(3)
+        up[axis] = 1.0
+        if abs(st.basis()[0] @ up) > 0.999:
+            self.ed.statusBar().showMessage("the camera looks along this axis: pick another up direction", 4000)
+            return
+        st.up = up
+        self.owner.live_changed()
+        self.owner.commit()
+
+
+class CameraLength(QtWidgets.QDoubleSpinBox):
+    """
+    A length of the live camera in the display unit, changed by moving the camera along its line
+    of sight: name is "distance" (to the target) or "frame_height", the scale of an orthographic
+    camera, shown in place of the fov and the distance, which mean nothing else then.
+    ed: the Editor (units); owner: the mode, whose live camera it edits.
+    """
+
+    TIPS = {
+        "distance": "distance from the camera to its target",
+        "frame_height": "height of the picture (wheel, + / -): the scale of an orthographic view",
+    }
+
+    def __init__(self, ed, owner, name):
+        super().__init__()
+        self._updating = False
+        self.ed, self.owner, self.name = ed, owner, name
+        self.setKeyboardTracking(False)
+        self.setToolTip(self.TIPS[name])
+        self.valueChanged.connect(self._edited)
+
+    def set_state(self, state):
+        self._updating = True
         unit, _, per_code = self.ed.length_factors()
-        h = state.frame_height
-        set_length_spin(self, h, 1e-3 * h, 1e3 * h, unit, per_code)
-        self.setSingleStep(0.05 * h * per_code)
+        x = getattr(state, self.name)
+        set_length_spin(self, x, 1e-3 * x, 1e3 * x, unit, per_code)
+        self.setSingleStep(0.05 * x * per_code)
         self._updating = False
 
     def _edited(self, value):
         if self._updating:
             return
-        self.owner.live.frame_height = value / self.ed.length_factors()[2]
+        st = self.owner.live
+        st.dolly(value / self.ed.length_factors()[2] / getattr(st, self.name))
         self.owner.live_changed()
         self.owner.commit()
 
 
 class CameraModes(QtWidgets.QWidget):
     """
-    How the camera draws (shared by the movie editor and the view mode): orthographic or in
+    How the camera draws (the movie editor's; the view mode has them in frame.ViewTools): orthographic or in
     perspective, a slice or whole columns. owner: the mode (set_ortho, set_slice on its live
     camera); note: added to the tips.
     """
