@@ -825,7 +825,7 @@ class ViewPanel(QtWidgets.QWidget):
         lay.addWidget(g)
 
         # -- tracking: what clicks pick and what the camera follows (as in the movie editor)
-        self.tracking = TrackingPanel(vm.ed, vm, lambda: vm.look, keys_hint={"look": " (T)", "ride": " (Shift+T)", "stop": " (T)"})
+        self.tracking = TrackingPanel(vm.ed, vm, lambda: vm.look, "view", keys_hint={"look": " (T)", "ride": " (Shift+T)", "stop": " (T)"})
         lay.addWidget(self.tracking)
 
         # -- display
@@ -845,13 +845,13 @@ class ViewPanel(QtWidgets.QWidget):
         self.look_panels = self.layer_look = LookPanels(self._panel_edited, lambda: vm.look, lambda: vm.live,
                                                         auto_clim=vm.auto_clim, first_shown=vm.first_shown,
                                                         set_quantity=vm.set_quantity, display=vm.ed.layer_display,
-                                                        lengths=vm.ed.length_factors)  # fmt: skip
+                                                        lengths=vm.ed.length_factors, place="view")  # fmt: skip
         self.sink_look = sl = self.look_panels.sink_look
         self.sinks, self.star_racc = sl.mode, sl.thr
         self.expo = self.look_panels.expo
         self.scale.currentIndexChanged.connect(self._look_edited)
         lay.addWidget(self.look_panels)
-        self.overlays = OverlaysBox(self._look_edited, lambda: vm.look, vm.ed.author)
+        self.overlays = OverlaysBox(self._look_edited, lambda: vm.look, vm.ed.author, "view")
         lay.addWidget(self.overlays)
 
         # -- image

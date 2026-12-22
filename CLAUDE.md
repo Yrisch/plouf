@@ -73,7 +73,7 @@ src/plouf/
 | `render/stars.py` | `StarLight` (photometry, PSF look constants, stretch, dots, auto exposure), `star_exposure` | kernels, path |
 | `render/frame.py` | `FrameRenderer`: scene column + sinks + stars + `compose`; `legend` | render, data |
 | `render/server.py` | `server_main` (the editor's render process) | scenes, render, data |
-| `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `viewmode` (`ViewMode`, `ViewCanvas`, `ViewPanel`), `worldview`, `viewfinder`, `timeline`, `inspectors` (panels, dialogs; `CameraModes`: the orthographic and slice boxes, both modes; `TrackingPanel`: the method clicks pick targets with, a group's radius, Look at / Ride along / Stop, both modes; `LookPanels`: the Layers box and a panel per ticked layer, the sinks' being `SinkLook`, shared by both modes; `OverlaysBox`: the overlays' options, shared by both modes; `Editor.dump_layers` gives the layer rows), `workers` (render process client `RenderClient`, tracks thread, `LatestWorker` for the proxy), `author` (who signs the new looks), `figure` (the scientific figure of the view mode: `ExportWindow`, `FigureBox`), `keymaps`, `qtutil` | everything (of `scenes/`: `ENGINES` and `drawable_kinds` only, never a scene) |
+| `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `viewmode` (`ViewMode`, `ViewCanvas`, `ViewPanel`), `worldview`, `viewfinder`, `timeline`, `inspectors` (panels, dialogs; `CameraModes`: the orthographic and slice boxes, both modes; `TrackingPanel`: the method clicks pick targets with, a group's radius, Look at / Ride along / Stop, both modes; `LookPanels`: a section per layer, the sinks' being `SinkLook`, shared by both modes; `OverlaysBox`: the overlays' options, shared by both modes; `Editor.dump_layers` gives the layer rows), `section` (`Section`: what the side panels are made of: foldable, an optional checkbox, a summary when folded, the rarer options behind ⋯), `workers` (render process client `RenderClient`, tracks thread, `LatestWorker` for the proxy), `author` (who signs the new looks), `figure` (the scientific figure of the view mode: `ExportWindow`, `FigureBox`), `keymaps`, `qtutil` | everything (of `scenes/`: `ENGINES` and `drawable_kinds` only, never a scene) |
 | `render_movie.py` | batch renderer | path, data, scenes, render |
 
 Imports inside the package are relative. Dependency rules:
@@ -207,7 +207,7 @@ Imports inside the package are relative. Dependency rules:
 14. **Sinks are split by the look**, never at load: scenes, tracks and the render process
    carry the raw alive sinks (`id`, `pos`, `mass` [M☉], `racc`), and `split_sinks(look)`
    decides stars / discs per frame (`look["sinks"]`, `constants.SINK_MODES`; none when
-   `look["show_sinks"]` is False, the sinks checkbox of the Layers box). Old path files
+   `look["show_sinks"]` is False, the checkbox of the sinks' section). Old path files
    (no `sinks` key) load as `"cluster"` so they render as before; new ones default to
    markers; the old mode `"hidden"` loads as `show_sinks` False.
 15. **Real renders keep full precision.** Speed shortcuts (float32, coarser grids or
@@ -364,6 +364,8 @@ Imports inside the package are relative. Dependency rules:
 * **Star look**: tuning constants are at the top of `StarLight` in `render/stars.py`
   (`I_SOFT`, `I_WHITE`, `CORE_FWHM`, `HALO_*`, `SPIKE_FRAC`, `RADIUS`, extinction ratios). The look options `spike_angle`
   and `glow_gamma` (`StarLight.limit_glow`, stars brighter than white) act on top of them.
+* **Panel options**: in a `Section`: used often in its `body`, else in its `more` (⋯); its
+  `set_summary` says what matters when it is folded. `key` (`"<mode>/<name>"`) names it in the settings.
 * **Keyboard**: shortcuts go through `KEYMAPS` / `key_char` in `gui/keymaps.py` (QWERTY
   and AZERTY), view mode keys through `VIEW_KEYS` / `view_shortcuts` (each one is a
   `Navigate` menu action, `ViewMode.build_menu`); never hard-code a letter.

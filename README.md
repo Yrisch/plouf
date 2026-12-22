@@ -92,6 +92,10 @@ play controls, the camera (fov, distance, axis views), tracking (what clicks pic
 layers (with their Σ ranges), the sinks (with the star exposure), the overlays (time, watermark, scale bar, colorbars) and the image export. Like in the movie editor, the view shows
 the instant particle proxy while you move, then the real render when you stop.
 
+The sections of the panels (both modes) fold: click their header. Folded, it says the essential (what
+the camera follows, which overlays are shown, ...); its checkbox draws the layer, the sinks or the overlay;
+**⋯** shows the rarer options. What you leave open is remembered, for each mode.
+
 The view mode has its own camera and look, independent from the movie editor's (switching
 mode does not carry the view over); both share the dumps, the proxy cache and the sink
 trajectories.
@@ -126,7 +130,7 @@ The overlays, the watermark among them, are not drawn on figures.
 | right, **viewfinder** | what the camera sees. Instant particle proxy while you move, then the real render (shamrock or native; layers + stars + cores, same compositor as the movie) ~0.2 s after you stop. Moving again drops a render in progress, so it never slows the view down. |
 | **timeline** | keyframes (drag to retime, Shift+drag to stretch the segment before a key, right-click to delete), simulation dump track, playhead (click / drag to scrub). Stretched segments are drawn in orange with their factor. |
 | **camera inspector** | exact numbers for the camera at the playhead (position, target, up, fov, dump, ease); under it the **Tracking** panel (what clicks pick, Look at / Ride along / Stop). |
-| **movie & look** | duration, fps, output resolution, preview resolution; the Layers box (a checkbox per layer and the sinks) and a panel per ticked layer (column layers: Σ range of the key, colormap, opacity, each with a *key* box; sinks: mode, star exposure and extinction of the key, star PSF on/off (off: the proxy dots), spikes, bright star glow, auto exposure, markers / cores); the Overlays box. Both bottom panels scroll when they do not fit. |
+| **movie & look** | duration, fps, output resolution, preview resolution; a section per layer (its checkbox draws it; Σ range of the key, colormap, opacity, the last two with a *key* box) and the sinks' (mode, star exposure and extinction of the key, star PSF on/off (off: the proxy dots), spikes, bright star glow, auto exposure, markers / cores); the overlays. Both bottom panels scroll when they do not fit. |
 
 Started without dumps (`./plouf`), plouf asks for them: select the dumps, or a
 camera path `.json`, which is opened in the movie editor with the dumps it lists.
@@ -287,7 +291,7 @@ particle or a group: following one cell of an AMR grid would make no sense):
 * **Sink**: clicks pick sinks only.
 
 Whatever the method, clicking a star / core picks that sink (white ring), unless the sinks
-are not drawn (their checkbox in the Layers box unticked): then they are not picked and the
+are not drawn (their checkbox unticked): then they are not picked and the
 Sink method is not offered in that mode. Then:
 
 * **Look at**: the camera stays where it is and keeps the target at the centre (tripod).
@@ -430,10 +434,10 @@ camera stays level; only a roll (Q/E) changes it.
     the sink modes open in this mode, so they render as before;
   * `stars`: every sink is a star (photometry from its mass).
 
-  The *sinks* checkbox of the Layers box (`show_sinks`) draws them or not (not drawn: still
+  The checkbox of the *Sinks* section (`show_sinks`) draws them or not (not drawn: still
   selectable and followable); the old mode `hidden` loads as that checkbox unticked.
 * overlays (`overlays`), the marks written over the picture, in the renders and the instant
-  views; the *Overlays* box has a checkbox and the options of each: `show`, `size` (px on a
+  views; the *Overlays* section has a checkbox and the options of each: `show`, `size` (px on a
   1080 px tall frame, scaled with the output height), `anchor` (`"top left"`, `"top"`, ...,
   `"bottom right"`), `orientation` (`"horizontal"`, or `"vertical"`: the texts read upwards;
   default horizontal, but for the colorbars) and `opacity`:

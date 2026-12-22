@@ -250,7 +250,7 @@ def test_overlays_box_edits_the_look_in_both_modes(qapp, viewer):
         r["opacity"].setValue(0.5)
         assert look()["overlays"]["time"] == {"show": True, "size": 60, "anchor": "top left", "orientation": "vertical", "opacity": 0.5}
         r["show"].setChecked(False)
-        assert look()["overlays"]["time"]["show"] is False and r["body"].isHidden()
+        assert look()["overlays"]["time"]["show"] is False
     cv = viewer.canvas
     viewer.look["overlays"]["watermark"]["show"] = False
     viewer.preview_key = None  # the proxy is shown, not a render
@@ -957,9 +957,9 @@ def test_layer_panels(qapp, monkeypatch, tmp_path):
         ll = ed.movie_insp.layer_look
         assert ll.names == ["gas", "dust/0"] and all("cmap_key" in r for r in ll.rows.values())  # the movie: keyed
         dust = ll.rows["dust/0"]
-        assert not dust["show"].isChecked() and dust["body"].isHidden() and list(ed.path.look["layers"]) == ["gas"]
+        assert not dust["show"].isChecked() and dust["section"].body.isHidden() and list(ed.path.look["layers"]) == ["gas"]
         dust["show"].setChecked(True)  # tick: added over the gas, its options shown
-        assert not dust["body"].isHidden()
+        assert not dust["section"].body.isHidden()
         assert ed.path.look["layers"]["dust/0"] == {"show": True, "cmap": "inferno", "clim": None, "opacity": 1.0, "quantity": None, "scale": "log"}
         dust["cmap"].setCurrentText("viridis")  # the movie's colormap of the layer
         dust["opacity"].setValue(0.5)
@@ -973,7 +973,7 @@ def test_layer_panels(qapp, monkeypatch, tmp_path):
         assert wait(qapp, lambda: ed.render_client.requests)
         assert "dust/0" in ed.render_client.requests[-1]["look"]["layers"]
         dust["show"].setChecked(False)  # unticked: kept in the look, not drawn
-        assert ed.path.look["layers"]["dust/0"]["show"] is False and dust["body"].isHidden()
+        assert ed.path.look["layers"]["dust/0"]["show"] is False and dust["section"].body.isHidden()
         # the view mode has its own look, with the same rows
         ed.set_mode("view")
         vl = ed.viewmode.panel.layer_look
@@ -984,6 +984,75 @@ def test_layer_panels(qapp, monkeypatch, tmp_path):
         close_editor(qapp, ed)
 
 
+def test_section(qapp):
+    """gui/section.py: folded with a summary, a click on the header unfolds it, the rarer options behind ⋯; remembered by its key."""
+    from PyQt6.QtTest import QTest
+
+    from plouf.gui.section import Section
+
+    def make(key="test/a", **kw):
+        s = Section("Things", key, **kw)
+        QtWidgets.QFormLayout(s.body).addRow("often", QtWidgets.QLineEdit())
+        QtWidgets.QFormLayout(s.more).addRow("a rare and wide option", QtWidgets.QLineEdit())
+        s.set_summary("three things")
+        s.show()
+        return s
+
+    def state(s):
+        return not s.body.isHidden(), not s.more.isHidden(), s._label.text()
+
+    s = make()
+    width = s.sizeHint().width()
+    assert state(s) == (False, False, "three things")
+    QTest.mouseClick(s.header, Qt.MouseButton.LeftButton)
+    assert state(s) == (True, False, "")
+    s._dots.click()
+    assert state(s) == (True, True, "") and s.sizeHint().width() == width  # the panel keeps its width
+    assert state(make()) == (True, True, "")  # another one of the same key: as it was left
+    assert state(make("test/b")) == (False, False, "three things")
+    QTest.mouseClick(s.header, Qt.MouseButton.LeftButton)
+    assert state(s) == (False, False, "three things") and state(make())[0] is False
+    # with a checkbox: nothing under it unticked; its header ticks it, then folds it
+    c = make("test/c", checkable=True, opened=True)
+    assert state(c)[:2] == (False, False)
+    QTest.mouseClick(c.header, Qt.MouseButton.LeftButton, pos=QtCore.QPoint(c.header.width() - 5, 5))
+    assert c.check.isChecked() and state(c)[0]
+    c.check.setChecked(False)
+    assert not state(c)[0]
+    c.check.setChecked(True)
+    assert state(c)[0]
+
+
+def test_section_headers_are_apart(qapp, viewer):
+    """Same height for every header, no header against the one above it, the inner ones without a band."""
+    ov = viewer.panel.overlays
+    ov.open()
+    try:
+        inner = [r["show"].parentWidget().parentWidget() for r in ov.rows.values()]
+        assert wait(qapp, lambda: inner[-1].y() > inner[0].y() > 0)
+        heights = {s.header.height() for s in (ov, viewer.panel.tracking, viewer.panel.sink_look)}
+        assert len(heights) == 1
+        assert inner[0].mapTo(ov, QtCore.QPoint(0, 0)).y() >= ov.header.geometry().bottom() + 5
+        assert all(b.y() > a.geometry().bottom() for a, b in zip(inner, inner[1:]))
+        assert ov.header.autoFillBackground() and not any(s.header.autoFillBackground() for s in inner)
+    finally:
+        ov.open(False)
+
+
+def test_folded_sections_say_the_essential(viewer):
+    panel = viewer.panel
+    label = lambda section: section._summary  # noqa: E731
+    assert label(panel.overlays) == "time, watermark"
+    panel.overlays.rows["scale_bar"]["show"].setChecked(True)
+    assert label(panel.overlays) == "time, watermark, scale bar"
+    assert label(panel.sink_look) == "plain markers" and label(panel.tracking) == "nothing followed"
+    gas = panel.look_panels.rows["gas"]
+    gas["cmap"].setCurrentText("viridis")
+    assert label(gas["section"]).startswith("log Σ [M☉/pc²] ") and label(gas["section"]).endswith(" · viridis")
+    viewer.select_target(1)
+    assert "selected" in label(panel.tracking)
+
+
 def test_layer_rows_of_gas_only_dumps(editor):
     assert editor.movie_insp.layer_look.names == ["gas"]
     editor.movie_insp.layer_look.rows["gas"]["show"].setChecked(False)
@@ -991,21 +1060,22 @@ def test_layer_rows_of_gas_only_dumps(editor):
 
 
 def test_sinks_are_a_layer_with_their_panel(viewer):
-    """The sinks checkbox in the layers box: unticked, no sink is drawn and the sinks panel goes, the mode is kept."""
+    """The sinks checkbox of their section: unticked, no sink is drawn and its options go, the mode is kept."""
     lp = viewer.panel.look_panels
     viewer.panel.sink_look.mode.setCurrentIndex(viewer.panel.sink_look.mode.findData("cluster"))
-    assert lp.sinks_check.isChecked() and not lp.sinks_panel.isHidden()
+    lp.sink_look.open()
+    assert lp.sinks_check.isChecked() and not lp.sink_look.body.isHidden()
     lp.sinks_check.setChecked(False)
-    assert viewer.look["show_sinks"] is False and lp.sinks_panel.isHidden() and viewer.look["sinks"] == "cluster"
+    assert viewer.look["show_sinks"] is False and lp.sink_look.body.isHidden() and viewer.look["sinks"] == "cluster"
     sk = viewer.display_sinks()
     assert len(sk["star_id"]) == len(sk["core_id"]) == 0
     assert viewer.panel.expo.isHidden()  # no star exposure without stars
     lp.sinks_check.setChecked(True)
-    assert not lp.sinks_panel.isHidden() and viewer.look["sinks"] == "cluster"
+    assert not lp.sink_look.body.isHidden() and viewer.look["sinks"] == "cluster"
     gas = lp.rows["gas"]
-    assert gas["body"].title() == "Gas" and not gas["body"].isHidden()
-    gas["show"].setChecked(False)  # its panel goes with it
-    assert gas["body"].isHidden() and viewer.look["layers"]["gas"]["show"] is False
+    assert gas["section"].title() == "Gas" and not gas["section"].body.isHidden()
+    gas["show"].setChecked(False)  # its options go with it
+    assert gas["section"].body.isHidden() and viewer.look["layers"]["gas"]["show"] is False
 
 
 def test_old_hidden_sink_mode_loads_as_sinks_unticked():

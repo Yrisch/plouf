@@ -18,6 +18,7 @@ from ..path.camera import cmap_weights
 from ..path.track import METHODS
 from ..path.campath import DEFAULT_LAYER_LOOK, DEFAULT_OVERLAYS, layer_at, layer_look
 from ..render.overlays import ANCHORS, ORIENTATIONS
+from .section import Section
 
 RESOLUTIONS = {
     "1280x720 (720p)": (1280, 720),
@@ -47,20 +48,19 @@ def has_stars(look):
     return look.get("show_sinks", True) and look["sinks"] in STAR_MODES
 
 
-class SinkLook(QtWidgets.QWidget):
+class SinkLook(Section):
     """
-    How sinks are drawn, in a look (shared by the movie panel and the view mode panel):
-    the sink mode and only the controls that mode uses (stars, cores or markers).
+    The sinks' section: drawn or not (its checkbox, used by the owner), and how, in a look (shared
+    by the movie panel and the view mode panel): the sink mode and only the controls that mode uses (stars, cores or markers).
     on_edit() is called after any change; write(look) puts the values in a look dict.
     """
 
-    def __init__(self, on_edit):
-        super().__init__()
+    def __init__(self, on_edit, place):
+        super().__init__("Sinks", f"{place}/sinks", "draw the sink particles (stars, cores or markers); not drawn: still selectable", checkable=True)
         self._updating = False
         self.on_edit = on_edit
         self.lengths = lambda: ("pc", 1.0, 1.0)  # (display length unit, its value per pc, per code length): Editor.length_factors
-        form = self.form = QtWidgets.QFormLayout(self)
-        form.setContentsMargins(0, 0, 0, 0)
+        self.form, self.more_form = QtWidgets.QFormLayout(self.body), QtWidgets.QFormLayout(self.more)
         self.mode = QtWidgets.QComboBox()
         for mode, name in SINK_MODES.items():
             self.mode.addItem(name, mode)
@@ -108,14 +108,15 @@ class SinkLook(QtWidgets.QWidget):
             w.toggled.connect(self._edited)
         for w in (self.thr, self.psf, self.spike, self.glow, self.radius, self.marker_size):
             w.valueChanged.connect(self._edited)
-        form.addRow("sinks", self.mode)
-        form.addRow("star if r_acc <", self.thr)
-        form.addRow(star_row)
-        form.addRow("star PSF scale", self.psf)
-        form.addRow("spike angle", self.spike)
-        form.addRow("bright star glow γ", self.glow)
-        form.addRow("cores", drow)
-        form.addRow("smallest marker", self.marker_size)
+        self.form.addRow("drawn as", self.mode)
+        self.form.addRow("star if r_acc <", self.thr)
+        more = self.more_form
+        more.addRow(star_row)
+        more.addRow("star PSF scale", self.psf)
+        more.addRow("spike angle", self.spike)
+        more.addRow("bright star glow γ", self.glow)
+        more.addRow("cores", drow)
+        more.addRow("smallest marker", self.marker_size)
 
     def set_look(self, look):
         self._updating = True
@@ -148,8 +149,9 @@ class SinkLook(QtWidgets.QWidget):
         """Only the controls of the sink mode, enabled when they have an effect."""
         mode = look["sinks"]
         stars, discs = mode in STAR_MODES, mode in DISC_MODES
-        form = self.form
-        form.setRowVisible(self.thr, mode == "cluster")
+        self.set_summary(SINK_MODES[mode] if look.get("show_sinks", True) else "")
+        self.form.setRowVisible(self.thr, mode == "cluster")
+        form = self.more_form
         for w in (self.star_row, self.psf, self.spike, self.glow):
             form.setRowVisible(w, stars)
         form.setRowVisible(self.disc_row, discs)
@@ -178,13 +180,13 @@ def layer_title(name):
 
 class LookPanels(QtWidgets.QWidget):
     """
-    What is drawn (shared by the movie editor and the view mode): a "Layers" box with a
-    checkbox per layer the dumps have that plouf can draw, and the sinks; under it a panel
-    per ticked layer.
+    What is drawn (shared by the movie editor and the view mode): a section per layer the dumps
+    have that plouf can draw, and the sinks'; its checkbox draws it. place: the mode's name
+    ("view", "movie"), for what the sections remember.
 
-    A column layer's panel: its log Σ range (a per-key value: on the camera state, the gas's
-    being state.clim; with an Auto button for the gas), its colormap and its opacity. A
-    sinks panel: the sink look (SinkLook), and the per-key star exposure and extinction.
+    A column layer's section: its log Σ range (a per-key value: on the camera state, the gas's
+    being state.clim; with an Auto button for the gas), its colormap and (more) its opacity. The
+    sinks': the sink look (SinkLook), and the per-key star exposure and extinction.
 
     keyed (the movie editor): the colormap and the opacity each have a "key" checkbox:
     unticked the control edits the movie's default (the look), ticked it sets the value at
@@ -196,8 +198,9 @@ class LookPanels(QtWidgets.QWidget):
     """
 
     def __init__(self, on_edit, get_look, get_state, keyed=False, auto_clim=None, first_shown=None, set_quantity=None, display=None,
-                 lengths=None):  # fmt: skip
+                 lengths=None, place="view"):  # fmt: skip
         super().__init__()
+        self.place = place
         self._updating = False
         self.on_edit = on_edit
         self.get_look, self.get_state = get_look, get_state
@@ -212,50 +215,40 @@ class LookPanels(QtWidgets.QWidget):
         self.look, self.state = None, None
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        box = QtWidgets.QGroupBox("Layers")
-        box.setToolTip("what is drawn: tick a layer to draw it and show its panel")
-        self.grid = QtWidgets.QGridLayout(box)
         self.key_label = QtWidgets.QLabel()
         self.key_label.setTextFormat(Qt.TextFormat.RichText)
         self.key_label.setWordWrap(True)
         self.key_label.setVisible(keyed)
-        lay.addWidget(box)
         lay.addWidget(self.key_label)
         self.panels = QtWidgets.QVBoxLayout()
         self.panels.setContentsMargins(0, 0, 0, 0)
         lay.addLayout(self.panels)
-        self.sinks_check = QtWidgets.QCheckBox("sinks")
-        self.sinks_check.setToolTip("draw the sink particles (stars, cores or markers); not drawn: still selectable")
-        self.sinks_check.toggled.connect(self._sinks_toggled)
-        self.sink_look = SinkLook(lambda: self._look_edit(self.sink_look.write))
+        self.sink_look = SinkLook(lambda: self._look_edit(self.sink_look.write), place)
         if lengths is not None:
             self.sink_look.lengths = lengths
-        self.sinks_panel = QtWidgets.QGroupBox("Sinks")
-        v = QtWidgets.QVBoxLayout(self.sinks_panel)
-        v.addWidget(self.sink_look)
+        self.sinks_check = self.sink_look.check
+        self.sinks_check.toggled.connect(self._sinks_toggled)
         self.expo = dspin(-10, 10, 2, 0.25, " dex")
         self.expo.setToolTip("star brightness, per key (with auto exposure: added to it)")
         self.ext = dspin(0, 100, 2, 0.25)
         self.ext.setToolTip("extinction of the starlight by the gas in front of the stars, per key (× the physical one)")
-        self.star_form = QtWidgets.QFormLayout()
-        self.star_form.addRow("star exposure", self.expo)
-        self.star_form.addRow("star extinction ×", self.ext)
-        v.addLayout(self.star_form)
+        self.sink_look.form.addRow("star exposure", self.expo)
+        self.sink_look.more_form.addRow("star extinction ×", self.ext)
         self.expo.valueChanged.connect(lambda x: self._state_edit(lambda st: setattr(st, "exposure", x)))
         self.ext.valueChanged.connect(lambda x: self._state_edit(lambda st: setattr(st, "extinction", x)))
-        lay.addWidget(self.sinks_panel)
+        lay.addWidget(self.sink_look)
         self.names = []
-        self.rows = {}  # name -> {"show", "body" (its panel), "lo", "hi", "cmap", "opacity", ["cmap_key", "opacity_key"]}
+        self.rows = {}  # name -> {"section", "show" (its checkbox), "lo", "hi", "cmap", "opacity", ["cmap_key", "opacity_key"]}
         self.set_layers([("gas", "sph")])
 
     # -- building
 
     def _row(self, name, kind):
-        show = QtWidgets.QCheckBox(name)
-        show.setToolTip(f"draw the {name} layer ({kind} data): its column density, or one of its quantities")
-        body = QtWidgets.QGroupBox(layer_title(name))
-        form = QtWidgets.QFormLayout(body)
-        r = {"show": show, "body": body}
+        tip = f"draw the {name} layer ({kind} data): its column density, or one of its quantities"
+        section = Section(layer_title(name), f"{self.place}/layers/{name.replace('/', ' ')}", tip, opened=True, checkable=True)
+        show = section.check
+        form, more = QtWidgets.QFormLayout(section.body), QtWidgets.QFormLayout(section.more)
+        r = {"show": show, "section": section}
         quantity = QtWidgets.QComboBox()
         quantity.setToolTip("what the layer is drawn as: its column density, or a quantity averaged along\n"
                             "the line of sight, density weighted (as splash and sarracen); the colour range is refitted")  # fmt: skip
@@ -282,7 +275,7 @@ class LookPanels(QtWidgets.QWidget):
         opacity = dspin(0.0, 1.0, 2, 0.05)
         opacity.setToolTip("over the layers drawn before it: opacity x its colormap position (its faint parts let them show)")
         r.update(cmap=cmap, opacity=opacity)
-        for key, w, label in (("cmap", cmap, "colormap"), ("opacity", opacity, "opacity")):
+        for form_, key, w, label in ((form, "cmap", cmap, "colormap"), (more, "opacity", opacity, "opacity")):
             if self.keyed:
                 kb = QtWidgets.QCheckBox("key")
                 kb.setToolTip(f"ticked: this key sets the {label} (fading from the previous key's over the segment);\n"
@@ -290,11 +283,11 @@ class LookPanels(QtWidgets.QWidget):
                 row = QtWidgets.QHBoxLayout()
                 row.addWidget(w, 1)
                 row.addWidget(kb)
-                form.addRow(label, row)
+                form_.addRow(label, row)
                 kb.toggled.connect(lambda on, n=name, k=key: self._key_toggled(n, k, on))
                 r[f"{key}_key"] = kb
             else:
-                form.addRow(label, w)
+                form_.addRow(label, w)
         show.toggled.connect(lambda on, n=name: self._look_edit(lambda look: self._show_layer(look, n, on)))
         lo.valueChanged.connect(lambda _=0, n=name: self._clim_edited(n, 0))
         hi.valueChanged.connect(lambda _=0, n=name: self._clim_edited(n, 1))
@@ -334,21 +327,16 @@ class LookPanels(QtWidgets.QWidget):
         if names == self.names:
             return
         for name in set(self.rows) - set(names):
-            r = self.rows.pop(name)
-            for w in (r["show"], r["body"]):
-                w.hide()  # gone now: deleteLater may only run once back in the event loop
-                w.setParent(None)
-                w.deleteLater()
+            w = self.rows.pop(name)["section"]
+            w.hide()  # gone now: deleteLater may only run once back in the event loop
+            w.setParent(None)
+            w.deleteLater()
         for name, kind in layers:
             if name not in self.rows:
                 self.rows[name] = self._row(name, kind)
         self.names = names
-        # checkboxes two by two, the sinks last; the panels in the layers' order, before the sinks'
-        for k, name in enumerate([*names, None]):
-            w = self.sinks_check if name is None else self.rows[name]["show"]
-            self.grid.addWidget(w, k // 2, k % 2)
         for name in names:
-            self.panels.addWidget(self.rows[name]["body"])
+            self.panels.addWidget(self.rows[name]["section"])  # in the layers' order, before the sinks
 
     # -- showing
 
@@ -387,15 +375,14 @@ class LookPanels(QtWidgets.QWidget):
                     r["cmap"].setToolTip("" if len(w) == 1 else "fading here: " + ", ".join(f"{n} {x:.0%}" for n, x in w.items()))
                 else:
                     r["opacity"].setValue(v)
-            r["body"].setVisible(bool(opts["show"]))
-        show_sinks = bool(look.get("show_sinks", True))
-        self.sinks_check.setChecked(show_sinks)
-        self.sinks_panel.setVisible(show_sinks)
+            what = f"{range_label(q, unit, opts['scale'], state.slice)} {lo:.4g} … {hi:.4g} · {r['cmap'].currentText()}"
+            r["section"].set_summary(what if opts["show"] else "")
+        self.sinks_check.setChecked(bool(look.get("show_sinks", True)))
         self.expo.setValue(state.exposure)
         self.ext.setValue(state.extinction)
         stars = has_stars(look)
-        self.star_form.setRowVisible(self.expo, stars)
-        self.star_form.setRowVisible(self.ext, stars)
+        self.sink_look.form.setRowVisible(self.expo, stars)
+        self.sink_look.more_form.setRowVisible(self.ext, stars)
         if self.keyed:
             self.key_label.setText(
                 f"<span style='color:#ffd23c'>◆ keyframe {key + 1}</span>: Σ ranges, star exposure and the values ticked "
@@ -480,7 +467,7 @@ class LookPanels(QtWidgets.QWidget):
         self._state_edit(toggle)
 
 
-class TrackingPanel(QtWidgets.QGroupBox):
+class TrackingPanel(Section):
     """
     Tracking (both modes): the method a click on the data picks a target with (those the
     loaded layers offer, path/track/), the radius of a group, what is selected / followed,
@@ -489,11 +476,11 @@ class TrackingPanel(QtWidgets.QGroupBox):
     whose follow(mode) the buttons call; get_look(): its look (sinks not drawn: no Sink).
     """
 
-    def __init__(self, ed, owner, get_look, keys_hint=None):
-        super().__init__("Tracking")
+    def __init__(self, ed, owner, get_look, place, keys_hint=None):
+        super().__init__("Tracking", f"{place}/tracking", "what the camera follows")
         self.ed, self.owner, self.get_look = ed, owner, get_look
         self._updating = False
-        form = self.form = QtWidgets.QFormLayout(self)
+        form = self.form = QtWidgets.QFormLayout(self.body)
         self.method = QtWidgets.QComboBox()
         self.method.setToolTip(
             "what a click on the gas picks to follow:\n"
@@ -557,6 +544,8 @@ class TrackingPanel(QtWidgets.QGroupBox):
             if ed.tracks is None and not what:
                 hint = ed.tracks_status
             lines.append(f"<span style='color:#888'>{hint}</span>")
+        now = f"◎ {owner.target_label(st.follow)}" if st.follow is not None else owner.target_label(sel) + " selected" if sel is not None else ""
+        self.set_summary(now or "nothing followed")
         self.label.setText("<br>".join(lines))
         can = ed.path.has(sel)
         self.buttons["look"].setEnabled(can)
@@ -783,10 +772,10 @@ class CameraModes(QtWidgets.QWidget):
         self._updating = False
 
 
-class OverlaysBox(QtWidgets.QGroupBox):
+class OverlaysBox(Section):
     """
-    The marks drawn over the picture (render/overlays.py), in a look: a checkbox per overlay and,
-    ticked, its options. Shared by the movie editor and the view mode; they edit get_look() (the
+    The marks drawn over the picture (render/overlays.py), in a look: a section per overlay, its checkbox
+    and its options. Shared by the movie editor and the view mode; they edit get_look() (the
     owner may have replaced it since set_look) and call on_edit(). author: whose watermark it is
     (gui/author.py), told of the ones entered.
     """
@@ -798,17 +787,18 @@ class OverlaysBox(QtWidgets.QGroupBox):
         "colorbar": ("colorbars", "the colour range of each layer drawn, in the display units"),
     }
 
-    def __init__(self, on_edit, get_look, author):
-        super().__init__("Overlays")
+    def __init__(self, on_edit, get_look, author, place):
+        super().__init__("Overlays", f"{place}/overlays", "what is written over the picture, in the renders and the instant views")
         self._updating = False
         self.on_edit, self.get_look, self.author = on_edit, get_look, author
-        self.setToolTip("what is written over the picture, in the renders and the instant views")
-        lay = QtWidgets.QVBoxLayout(self)
-        self.rows = {}  # overlay -> {"show", "size", "anchor", "orientation", "opacity", "body" (the options, shown when it is ticked)}
+        lay = QtWidgets.QVBoxLayout(self.body)
+        lay.setContentsMargins(12, 6, 0, 6)  # apart from the header above, and the section below
+        lay.setSpacing(2)
+        self.rows = {}  # overlay -> {"show", "size", "anchor", "orientation", "opacity"}
         for name in DEFAULT_OVERLAYS:
             text, tip = self.NAMES[name]
-            show = QtWidgets.QCheckBox(text)
-            show.setToolTip(tip)
+            section = Section(text, f"{place}/overlays/{name}", tip, checkable=True, inner=True)
+            show = section.check
             size, opacity = dspin(4, 400, 0, 2, " px"), dspin(0.0, 1.0, 2, 0.05)
             size.setToolTip("height in pixels of a 1080 px tall frame (scaled with the output height)")
             anchor = QtWidgets.QComboBox()
@@ -816,9 +806,7 @@ class OverlaysBox(QtWidgets.QGroupBox):
             orientation = QtWidgets.QComboBox()
             orientation.addItems(ORIENTATIONS)
             orientation.setToolTip("vertical: its texts read upwards")
-            body = QtWidgets.QWidget()
-            form = QtWidgets.QFormLayout(body)
-            form.setContentsMargins(16, 0, 0, 0)
+            form = QtWidgets.QFormLayout(section.body)
             if name == "watermark":
                 self.text = self._watermark_text()
                 form.addRow("text", self.text)
@@ -826,9 +814,8 @@ class OverlaysBox(QtWidgets.QGroupBox):
             form.addRow("position", anchor)
             form.addRow("orientation", orientation)
             form.addRow("opacity", opacity)
-            lay.addWidget(show)
-            lay.addWidget(body)
-            self.rows[name] = {"show": show, "size": size, "anchor": anchor, "orientation": orientation, "opacity": opacity, "body": body}
+            lay.addWidget(section)
+            self.rows[name] = {"show": show, "size": size, "anchor": anchor, "orientation": orientation, "opacity": opacity}
             show.toggled.connect(lambda x, n=name: self._edit(n, "show", x))
             size.valueChanged.connect(lambda x, n=name: self._edit(n, "size", x))
             anchor.currentTextChanged.connect(lambda x, n=name: self._edit(n, "anchor", x))
@@ -868,8 +855,8 @@ class OverlaysBox(QtWidgets.QGroupBox):
             r["anchor"].setCurrentText(opts["anchor"])
             r["orientation"].setCurrentText(opts["orientation"])
             r["opacity"].setValue(opts["opacity"])
-            r["body"].setVisible(bool(opts["show"]))
         self._updating = False
+        self._summarize(look)
 
     def _edit(self, name, option, value):
         if self._updating:
@@ -879,8 +866,11 @@ class OverlaysBox(QtWidgets.QGroupBox):
         if name == "watermark" and option == "show" and value and not opts["text"]:
             opts["text"] = self.author.name()  # nothing to show yet: signed by the author
             self._show_watermark(self.get_look())
-        self.rows[name]["body"].setVisible(self.rows[name]["show"].isChecked())
+        self._summarize(self.get_look())
         self.on_edit()
+
+    def _summarize(self, look):
+        self.set_summary(", ".join(self.NAMES[n][0] for n in self.rows if look["overlays"][n]["show"]) or "none")
 
 
 class MovieInspector(QtWidgets.QWidget):
@@ -902,8 +892,8 @@ class MovieInspector(QtWidgets.QWidget):
         self.look_panels = self.layer_look = LookPanels(self._panel_edited, lambda: ed.path.look, lambda: ed.live,
                                                         keyed=True, auto_clim=ed.auto_clim, first_shown=ed.first_shown,
                                                         set_quantity=ed.set_quantity, display=ed.layer_display,
-                                                        lengths=ed.length_factors)  # fmt: skip
-        self.overlays = OverlaysBox(self._edited, lambda: ed.path.look, ed.author)
+                                                        lengths=ed.length_factors, place="movie")  # fmt: skip
+        self.overlays = OverlaysBox(self._edited, lambda: ed.path.look, ed.author, "movie")
         self.sink_look = self.look_panels.sink_look
         # shortcuts to the sink controls
         sl = self.sink_look

@@ -198,7 +198,7 @@ class Editor(QtWidgets.QMainWindow):
         self.viewfinder = Viewfinder(self)
         self.timeline = Timeline(self)
         self.cam_insp = CameraInspector(self)
-        self.tracking = TrackingPanel(self, self, lambda: self.path.look)
+        self.tracking = TrackingPanel(self, self, lambda: self.path.look, "movie")
         self.movie_insp = MovieInspector(self)
 
         split = QtWidgets.QSplitter(Qt.Orientation.Horizontal)
@@ -367,6 +367,7 @@ class Editor(QtWidgets.QMainWindow):
             (QtGui.QPalette.ColorRole.Base, QColor(26, 27, 32)),
             (QtGui.QPalette.ColorRole.AlternateBase, QColor(40, 41, 48)),
             (QtGui.QPalette.ColorRole.Text, QColor(220, 220, 225)),
+            (QtGui.QPalette.ColorRole.PlaceholderText, QColor(140, 140, 150)),
             (QtGui.QPalette.ColorRole.Button, QColor(48, 49, 56)),
             (QtGui.QPalette.ColorRole.ButtonText, QColor(220, 220, 225)),
             (QtGui.QPalette.ColorRole.Highlight, QColor(70, 120, 200)),
