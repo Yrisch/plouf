@@ -19,16 +19,17 @@ import time
 
 import numpy as np
 from PyQt6 import QtWidgets
-from PyQt6.QtCore import QPointF, Qt, QTimer
+from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QPainter, QPen
 
 from ..path.camera import ZNEAR, normalize, project
 from ..path.campath import normalize_look
 from ..data.units import time_label
 from ..render.compose import sinks_in_slice
+from ..render.overlays import patches
 from ..render.proxy import proxy_frame, sample_cgs, splat_layer
 from .keymaps import KEYMAPS, key_char, keymap_hint
-from .qtutil import draw_dots, fit_rect, rgb32_to_qimage
+from .qtutil import draw_dots, fit_rect, rgb32_to_qimage, rgba_to_qimage
 from .workers import LatestWorker
 
 
@@ -57,6 +58,7 @@ class Viewfinder(QtWidgets.QWidget):
         self.show_fps = False  # count the images shown (frame rate in the HUD; nothing counted when off)
         self._shown = collections.deque(maxlen=240)  # perf_counter time of each new image shown
         self._last_img = None
+        self._overlays = (None, [])  # (what they show, [(x, y, QImage)]): the overlays drawn last
         self.proxy_ms = None  # time the worker took to draw the last proxy [ms]
         self._view = None  # what the proxy shows, to tell a changing view from a still one
         self._cancelled = set()  # render requests already cancelled
@@ -204,17 +206,37 @@ class Viewfinder(QtWidgets.QWidget):
             p.drawImage(rect, ed.preview_img)
             self._count_frame(ed.preview_img)
             self._shown_cam = ed.live  # the render is of the current view (preview_valid)
+            self._paint_overlays(p, rect)
             name = ed.preview_info.get("engine", "render").upper()
             return f"{name} {ed.preview_img.width()}×{ed.preview_img.height()} · {ed.preview_info.get('total', 0):.2f} s"
         img = self.proxy_image(rect)
         self._shown_cam = self._proxy_cam if img is not None else None
         if img is not None:
             p.drawImage(rect, img)  # the stars are on it (_draw_stars)
+            self._paint_overlays(p, rect)
             self._count_frame(img)
         mode = "PROXY" + ("  ·  rendering…" if ed.render_client and ed.render_client.busy else "")
         if ed.proxy_status():
             mode += "  ·  " + ed.proxy_status()
         return mode
+
+    def _paint_overlays(self, p, rect):
+        """
+        The look's overlays over the proxy or the preview render, at the view's own resolution:
+        the text stays sharp and still whatever the image's (exports and movies have them drawn
+        by compose). Redrawn only when what they show changes.
+        """
+        dpr = self.devicePixelRatioF()
+        nx, ny = max(1, round(rect.width() * dpr)), max(1, round(rect.height() * dpr))
+        look, legend = self.look(), self.ed.legend(self._shown_cam or self.ed.live)
+        key = (json.dumps(look["overlays"], sort_keys=True), legend, nx, ny)
+        if self._overlays[0] != key:
+            self._overlays = (key, [(x, y, rgba_to_qimage(px)) for x, y, px in patches(look, legend, nx, ny)])
+        p.save()
+        p.setClipRect(rect)
+        for x, y, img in self._overlays[1]:
+            p.drawImage(QRectF(rect.left() + x / dpr, rect.top() + y / dpr, img.width() / dpr, img.height() / dpr), img)
+        p.restore()
 
     def _count_frame(self, img):
         """A paint showing img: a new frame if it is not the image painted last (repaints of the same image do not count)."""

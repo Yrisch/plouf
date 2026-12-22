@@ -3,16 +3,22 @@
 # SPDX-License-Identifier: CECILL-2.1
 # plouf is licensed under the CeCILL 2.1 License, see LICENSE for more information
 
-"""Gas colours, proxy splats, cores and labels (render/compose.py)."""
+"""Gas colours, proxy splats, cores (render/compose.py) and the overlays (render/overlays.py)."""
 
 import numpy as np
 import pytest
 
 from plouf.path.camera import CamState, pixel_size
-from plouf.render.compose import compose, core_radius, draw_label, gas_rgb, lut
+from plouf.render.compose import compose, core_radius, gas_rgb, lut
+from plouf.render.legend import Legend
+from plouf.render.overlays import ANCHORS, draw_overlays, patches
 
 LOOK = {"cmap": "inferno", "show_gas": True, "show_cores": True, "core_radius": None, "core_color": [1.0, 0.27, 0.0],
         "sinks": "cluster"}
+
+
+def time_look(**opts):
+    return {"overlays": {"time": opts}}
 
 
 def view():
@@ -34,7 +40,7 @@ def test_core_radius_physical_or_override():
     np.testing.assert_array_equal(core_radius(dict(LOOK, core_radius=0.0), sinks), [0.02, 0.03])
 
 
-def test_compose_draws_cores_stars_and_label():
+def test_compose_draws_cores_stars_and_overlays():
     st = view()
     sigma = np.full((100, 200), 10.0)
     sinks = {"core_pos": np.array([[0.0, 0.0, 0.0]]), "core_racc": np.array([0.5])}
@@ -50,7 +56,7 @@ def test_compose_draws_cores_stars_and_label():
     gas = lut("inferno")[127].astype(float)
     expected = np.round((gas * 0.5 + [0.5, 0.25, 0.0]) * 255 + 1e-9)
     np.testing.assert_allclose(compose(sigma, st, LOOK, sinks, dots, None)[10, 10], expected, atol=1)  # drawn over
-    lab = compose(sigma, st, dict(LOOK, label_size=200), None, None, "t = 1.00 Myr")  # 18 px on this 100 px frame
+    lab = compose(sigma, st, dict(LOOK, label_size=200), None, None, Legend(time="t = 1.00 Myr"))  # 18 px on this 100 px frame
     changed = (lab != compose(sigma, st, LOOK, None, None, None)).any(axis=2)
     assert changed[60:, 100:].any() and not changed[:60].any()  # text bottom right
     assert lab[changed].max() > 240  # in white
@@ -58,11 +64,11 @@ def test_compose_draws_cores_stars_and_label():
     assert dark.max() == 0
 
 
-def test_label_size_is_a_parameter_scaled_with_the_frame_height():
-    """label_size px on a 1080 px tall frame: twice the size -> twice as tall, same look in a draft."""
+def test_time_label_size_is_a_parameter_scaled_with_the_frame_height():
+    """size px on a 1080 px tall frame: twice the size -> twice as tall, same look in a draft."""
 
     def text_height(ny, size):
-        img = draw_label(np.zeros((ny, 2 * ny, 3), np.uint8), "t = 1.00 Myr", size)
+        img = draw_overlays(np.zeros((ny, 2 * ny, 3), np.uint8), time_look(size=size), Legend(time="t = 1.00 Myr"))
         rows = np.flatnonzero(img.max(axis=(1, 2)) > 128)
         return rows[-1] - rows[0] + 1
 
@@ -70,6 +76,28 @@ def test_label_size_is_a_parameter_scaled_with_the_frame_height():
     assert h > 20  # a scalable font, not the 11 px bitmap fallback
     assert text_height(1080, 72) == pytest.approx(2 * h, rel=0.1)
     assert text_height(540, 36) == pytest.approx(h / 2, rel=0.1)
+
+
+def test_overlays_are_placed_at_their_anchor():
+    """The text stays whole inside the frame, in the third of it its anchor names."""
+    nx, ny = 600, 300
+    for anchor in ANCHORS:
+        img = draw_overlays(np.zeros((ny, nx, 3), np.uint8), time_look(size=72, anchor=anchor), Legend(time="t = 1.0"))
+        y, x = np.nonzero(img.max(axis=2))
+        assert 0 < x.min() and x.max() < nx - 1 and 0 < y.min() and y.max() < ny - 1
+        col = "left" if x.mean() < nx / 3 else "right" if x.mean() > 2 * nx / 3 else ""
+        row = "top" if y.mean() < ny / 3 else "bottom" if y.mean() > 2 * ny / 3 else ""
+        assert f"{row} {col}".strip() == anchor
+
+
+def test_overlays_opacity_and_what_is_not_drawn():
+    img = np.full((108, 200, 3), 100, np.uint8)
+    leg = Legend(time="t = 1.0")
+    full, half = (draw_overlays(img, time_look(size=300, opacity=a), leg) for a in (1.0, 0.5))
+    assert full.max() == 255 and abs(int(half.max()) - (100 + 155 / 2)) <= 1  # white over grey, half of it
+    assert (img == 100).all()  # the frame given is not modified
+    for look, legend in ((time_look(show=False), leg), (time_look(), Legend()), (time_look(), None)):
+        assert patches(look, legend, 200, 108) == [] and draw_overlays(img, look, legend) is img
 
 
 def test_markers_have_a_minimum_size_and_their_colour():

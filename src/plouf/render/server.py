@@ -17,6 +17,7 @@ from ..path.track.sinks import SinkTracks
 from ..path.camera import CamState
 from ..path.campath import layer_looks
 from ..scenes import Cancelled, make_scene
+from .compose import save_png
 from .frame import FrameRenderer
 
 RENDER_NICE = 10  # the editor's render process runs at a lower priority: the GUI (proxy views) comes first
@@ -27,23 +28,25 @@ def server_main(conn, sycl_cfg="0:0", sample_n=400_000, engine="auto", generatio
     Message loop of the render process (engine: see scenes.make_scene).
 
     requests:  {"cmd": "render", "id", "dump", "state", "nx", "ny", "look", "exposure" (optional),
-                "format" (optional, the dump format), "gen" (optional)}
+                "format" (optional, the dump format), "gen" (optional),
+                "save" (optional): the file to write the frame in (an export), instead of sending it back}
                {"cmd": "tracks", "path"}  (sink tracks cache, see path/track/sinks.py)
                {"cmd": "quit"}
     replies:   {"type": "engine", "name"} once ready (the scene's engine: "shamrock" or "native")
                {"type": "loaded", "meta", "sample", "weight", "sinks" (alive sinks: "id", "pos", "mass" [Msun], "racc")}
-               {"type": "frame", "id", "rgb", "info"}
+               {"type": "frame", "id", "rgb", "info"}  (without the overlays: the editor draws them at the view's resolution)
+               {"type": "saved", "id", "file", "info"}  (the export is written)
                {"type": "cancelled", "id"}
                {"type": "status", "msg"} / {"type": "error", "id", "msg"}
 
     Pending render requests are collapsed: only the most recent one is rendered,
-    except those flagged "keep" (export of a full resolution frame).
+    except the exports ("save").
 
     generation: a shared multiprocessing.Value the editor increments when the view it
     asked a render for has changed (workers.RenderClient.cancel). A render whose "gen" is older
     is dropped as soon as the renderer checks (between steps, often in the native renderer)
-    and answered "cancelled", so it does not compete with the GUI for nothing; "keep"
-    renders (exports) are always finished. The process also runs at a lower priority.
+    and answered "cancelled", so it does not compete with the GUI for nothing;
+    exports are always finished. The process also runs at a lower priority.
     """
     try:
         os.nice(RENDER_NICE)
@@ -74,15 +77,15 @@ def server_main(conn, sycl_cfg="0:0", sample_n=400_000, engine="auto", generatio
                 except Exception:
                     conn.send({"type": "error", "id": None, "msg": traceback.format_exc()})
         renders = [m for m in msgs if m["cmd"] == "render"]
-        todo = [m for m in renders if m.get("keep")]
-        latest = [m for m in renders if not m.get("keep")]
+        todo = [m for m in renders if m.get("save")]
+        latest = [m for m in renders if not m.get("save")]
         if latest:
             todo.append(latest[-1])
 
         for m in todo:
 
             def check(m=m):
-                if generation is not None and not m.get("keep") and generation.value > m.get("gen", 0):
+                if generation is not None and not m.get("save") and generation.value > m.get("gen", 0):
                     raise Cancelled
 
             try:
@@ -100,10 +103,14 @@ def server_main(conn, sycl_cfg="0:0", sample_n=400_000, engine="auto", generatio
                 state = CamState.from_dict(m["state"])
                 timings = {}
                 t0 = time.perf_counter()
-                rgb = renderer.render(state, m["nx"], m["ny"], m["look"], timings, m.get("exposure"), check=check)
+                rgb = renderer.render(state, m["nx"], m["ny"], m["look"], timings, m.get("exposure"), check=check, overlays=bool(m.get("save")))
                 timings["total"] = time.perf_counter() - t0
                 timings["engine"] = scene.name
-                conn.send({"type": "frame", "id": m["id"], "rgb": rgb, "info": timings, "keep": m.get("keep")})
+                if m.get("save"):
+                    save_png(rgb, m["save"])
+                    conn.send({"type": "saved", "id": m["id"], "file": m["save"], "info": timings})
+                else:
+                    conn.send({"type": "frame", "id": m["id"], "rgb": rgb, "info": timings})
             except Cancelled:
                 conn.send({"type": "cancelled", "id": m["id"]})
             except Exception:

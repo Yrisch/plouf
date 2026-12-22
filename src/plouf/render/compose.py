@@ -4,7 +4,7 @@
 # plouf is licensed under the CeCILL 2.1 License, see LICENSE for more information
 
 """
-Frame compositing: gas column density colormap, core / marker discs, star layer, label.
+Frame compositing: gas column density colormap, core / marker discs, star layer, overlays.
 The exact path of every real render (float64 columns, render/frame.py); the instant
 views use render/proxy.py, which builds on the colormaps and discs here.
 """
@@ -13,11 +13,11 @@ import math
 
 import numpy as np
 
+from ..constants import REF_HEIGHT
 from ..kernels import image as kimage
 from ..path.camera import ZNEAR, near_slice, pixel_size, project
 from ..path.campath import DEFAULT_LAYER_LOOK, DEFAULT_LOOK, layer_at, normalize_look
-
-LABEL_REF_HEIGHT = 1080  # label_size is in pixels of a 1080 px tall frame (same look at any resolution)
+from .overlays import draw_overlays
 
 _LUTS = {}
 _LUTS8 = {}
@@ -170,12 +170,12 @@ def sink_discs(state, look, sinks, nx, ny):
     """
     Discs of the sinks drawn as discs (cores, or every sink with look["sinks"] == "markers"):
     (sx, sy, radius [px], colour). Markers are at least look["marker_size"] px in radius on a
-    LABEL_REF_HEIGHT tall frame, so tiny accretion radii stay visible.
+    REF_HEIGHT tall frame, so tiny accretion radii stay visible.
     """
     look = {**DEFAULT_LOOK, **look}
     sx, sy, rad = core_discs(state, sinks["core_pos"], nx, ny, core_radius(look, sinks))
     if look["sinks"] == "markers":
-        return sx, sy, np.maximum(rad, look["marker_size"] * ny / LABEL_REF_HEIGHT), look["marker_color"]
+        return sx, sy, np.maximum(rad, look["marker_size"] * ny / REF_HEIGHT), look["marker_color"]
     return sx, sy, rad, look["core_color"]
 
 
@@ -234,7 +234,7 @@ def blend_layers(planes, state):
     return out
 
 
-def compose(sigma, state, look, sinks=None, star_layer=None, label=None, shape=None):
+def compose(sigma, state, look, sinks=None, star_layer=None, legend=None, shape=None):
     """
     Final RGB uint8 frame.
 
@@ -245,6 +245,7 @@ def compose(sigma, state, look, sinks=None, star_layer=None, label=None, shape=N
     sinks: dict with "core_pos" (and "core_racc") in code units if discs are drawn
     (cores, or the markers of look["sinks"] == "markers", see sink_discs).
     star_layer: from StarLight.render (RGB: screen blend, RGBA: drawn over) or None.
+    legend: what the overlays write (render/legend.py), None: no overlays.
     """
     planes, shp = planes_of(sigma, look, state)
     ny, nx = shp if shp is not None else shape
@@ -285,9 +286,7 @@ def compose(sigma, state, look, sinks=None, star_layer=None, label=None, shape=N
                 st = star_layer.reshape(-1, star_layer.shape[-1])[pix]
                 v = v * (1 - st[:, 3:]) + st[:, :3] if st.shape[1] == 4 else screen_blend(v, st)
                 out.reshape(-1, 3)[pix] = _quantize(v)
-    if label:
-        out = draw_label(out, label, look.get("label_size", 36.0))
-    return out
+    return draw_overlays(out, look, legend)
 
 
 def _compose_rgb(bg, discs, star_layer):
@@ -304,26 +303,6 @@ def _compose_rgb(bg, discs, star_layer):
         st = np.asarray(star_layer, dtype=np.float64)
         v = v * (1 - st[..., 3:]) + st[..., :3] if st.shape[-1] == 4 else screen_blend(v, st)
     return _quantize(v)
-
-
-def draw_label(img, text, label_size=36.0):
-    """White text in the bottom right corner, label_size px high on a LABEL_REF_HEIGHT frame."""
-    from PIL import Image, ImageDraw, ImageFont
-
-    ny, nx, _ = img.shape
-    im = Image.fromarray(img)
-    dr = ImageDraw.Draw(im)
-    size = max(4, round(label_size * ny / LABEL_REF_HEIGHT))
-    try:
-        font = ImageFont.truetype("DejaVuSans.ttf", size)
-    except OSError:
-        try:
-            font = ImageFont.load_default(size)  # Pillow's embedded scalable font (Pillow >= 10.1, FreeType)
-        except (TypeError, ImportError, OSError):
-            font = ImageFont.load_default()  # fixed bitmap font, last resort
-    w = dr.textlength(text, font=font)
-    dr.text((nx - w - size, ny - 2 * size), text, fill=(255, 255, 255), font=font)
-    return np.asarray(im)
 
 
 def save_png(img, filename):

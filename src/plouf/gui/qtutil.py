@@ -16,6 +16,13 @@ def np_to_qimage(rgb):
     return QImage(rgb.data, w, h, 3 * w, QImage.Format.Format_RGB888).copy()
 
 
+def rgba_to_qimage(px):
+    """(h, w, 4) uint8 RGBA, alpha not premultiplied (render/overlays.py patches) -> QImage."""
+    px = np.ascontiguousarray(px, dtype=np.uint8)
+    h, w, _ = px.shape
+    return QImage(px.data, w, h, 4 * w, QImage.Format.Format_RGBA8888).copy()
+
+
 def rgb32_to_qimage(px):
     """(h, w) uint32 0xffRRGGBB pixels (compose.proxy_frame) -> QImage, no per-channel repacking."""
     px = np.ascontiguousarray(px, dtype=np.uint32)

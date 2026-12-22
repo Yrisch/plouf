@@ -86,9 +86,9 @@ timeline: fly around a dump, step through the dumps, follow a star or the gas, s
 | Ctrl+E | save the view as a PNG (width in the panel, the view's aspect) |
 
 All of them are also in the **Navigate** menu. The panel has the dump slider and
-play controls, the camera (fov, distance, axis views), tracking (what clicks pick, follow), the display (time label, grid,
+play controls, the camera (fov, distance, axis views), tracking (what clicks pick, follow), the display (grid,
 *render size*: the real render's size relative to the view, lower is faster), the
-layers (with their Σ ranges), the sinks (with the star exposure) and the image export. Like in the movie editor, the view shows
+layers (with their Σ ranges), the sinks (with the star exposure), the overlays (time label) and the image export. Like in the movie editor, the view shows
 the instant particle proxy while you move, then the real render when you stop.
 
 The view mode has its own camera and look, independent from the movie editor's (switching
@@ -103,7 +103,7 @@ trajectories.
 | right, **viewfinder** | what the camera sees. Instant particle proxy while you move, then the real render (shamrock or native; layers + stars + cores, same compositor as the movie) ~0.2 s after you stop. Moving again drops a render in progress, so it never slows the view down. |
 | **timeline** | keyframes (drag to retime, Shift+drag to stretch the segment before a key, right-click to delete), simulation dump track, playhead (click / drag to scrub). Stretched segments are drawn in orange with their factor. |
 | **camera inspector** | exact numbers for the camera at the playhead (position, target, up, fov, dump, ease); under it the **Tracking** panel (what clicks pick, Look at / Ride along / Stop). |
-| **movie & look** | duration, fps, output resolution, preview resolution, time label; the Layers box (a checkbox per layer and the sinks) and a panel per ticked layer (column layers: Σ range of the key, colormap, opacity, each with a *key* box; sinks: mode, star exposure and extinction of the key, star PSF on/off (off: the proxy dots), spikes, bright star glow, auto exposure, markers / cores). Both bottom panels scroll when they do not fit. |
+| **movie & look** | duration, fps, output resolution, preview resolution; the Layers box (a checkbox per layer and the sinks) and a panel per ticked layer (column layers: Σ range of the key, colormap, opacity, each with a *key* box; sinks: mode, star exposure and extinction of the key, star PSF on/off (off: the proxy dots), spikes, bright star glow, auto exposure, markers / cores); the Overlays box. Both bottom panels scroll when they do not fit. |
 
 Started without dumps (`./plouf`), plouf asks for them: select the dumps, or a
 camera path `.json`, which is opened in the movie editor with the dumps it lists.
@@ -395,8 +395,13 @@ camera stays level; only a roll (Q/E) changes it.
 
   The *sinks* checkbox of the Layers box (`show_sinks`) draws them or not (not drawn: still
   selectable and followable); the old mode `hidden` loads as that checkbox unticked.
-* time label (`time_label`): simulation time in the bottom right corner, `label_size` px
-  high on a 1080 px tall frame (default 36), scaled with the output height.
+* overlays (`overlays`), the marks written over the picture, in the renders and the instant
+  views; the *Overlays* box has a checkbox and the options of each: `show`, `size` (px on a
+  1080 px tall frame, scaled with the output height), `anchor` (`"top left"`, `"top"`, ...,
+  `"bottom right"`) and `opacity`:
+  * `time`: the simulation time (default: shown, 36 px, bottom right).
+
+  The options `time_label` and `label_size` of older path files are read as this overlay's.
 
 ### Rendering without shamrock
 
@@ -488,7 +493,7 @@ src/plouf/
                         instant views draw, per layer kind), proxycache.py
   kernels/              numba kernels: sph.py (SPH stamps), splat.py (proxy), image.py (colours), stars.py (PSF)
   scenes/               a dump rendered as columns: shamrock/ (through shamrock), native/ (plouf's own renderers)
-  render/               compose.py (gas, cores, labels), stars.py (star layer), proxy.py (instant views),
+  render/               compose.py (gas, cores), overlays.py (time label), legend.py, stars.py (star layer), proxy.py (instant views),
                         frame.py (full frame), server.py (the editor's render process)
   gui/                  app.py (main window, modes), viewmode (view mode), worldview, viewfinder, timeline, inspectors,
                         workers, keymaps, qtutil

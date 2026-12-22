@@ -175,6 +175,14 @@ DEFAULT_LAYER_LOOK = {
     "scale": "log",  # the colour range (clim) is log10 of the values ("log") or the values ("linear")
 }
 
+# options of the marks drawn over the picture (look["overlays"], render/overlays.py), by name
+DEFAULT_OVERLAYS = {
+    # size: height in px on a 1080 px tall frame (scaled with the frame height); anchor: overlays.ANCHORS
+    "time": {"show": True, "size": 36.0, "anchor": "bottom right", "opacity": 1.0},
+}
+# keys of looks from before the overlays -> (overlay, option)
+OLD_OVERLAY_KEYS = {"time_label": ("time", "show"), "label_size": ("time", "size")}
+
 DEFAULT_LOOK = {
     # layers of the dump drawn as column densities, by name (data/model.py), bottom first:
     # the first shown one is opaque, the next ones are blended over it (render/compose.py)
@@ -194,8 +202,7 @@ DEFAULT_LOOK = {
     "spike_angle": 0.0,
     "glow_gamma": 1.0,  # stars brighter than white: peak/white x drawn as x**glow_gamma (1: physical)  # degrees, counterclockwise on screen (0: along the frame axes)
     "auto_exposure": False,  # star exposure follows the brightest stars in view (+ the key exposure)
-    "time_label": True,
-    "label_size": 36.0,  # time label height in px on a 1080 px tall frame (scaled with the frame height)
+    "overlays": DEFAULT_OVERLAYS,
     "show_sinks": True,  # the sinks are drawn (not drawn: still selectable and followable)
     "sinks": DEFAULT_SINK_MODE,  # how sinks are drawn, see constants.SINK_MODES
     "star_max_racc_pc": STAR_MAX_RACC_PC,  # "cluster": sinks with a smaller accretion radius [pc] are stars
@@ -214,10 +221,15 @@ def normalize_look(look):
     A complete look (a new dict): defaults for the missing keys and layer options. The
     keys of looks from before the layers, "show_gas" and "cmap", are the gas layer's
     options: when present they are moved into look["layers"]["gas"] (so they also act as
-    aliases: dict(look, show_gas=False) hides the gas).
+    aliases: dict(look, show_gas=False) hides the gas). In the same way "time_label" and
+    "label_size" are options of the time overlay (OLD_OVERLAY_KEYS).
     """
     out = new_look()
-    out.update({k: copy.deepcopy(v) for k, v in look.items() if k not in ("show_gas", "cmap")})
+    out.update({k: copy.deepcopy(v) for k, v in look.items() if k not in ("show_gas", "cmap", *OLD_OVERLAY_KEYS)})
+    out["overlays"] = {name: {**opts, **out["overlays"].get(name, {})} for name, opts in DEFAULT_OVERLAYS.items()}
+    for key, (name, option) in OLD_OVERLAY_KEYS.items():
+        if key in look:
+            out["overlays"][name][option] = look[key]
     layers = out["layers"]
     if "show_gas" in look or "cmap" in look:
         gas = layers.setdefault("gas", {})

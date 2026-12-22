@@ -53,3 +53,7 @@ DEFAULT_SINK_MODE = "markers"
 # fraction of the frame's bright columns (99th percentile) see nothing (drawn empty), so
 # averages of nearly nothing (kernel tails, upsampling residue) do not show
 QUANTITY_EMPTY_BELOW = 1e-6
+
+# sizes on the picture (overlays, sink markers) are in px of a frame this tall, scaled with the
+# frame height: the same look at any resolution
+REF_HEIGHT = 1080

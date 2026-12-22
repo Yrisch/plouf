@@ -403,3 +403,17 @@ def test_old_files_get_their_colour_ranges_in_cgs():
     assert q.legacy_quantities == {"gas": "vx"} and q.keyframes[0].state.clim == (0.5, 3.0)
     migrate_quantity_ranges(q, lambda layer, name: (1, 0, -1))
     assert q.keyframes[0].state.clim == pytest.approx((0.5e5, 3.0e5))  # km/s -> cm/s
+
+
+def test_old_time_label_options_load_as_the_time_overlay(tmp_path):
+    from plouf.path.campath import DEFAULT_OVERLAYS, new_look
+
+    p = CameraPath.from_dict({"look": {"time_label": False, "label_size": 50.0}})
+    assert p.look["overlays"]["time"] == {**DEFAULT_OVERLAYS["time"], "show": False, "size": 50.0}
+    f = tmp_path / "p.json"
+    p.save(f)
+    q = CameraPath.load(f)
+    assert q.look["overlays"] == p.look["overlays"] and "time_label" not in q.look and "label_size" not in q.look
+    assert new_look()["overlays"] == DEFAULT_OVERLAYS  # the defaults are never shared, nor changed
+    q.look["overlays"]["time"]["size"] = 1.0
+    assert DEFAULT_OVERLAYS["time"]["size"] == 36.0

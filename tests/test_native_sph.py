@@ -252,7 +252,9 @@ def test_huge_particle_and_camera_inside_the_gas():
     assert math.isfinite(img.sum())
 
 
-def test_render_process_drops_stale_renders_but_not_exports(sim):
+def test_render_process_drops_stale_renders_but_not_exports(sim, tmp_path):
+    from PIL import Image
+
     from plouf.path.campath import DEFAULT_LOOK
     from plouf.render.server import server_main
 
@@ -265,15 +267,22 @@ def test_render_process_drops_stale_renders_but_not_exports(sim):
         st = CamState(pos=[0, -4, 1], target=[0, 0, 0], up=[0, 0, 1]).to_dict()
         base = {"cmd": "render", "dump": sim.dumps[0], "state": st, "nx": 32, "ny": 18, "look": dict(DEFAULT_LOOK)}
         conn.send({**base, "id": 1, "gen": 0})
-        conn.send({**base, "id": 2, "gen": 0, "keep": True})  # an export: always finished
+        conn.send({**base, "id": 2, "gen": 0, "save": str(tmp_path / "f.png")})  # an export: always finished
         got = {}
         while not {1, 2} <= got.keys():
             assert conn.poll(60), "no answer from the render process"
             m = conn.recv()
-            if "id" in m and m["type"] in ("frame", "cancelled", "error"):
+            if "id" in m and m["type"] in ("frame", "saved", "cancelled", "error"):
                 got[m["id"]] = m
         assert got[1]["type"] == "cancelled"
-        assert got[2]["type"] == "frame"
+        assert got[2]["type"] == "saved" and got[2]["file"] == str(tmp_path / "f.png")  # written by the render process
+        assert Image.open(tmp_path / "f.png").size == (32, 18)
+        conn.send({**base, "id": 3, "gen": 1})  # a preview: the same picture without the overlays (drawn by the editor)
+        while (m := conn.recv()).get("id") != 3:
+            pass
+        img = np.array(Image.open(tmp_path / "f.png"))
+        differ = (img != m["rgb"]).any(axis=2)
+        assert m["type"] == "frame" and differ[9:, 16:].any() and not differ[:9].any()  # the time label, bottom right
         conn.send({"cmd": "quit"})
         proc.join(30)
     finally:

@@ -62,7 +62,7 @@ from ..path.track.sinks import cache_path, split_sinks
 from ..path.track import PICK_PIXELS, is_sink, make_target, methods_for, pick_center, target_key, target_method
 from ..path.camera import ZNEAR, CamState, project, ray
 from ..path.campath import CameraPath, layer_look, layer_looks, make_orbit
-from ..render.compose import save_png
+from ..render.legend import Legend
 from ..render.proxy import splat_column
 from ..render.stars import StarLight, star_exposure
 from ..scenes import ENGINES, drawable_kinds
@@ -133,7 +133,6 @@ class Editor(QtWidgets.QMainWindow):
         self.preview_info = {}
         self.preview_key = None
         self.pending = {}
-        self.exports = {}
         self.playing = False
         self._play_stop = None  # time where play_to_next_key stops
         self.movie_proc = None
@@ -158,6 +157,7 @@ class Editor(QtWidgets.QMainWindow):
         self.render_client = RenderClient(args.sycl, args.sample, getattr(args, "engine", None) or "auto")
         self.render_client.loaded.connect(self.on_loaded)
         self.render_client.frame.connect(self.on_frame)
+        self.render_client.saved.connect(self.on_saved)
         self.render_client.error.connect(self.on_error)
         self.render_client.status.connect(lambda m: self.statusBar().showMessage(m, 5000))
 
@@ -699,6 +699,21 @@ class Editor(QtWidgets.QMainWindow):
     def units(self):
         """The display units, the path's (shared by both modes): only for showing numbers."""
         return normalize_units(self.path.look.get("units"))
+
+    def dump_time_text(self, i, digits=2):
+        """ "t = 5.24 Myr": dump i's time in the display units, None if not known yet."""
+        tr, code = self.path.tracks, self.code_units()
+        if tr is not None and i < tr.ndump and code is not None:
+            return time_label(tr.time[i], code, self.units, digits)
+        m, dumps = self.meta, self.path.dumps
+        if m and dumps and m["path"] == dumps[i]:
+            return time_label(m["time"], m["units"], self.units, digits)
+        return None
+
+    def legend(self, state):
+        """What the overlays of the instant views write for a camera (as FrameRenderer.render's)."""
+        i = self.path.dump_index(state)
+        return Legend(time=None if i is None else self.dump_time_text(i))
 
     def length_text(self, x, digits=4):
         """ "1.52 pc": a length in code units in the display length unit."""
@@ -1280,12 +1295,6 @@ class Editor(QtWidgets.QMainWindow):
         self.refresh_all()
 
     def on_frame(self, msg):
-        if msg.get("keep"):
-            fname = self.exports.pop(msg["id"], None)
-            if fname:
-                save_png(msg["rgb"], fname)
-                self.statusBar().showMessage(f"saved {fname} ({msg['info'].get('total', 0):.1f} s)", 8000)
-            return
         key = self.pending.pop(msg["id"], None)
         if key is None:
             return
@@ -1302,18 +1311,20 @@ class Editor(QtWidgets.QMainWindow):
         self.statusBar().showMessage("render error: " + msg["msg"].strip().splitlines()[-1], 15000)
 
     def export_frame(self):
-        if not self.path.dumps:
-            return
-        fname, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Export frame", f"frame_{int(round(self.t * self.path.fps)):05d}.png", "PNG (*.png)")
+        if self.path.dumps:
+            name = f"frame_{int(round(self.t * self.path.fps)):05d}.png"
+            self.export_image("Export frame", name, self, self.path.dump_path(self.live), self.path.look, *self.path.resolution)
+
+    def export_image(self, title, name, owner, dump, look, nx, ny):
+        """Ask for a file name and have the render process write the view of owner (a mode: its live camera, exposure) there."""
+        fname, _ = QtWidgets.QFileDialog.getSaveFileName(self, title, name, "PNG (*.png)")
         if not fname:
             return
-        nx, ny = self.path.resolution
-        rid = self.render_client.request(
-            self.live, self.path.dump_path(self.live), nx, ny, self.path.look, keep=True, exposure=self.live_exposure(nx, ny),
-            fmt=self.dump_format(),
-        )
-        self.exports[rid] = fname
-        self.statusBar().showMessage(f"rendering {nx}×{ny} frame…")
+        self.render_client.request(owner.live, dump, nx, ny, look, save=fname, exposure=owner.live_exposure(nx, ny), fmt=self.dump_format())
+        self.statusBar().showMessage(f"rendering {nx}×{ny} image…")
+
+    def on_saved(self, msg):
+        self.statusBar().showMessage(f"saved {msg['file']} ({msg['info'].get('total', 0):.1f} s)", 8000)
 
     # ------------------------------------------------------------------ files
 

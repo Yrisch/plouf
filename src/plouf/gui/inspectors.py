@@ -16,7 +16,8 @@ from ..constants import SINK_MODES
 from ..data.quantities import label as range_label
 from ..path.camera import cmap_weights
 from ..path.track import METHODS
-from ..path.campath import DEFAULT_LAYER_LOOK, layer_at, layer_look
+from ..path.campath import DEFAULT_LAYER_LOOK, DEFAULT_OVERLAYS, layer_at, layer_look
+from ..render.overlays import ANCHORS
 
 RESOLUTIONS = {
     "1280x720 (720p)": (1280, 720),
@@ -721,8 +722,65 @@ class CameraInspector(QtWidgets.QGroupBox):
         self.ed.commit()
 
 
+class OverlaysBox(QtWidgets.QGroupBox):
+    """
+    The marks drawn over the picture (render/overlays.py), in a look: a checkbox per overlay and,
+    ticked, its options. Shared by the movie editor and the view mode; they edit get_look() (the
+    owner may have replaced it since set_look) and call on_edit().
+    """
+
+    NAMES = {"time": ("time", "the simulation time")}  # overlay -> (checkbox text, tip)
+
+    def __init__(self, on_edit, get_look):
+        super().__init__("Overlays")
+        self._updating = False
+        self.on_edit, self.get_look = on_edit, get_look
+        self.setToolTip("what is written over the picture, in the renders and the instant views")
+        lay = QtWidgets.QVBoxLayout(self)
+        self.rows = {}  # overlay -> {"show", "size", "anchor", "opacity", "body" (the options, shown when it is ticked)}
+        for name in DEFAULT_OVERLAYS:
+            text, tip = self.NAMES[name]
+            show = QtWidgets.QCheckBox(text)
+            show.setToolTip(tip)
+            size, opacity = dspin(4, 400, 0, 2, " px"), dspin(0.0, 1.0, 2, 0.05)
+            size.setToolTip("height in pixels of a 1080 px tall frame (scaled with the output height)")
+            anchor = QtWidgets.QComboBox()
+            anchor.addItems(ANCHORS)
+            body = QtWidgets.QWidget()
+            form = QtWidgets.QFormLayout(body)
+            form.setContentsMargins(16, 0, 0, 0)
+            form.addRow("size", size)
+            form.addRow("position", anchor)
+            form.addRow("opacity", opacity)
+            lay.addWidget(show)
+            lay.addWidget(body)
+            self.rows[name] = {"show": show, "size": size, "anchor": anchor, "opacity": opacity, "body": body}
+            show.toggled.connect(lambda x, n=name: self._edit(n, "show", x))
+            size.valueChanged.connect(lambda x, n=name: self._edit(n, "size", x))
+            anchor.currentTextChanged.connect(lambda x, n=name: self._edit(n, "anchor", x))
+            opacity.valueChanged.connect(lambda x, n=name: self._edit(n, "opacity", x))
+
+    def set_look(self, look):
+        self._updating = True
+        for name, r in self.rows.items():
+            opts = look["overlays"][name]
+            r["show"].setChecked(bool(opts["show"]))
+            r["size"].setValue(opts["size"])
+            r["anchor"].setCurrentText(opts["anchor"])
+            r["opacity"].setValue(opts["opacity"])
+            r["body"].setVisible(bool(opts["show"]))
+        self._updating = False
+
+    def _edit(self, name, option, value):
+        if self._updating:
+            return
+        self.get_look()["overlays"][name][option] = value
+        self.rows[name]["body"].setVisible(self.rows[name]["show"].isChecked())
+        self.on_edit()
+
+
 class MovieInspector(QtWidgets.QWidget):
-    """The movie editor's right panel: the movie (duration, fps, sizes, label), then what is drawn (LookPanels)."""
+    """The movie editor's right panel: the movie (duration, fps, sizes), then what is drawn (LookPanels, OverlaysBox)."""
 
     def __init__(self, ed):
         super().__init__()
@@ -741,24 +799,16 @@ class MovieInspector(QtWidgets.QWidget):
                                                         keyed=True, auto_clim=ed.auto_clim, first_shown=ed.first_shown,
                                                         set_quantity=ed.set_quantity, display=ed.layer_display,
                                                         lengths=ed.length_factors)  # fmt: skip
-        self.label = dspin(4, 400, 0, 2, " px")
-        self.label.setToolTip("time label height in pixels of a 1080 px tall frame (scaled with the output height)")
+        self.overlays = OverlaysBox(self._edited, lambda: ed.path.look)
         self.sink_look = self.look_panels.sink_look
         # shortcuts to the sink controls
         sl = self.sink_look
         self.sinks, self.star_racc, self.core_r = sl.mode, sl.thr, sl.radius
         self.psf, self.spike, self.glow = sl.psf, sl.spike, sl.glow
-        self.checks = {}
-        crow = QtWidgets.QHBoxLayout()
-        c = self.checks["time_label"] = QtWidgets.QCheckBox("time label")
-        c.toggled.connect(self._edited)
-        crow.addWidget(c)
+        self.checks = sl.checks
         self.grid = QtWidgets.QCheckBox("thirds grid")
         self.grid.toggled.connect(self._grid)
-        crow.addWidget(self.grid)
-        crow.addStretch(1)
-        self.checks.update(sl.checks)
-        for w in (self.duration, self.fps, self.label):
+        for w in (self.duration, self.fps):
             w.valueChanged.connect(self._edited)
         for w in (self.res, self.prev):
             w.currentIndexChanged.connect(self._edited)
@@ -766,10 +816,10 @@ class MovieInspector(QtWidgets.QWidget):
         lay.addRow("fps", self.fps)
         lay.addRow("output", self.res)
         lay.addRow("preview width", self.prev)
-        lay.addRow("time label size", self.label)
-        lay.addRow(crow)
+        lay.addRow(self.grid)
         outer.addWidget(box)
         outer.addWidget(self.look_panels)
+        outer.addWidget(self.overlays)
         outer.addStretch(1)
         self._updating = False
 
@@ -792,9 +842,7 @@ class MovieInspector(QtWidgets.QWidget):
             names = [name]
         self.res.setCurrentText(names[0])
         self.prev.setCurrentText(str(ed.preview_width))
-        self.label.setValue(path.look["label_size"])
-        self.checks["time_label"].setChecked(bool(path.look["time_label"]))
-        self.label.setEnabled(path.look["time_label"])
+        self.overlays.set_look(path.look)
         self.core_r.setSpecialValueText(ed.disc_radius_hint(path.look))
         self._updating = False
         self.refresh_state()
@@ -823,10 +871,7 @@ class MovieInspector(QtWidgets.QWidget):
         path.fps = self.fps.value()
         path.resolution = RESOLUTIONS[self.res.currentText()]
         ed.preview_width = int(self.prev.currentText())
-        path.look["label_size"] = self.label.value()
-        path.look["time_label"] = self.checks["time_label"].isChecked()
         self.core_r.setSpecialValueText(ed.disc_radius_hint(path.look))
-        self.label.setEnabled(path.look["time_label"])
         path.invalidate()
         ed.path_edited()
         ed.commit()

@@ -30,6 +30,7 @@ class StubRenderClient(QtCore.QObject):
 
     loaded = pyqtSignal(object)
     frame = pyqtSignal(object)
+    saved = pyqtSignal(object)
     error = pyqtSignal(object)
     status = pyqtSignal(str)
     cancelled = pyqtSignal(object)
@@ -42,8 +43,8 @@ class StubRenderClient(QtCore.QObject):
         self.tracks_path = None
         self.name = "stub"
 
-    def request(self, state, dump, nx, ny, look, keep=False, exposure=None, fmt=None):
-        self.requests.append(dict(state=state.to_dict(), dump=dump, nx=nx, ny=ny, look=dict(look), keep=keep, exposure=exposure,
+    def request(self, state, dump, nx, ny, look, save=None, exposure=None, fmt=None):
+        self.requests.append(dict(state=state.to_dict(), dump=dump, nx=nx, ny=ny, look=dict(look), save=save, exposure=exposure,
                                   fmt=fmt))  # fmt: skip
         return len(self.requests)
 
@@ -52,7 +53,11 @@ class StubRenderClient(QtCore.QObject):
         r = self.requests[i]
         rid = len(self.requests) + i + 1 if i < 0 else i + 1
         rgb = np.zeros((r["ny"], r["nx"], 3), np.uint8)
-        self.frame.emit({"id": rid, "rgb": rgb, "info": {"total": 0.1, "engine": "stub"}, "keep": r["keep"]})
+        info = {"total": 0.1, "engine": "stub"}
+        if r["save"]:
+            self.saved.emit({"id": rid, "file": r["save"], "info": info})  # (written by the render process: test_native_sph.py)
+        else:
+            self.frame.emit({"id": rid, "rgb": rgb, "info": info})
 
     def cancel(self):
         self.cancels += 1
@@ -230,10 +235,41 @@ def test_movie_panel_edits_the_look(editor):
     assert editor.path.look["spike_angle"] == 22.5
     editor.movie_insp.glow.setValue(0.4)
     assert editor.path.look["glow_gamma"] == 0.4
-    editor.movie_insp.label.setValue(60)
-    assert editor.path.look["label_size"] == 60
-    editor.movie_insp.checks["time_label"].setChecked(False)
-    assert not editor.movie_insp.label.isEnabled()
+
+
+def test_overlays_box_edits_the_look_in_both_modes(qapp, viewer):
+    """The same box in both modes, each on its own look; the instant views draw what it says."""
+    ed = viewer.ed
+    for box, look in ((viewer.panel.overlays, lambda: viewer.look), (ed.movie_insp.overlays, lambda: ed.path.look)):
+        r = box.rows["time"]
+        r["size"].setValue(60)
+        r["anchor"].setCurrentText("top left")
+        r["opacity"].setValue(0.5)
+        assert look()["overlays"]["time"] == {"show": True, "size": 60, "anchor": "top left", "opacity": 0.5}
+        r["show"].setChecked(False)
+        assert look()["overlays"]["time"]["show"] is False and r["body"].isHidden()
+    cv = viewer.canvas
+    viewer.preview_key = None  # the proxy is shown, not a render
+    assert wait(qapp, lambda: cv.proxy_image() is not None)
+    cv.grab()
+    assert cv._overlays[1] == []
+    viewer.panel.overlays.rows["time"]["show"].setChecked(True)
+    cv.grab()
+    assert len(cv._overlays[1]) == 1
+    drawn = cv._overlays[1]
+    viewer.live.fov *= 1.1
+    viewer.live_changed()
+    cv.grab()
+    assert cv._overlays[1] is drawn  # not drawn again for a camera move
+    assert ed.legend(viewer.live).time == viewer.dump_time_text(0, 2)
+
+
+def test_movie_export_goes_through_the_render_process(editor, tmp_path, monkeypatch):
+    f = str(tmp_path / "frame.png")
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: (f, "")))
+    editor.export_frame()
+    r = editor.render_client.requests[-1]
+    assert r["save"] == f and (r["nx"], r["ny"]) == tuple(editor.path.resolution)
 
 
 def test_up_buttons_set_up_exactly(editor):
@@ -423,7 +459,7 @@ def test_view_renders_and_saves_images(qapp, viewer, sim, tmp_path, monkeypatch)
     viewer.step_dump(2)
     viewer.request_refine()
     r = be.requests[-1]
-    assert r["dump"] == sim.dumps[2] and r["fmt"] == "phantom" and not r["keep"]
+    assert r["dump"] == sim.dumps[2] and r["fmt"] == "phantom" and r["save"] is None
     assert r["nx"] == int(viewer.canvas.width() * viewer.render_scale)
     be.answer()
     assert viewer.preview_valid()
@@ -435,9 +471,9 @@ def test_view_renders_and_saves_images(qapp, viewer, sim, tmp_path, monkeypatch)
     viewer.panel.width.setValue(320)
     viewer.actions["save_image"].trigger()
     r = be.requests[-1]
-    assert r["keep"] and r["nx"] == 320 and r["ny"] == round(320 / viewer.aspect())
+    assert r["save"] == f and r["nx"] == 320 and r["ny"] == round(320 / viewer.aspect())
     be.answer()
-    assert os.path.exists(f)
+    assert f in viewer.ed.statusBar().currentMessage()
 
 
 def test_opening_a_path_switches_to_the_movie_editor(viewer, sim, tmp_path):
@@ -573,6 +609,7 @@ def test_proxy_stars_are_drawn_with_the_gas_not_ahead_of_it(qapp, viewer):
     cv = viewer.canvas
     viewer.set_dump(3)  # every sink alive
     viewer.look.update(sinks="stars", show_gas=False, show_cores=False)  # only the stars, on black
+    viewer.look["overlays"]["time"]["show"] = False
     viewer.live.exposure = 3.0  # bright dots
     viewer.live_changed()
     assert wait(qapp, lambda: viewer.proxy_path == viewer.dump_path() and cv.proxy_ready())

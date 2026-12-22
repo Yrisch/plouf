@@ -28,11 +28,9 @@ from PyQt6.QtGui import QColor
 from ..path.track import is_sink, target_method
 from ..path.camera import CamState, normalize
 from ..path.campath import layer_look, layer_looks, new_look
-from ..render.compose import save_png
 from ..data.quantities import default_scale
-from ..data.units import time_label
 from ..render.proxy import sample_cgs, splat_layer
-from .inspectors import LookPanels, TrackingPanel, dspin
+from .inspectors import LookPanels, OverlaysBox, TrackingPanel, dspin
 from .keymaps import keymap_hint, view_shortcuts
 from .qtutil import np_to_qimage
 from .viewfinder import Viewfinder
@@ -239,7 +237,6 @@ class ViewMode(QtWidgets.QWidget):
         self.preview_info = {}
         self.preview_key = None
         self.pending = {}
-        self.exports = {}
         self.render_scale = 0.5
         self.export_width = 1920
         self.playing = False
@@ -412,14 +409,10 @@ class ViewMode(QtWidgets.QWidget):
         return self.dumps[self.dump_index()] if self.dumps else None
 
     def dump_time_text(self, i, digits=3):
-        """ "t = 5.240 Myr": dump i's time in the display units, None if not known yet."""
-        tr, code = self.ed.path.tracks, self.ed.code_units()
-        if tr is not None and i < tr.ndump and code is not None:
-            return time_label(tr.time[i], code, self.ed.units, digits)
-        m = self.ed.meta
-        if m and self.dumps and m["path"] == self.dumps[i]:
-            return time_label(m["time"], m["units"], self.ed.units, digits)
-        return None
+        return self.ed.dump_time_text(i, digits)
+
+    def legend(self, state):
+        return self.ed.legend(state)
 
     def info_text(self):
         if not self.dumps:
@@ -666,12 +659,6 @@ class ViewMode(QtWidgets.QWidget):
         self.canvas.update()
 
     def on_frame(self, msg):
-        if msg.get("keep"):
-            fname = self.exports.pop(msg["id"], None)
-            if fname:
-                save_png(msg["rgb"], fname)
-                self.ed.statusBar().showMessage(f"saved {fname} ({msg['info'].get('total', 0):.1f} s)", 8000)
-            return
         key = self.pending.pop(msg["id"], None)
         if key is None:
             return
@@ -684,22 +671,13 @@ class ViewMode(QtWidgets.QWidget):
 
     def on_error(self, msg):
         self.pending.pop(msg.get("id"), None)
-        self.exports.pop(msg.get("id"), None)
 
     def save_image(self):
         if not self.dumps:
             return
         name = os.path.splitext(os.path.basename(self.dump_path()))[0]
-        fname, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save image", f"{name}.png", "PNG (*.png)")
-        if not fname:
-            return
         nx = int(self.export_width)
-        ny = max(1, int(round(nx / self.aspect())))
-        rid = self.render_client.request(
-            self.live, self.dump_path(), nx, ny, self.look, keep=True, exposure=self.live_exposure(nx, ny), fmt=self.ed.dump_format()
-        )
-        self.exports[rid] = fname
-        self.ed.statusBar().showMessage(f"rendering {nx}×{ny} image…")
+        self.ed.export_image("Save image", f"{name}.png", self, self.dump_path(), self.look, nx, max(1, int(round(nx / self.aspect()))))
 
     # ------------------------------------------------------------------ mode switch
 
@@ -795,15 +773,9 @@ class ViewPanel(QtWidgets.QWidget):
         # -- display
         g = QtWidgets.QGroupBox("Display")
         form = QtWidgets.QFormLayout(g)
-        self.checks = {}
-        row = QtWidgets.QHBoxLayout()
-        c = self.checks["time_label"] = QtWidgets.QCheckBox("time label")
-        c.toggled.connect(self._look_edited)
-        row.addWidget(c)
         self.grid = QtWidgets.QCheckBox("thirds grid")
         self.grid.toggled.connect(lambda on: None if self._updating else vm.toggle_grid())
-        row.addWidget(self.grid)
-        form.addRow(row)
+        form.addRow(self.grid)
         self.scale = QtWidgets.QComboBox()
         self.scale.addItems(list(RENDER_SCALES))
         self.scale.setToolTip("size of the real render relative to the view (lower: faster)")
@@ -821,6 +793,8 @@ class ViewPanel(QtWidgets.QWidget):
         self.expo = self.look_panels.expo
         self.scale.currentIndexChanged.connect(self._look_edited)
         lay.addWidget(self.look_panels)
+        self.overlays = OverlaysBox(self._look_edited, lambda: vm.look)
+        lay.addWidget(self.overlays)
 
         # -- image
         g = QtWidgets.QGroupBox("Image")
@@ -864,8 +838,7 @@ class ViewPanel(QtWidgets.QWidget):
         self.dist.setValue(st.distance)
         self.look_panels.set_layers(vm.ed.dump_layers(), vm.ed.dump_quantities())
         self.look_panels.set_look(vm.look, st)
-        for k, c in self.checks.items():
-            c.setChecked(bool(vm.look[k]))
+        self.overlays.set_look(vm.look)
         self.sink_look.radius.setSpecialValueText(vm.ed.disc_radius_hint(vm.look))
         self.grid.setChecked(vm.canvas.show_grid)
         self.scale.setCurrentText(next(k for k, v in RENDER_SCALES.items() if v == vm.render_scale))
@@ -897,8 +870,6 @@ class ViewPanel(QtWidgets.QWidget):
             return
         vm = self.vm
         self.look_panels.set_look(vm.look, vm.live)  # the panels of the ticked layers, the controls of the sink mode
-        for k, c in self.checks.items():
-            vm.look[k] = c.isChecked()
         self.sink_look.radius.setSpecialValueText(vm.ed.disc_radius_hint(vm.look))
         vm.render_scale = RENDER_SCALES[self.scale.currentText()]
         vm.ed.update_proxy()  # a layer ticked: its previews are read too

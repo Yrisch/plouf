@@ -64,12 +64,14 @@ src/plouf/
 | `scenes/__init__.py` | the scene interface (docstring), `ENGINES`, `SCENES` registry (engine, kind) → class, `resolve_engine`, `make_scene` → `LayerScenes` (a scene per layer drawn, by its kind; the gas one is the main scene: time, units, sinks, extinction; `main_only` engines leave other layers to native), `Cancelled`, `alive_sinks` | data |
 | `scenes/shamrock/` | `init_shamrock` (the only `import shamrock`, lazy); `sph.py`: `ShamrockSPHScene` (Phantom dump in a shamrock SPH model) | shamrock, path, scenes |
 | `scenes/native/sph.py` | `column_render`, `column_to_points`, `NativeSPHScene` | kernels, path, data, scenes |
-| `render/compose.py` | colormaps, `gas_index`, sink discs (`disc_cover`, `sink_discs`), label, `compose` (exact; one layer: the uint8 / `shade` paths, several: `blend_layers` in float64), `save_png` | kernels, path |
+| `render/legend.py` | `Legend`: what a frame says beside its picture (the time), plain data | — |
+| `render/overlays.py` | the marks over the picture: `OVERLAYS` (name → function giving a `Mark`), `patches` (placed RGBA images, for `compose` and the viewfinder), `draw_overlays` | path, legend, Pillow |
+| `render/compose.py` | colormaps, `gas_index`, sink discs (`disc_cover`, `sink_discs`), `compose` (exact; one layer: the uint8 / `shade` paths, several: `blend_layers` in float64), `save_png` | kernels, path |
 | `render/proxy.py` | instant views only: `splat_column`, `splat_sph`, float-bits colour tables (`gas_index_fast`, `lut32`), `proxy_frame` | kernels, path, compose |
 | `render/stars.py` | `StarLight` (photometry, PSF look constants, stretch, dots, auto exposure), `star_exposure` | kernels, path |
 | `render/frame.py` | `FrameRenderer`: scene column + sinks + stars + `compose` | render, data |
 | `render/server.py` | `server_main` (the editor's render process) | scenes, render, data |
-| `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `viewmode` (`ViewMode`, `ViewCanvas`, `ViewPanel`), `worldview`, `viewfinder`, `timeline`, `inspectors` (panels, dialogs; `TrackingPanel`: the method clicks pick targets with, a group's radius, Look at / Ride along / Stop, both modes; `LookPanels`: the Layers box and a panel per ticked layer, the sinks' being `SinkLook`, shared by both modes; `Editor.dump_layers` gives the layer rows), `workers` (render process client `RenderClient`, tracks thread, `LatestWorker` for the proxy), `keymaps`, `qtutil` | everything (of `scenes/`: `ENGINES` and `drawable_kinds` only, never a scene) |
+| `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `viewmode` (`ViewMode`, `ViewCanvas`, `ViewPanel`), `worldview`, `viewfinder`, `timeline`, `inspectors` (panels, dialogs; `TrackingPanel`: the method clicks pick targets with, a group's radius, Look at / Ride along / Stop, both modes; `LookPanels`: the Layers box and a panel per ticked layer, the sinks' being `SinkLook`, shared by both modes; `OverlaysBox`: the overlays' options, shared by both modes; `Editor.dump_layers` gives the layer rows), `workers` (render process client `RenderClient`, tracks thread, `LatestWorker` for the proxy), `keymaps`, `qtutil` | everything (of `scenes/`: `ENGINES` and `drawable_kinds` only, never a scene) |
 | `render_movie.py` | batch renderer | path, data, scenes, render |
 
 Imports inside the package are relative. Dependency rules:
@@ -91,11 +93,12 @@ Imports inside the package are relative. Dependency rules:
   `multiprocessing` *spawn* process (`render.server.server_main`) talking over a `Pipe`.
   Requests are dicts (`{"cmd": "render"|"tracks"|"quit", ...}`, renders carry the dump
   `format`); the server drains the pipe and only serves the latest render request (stale
-  ones are dropped, except `keep` exports), and first replies `{"type": "engine", "name"}`.
+  ones are dropped, except the exports, `"save"`: the process writes their file itself and
+  replies `saved`; both modes ask for them through `Editor.export_image`), and first replies `{"type": "engine", "name"}`.
   A render in progress is cancelled when the view it is for is gone: `Viewfinder`
   (`_drop_stale_render`, at paint) calls `RenderClient.cancel()`, which bumps a shared
   generation counter; the server's `check()` (between steps, and between chunks of
-  particles in the native renderer) raises `Cancelled` for older non-`keep` requests and replies
+  particles in the native renderer) raises `Cancelled` for older requests (not the exports) and replies
   `{"type": "cancelled", "id"}`. The process runs at `RENDER_NICE`. Never import or call
   shamrock in the GUI process.
 * **Modes**: `Editor` holds a `QStackedWidget` with the view mode (`ViewMode`) and the
@@ -274,9 +277,21 @@ Imports inside the package are relative. Dependency rules:
    `radius_pc`) stay so. Path files are version 2; version 1 ranges (M☉/pc², the old
    display units) are converted at load (`campath._ranges_to_cgs`, quantities once their
    dimensions are known: `units.migrate_quantity_ranges`).
+22. **Overlays are drawn once, at the output's resolution**: by `compose` in exports and
+   movies, by the viewfinder on screen (`Viewfinder._paint_overlays`, over the proxy and the
+   preview renders, which come without them: `FrameRenderer.render(overlays=False)`), both
+   from `overlays.patches`. They write what the `Legend` says, never compute it; the editor's
+   (`Editor.legend`) must say the same as `FrameRenderer.render`'s. Sizes are in px of a
+   `REF_HEIGHT` tall frame. Old looks (`time_label`, `label_size`) are read as the time
+   overlay's options (`OLD_OVERLAY_KEYS`).
 
 ## Extending
 
+* **New overlay**: a function in `render/overlays.py` returning a `Mark` (its box and how to
+  paint it), registered in `OVERLAYS`; its default options in `campath.DEFAULT_OVERLAYS`; its
+  name in `inspectors.OverlaysBox.NAMES`. What it writes goes in `Legend`, filled by
+  `FrameRenderer.render` and `Editor.legend`. Placing, opacity, blending, the instant views
+  and the panel need nothing more.
 * **Heavy loop**: a per particle / pixel / star loop goes in `kernels/<domain>.py` as an
   `@njit(nogil=True, cache=True)` function (`parallel=True` only for render-sized work
   off the GUI thread), behind a plain Python wrapper that converts the arguments; it takes

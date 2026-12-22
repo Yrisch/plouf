@@ -19,12 +19,13 @@ from ..path.camera import ZNEAR
 from ..path.campath import layer_looks
 from ..data.units import time_label
 from .compose import compose, sinks_in_slice
+from .legend import Legend
 from .stars import StarLight
 
 
 class FrameRenderer:
     """
-    Full frame (layers + cores + stars + label) from the scenes of a dump (scenes.LayerScenes,
+    Full frame (layers + cores + stars + overlays) from the scenes of a dump (scenes.LayerScenes,
     or a single scene: then the gas only), shared by the render process and the batch renderer.
     """
 
@@ -57,10 +58,11 @@ class FrameRenderer:
             self._lum_cache = (key, self.starlight.luminosities(star_mass)[0])
         return self._lum_cache[1]
 
-    def render(self, state, nx, ny, look, timings=None, exposure=None, check=None):
+    def render(self, state, nx, ny, look, timings=None, exposure=None, check=None, overlays=True):
         """
         exposure: star exposure to use instead of state.exposure (auto exposure), dex.
         check: called now and then, raises Cancelled to drop the render (see server_main).
+        overlays: False leaves them out (the editor's previews: it draws them itself, sharp on screen).
         """
         timings = {} if timings is None else timings
         sc = self.scene
@@ -102,5 +104,5 @@ class FrameRenderer:
             star_layer = self.starlight.render(state, pos, lum, sig, nx, ny, look, sc.pc_per_unit, exposure)
             timings["stars"] = time.perf_counter() - t0
 
-        label = time_label(sc.time, sc.code_units, look.get("units")) if look.get("time_label", True) else None
-        return compose(planes, state, look, sinks, star_layer, label, shape=(ny, nx))
+        legend = Legend(time=time_label(sc.time, sc.code_units, look.get("units"))) if overlays else None
+        return compose(planes, state, look, sinks, star_layer, legend, shape=(ny, nx))
