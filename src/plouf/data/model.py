@@ -43,7 +43,6 @@ from dataclasses import dataclass, field
 
 from ..constants import MAIN_LAYER
 
-KINDS = ("sph", "particles", "amr", "points", "unknown")
 MATTER = ("sph", "particles", "amr")  # the distributions of matter plouf can draw: the main layer is one
 STANDARD = ("pos", "size", "alive", "id", "mass", "vel", "density")
 

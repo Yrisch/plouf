@@ -74,7 +74,7 @@ class DumpReader:
         d = self.open(path)
         gas = d.main
         if gas is None:
-            raise ValueError(f"{path}: no gas layer (layers: {', '.join(d.layers)})")
+            raise ValueError(f"{path}: no matter plouf can draw (layers: {', '.join(d.layers)})")
         q = gas.get("pos", "size", "alive", "id", "mass")
         out = {"time": d.time, **{k: d.units[k] for k in ("udist", "umass", "utime")}}
         out.update(pos=q["pos"], h=q["size"], alive=q["alive"], ids=q["id"], mass=q["mass"])

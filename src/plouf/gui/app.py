@@ -8,7 +8,7 @@ plouf main window, two modes (Mode menu, Ctrl+1 / Ctrl+2):
 
 * View / navigate (gui/viewmode.py, the default): explore the dumps with a free camera.
 * Movie editor (with --path, or when a camera path is opened): build a keyframed 3D
-  camera path through a Phantom simulation and preview it with column density renders
+  camera path through a simulation and preview it with column density renders
   (shamrock, or the numpy SPH renderer without it).
 
     ./plouf [dumps ...] [--path path.json] [--sycl 0:0] [--engine auto|shamrock|native]

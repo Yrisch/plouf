@@ -5,8 +5,8 @@ Guidance for AI coding agents (and humans) changing this code. User-facing docs 
 
 plouf explores simulation dumps (view mode, the default) and builds camera paths
 through them in a Qt editor (movie editor), rendered into movies. Today the data are
-Phantom SPH dumps and RAMSES outputs, but **SPH is one paradigm
-of many**: AMR grids or moving meshes must be able to slot in (see "Adding a data paradigm"). Column densities come from a *scene*
+Phantom dumps (SPH) and RAMSES outputs (AMR cells, dark matter, stars); **no paradigm is
+special**: others, as moving meshes, must be able to slot in (see "Adding a data paradigm"). Column densities come from a *scene*
 (`scenes/`), rendered by an *engine*: shamrock (python module `shamrock`, from
 `<shamrock build>/pysham`) or plouf's own native renderers (numba). Python: numpy,
 scipy, numba, matplotlib, Pillow, PyQt6, optionally shamrock; pytest for the tests.
