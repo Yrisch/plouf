@@ -226,23 +226,23 @@ def test_axis_gizmo_reorients_the_world_view(qapp, editor):
 
 
 def test_movie_panel_edits_the_look(editor):
-    editor.movie_insp.checks["star_psf"].setChecked(False)
-    editor.movie_insp.checks["auto_exposure"].setChecked(True)
+    editor.panel.sink_look.checks["star_psf"].setChecked(False)
+    editor.panel.sink_look.checks["auto_exposure"].setChecked(True)
     assert editor.path.look["star_psf"] is False and editor.path.look["auto_exposure"] is True
     editor.request_refine()
     assert editor.render_client.requests[-1]["look"]["star_psf"] is False
-    assert not editor.movie_insp.spike.isEnabled()  # spikes are part of the PSF
-    editor.movie_insp.checks["star_psf"].setChecked(True)
-    editor.movie_insp.spike.setValue(22.5)
+    assert not editor.panel.sink_look.spike.isEnabled()  # spikes are part of the PSF
+    editor.panel.sink_look.checks["star_psf"].setChecked(True)
+    editor.panel.sink_look.spike.setValue(22.5)
     assert editor.path.look["spike_angle"] == 22.5
-    editor.movie_insp.glow.setValue(0.4)
+    editor.panel.sink_look.glow.setValue(0.4)
     assert editor.path.look["glow_gamma"] == 0.4
 
 
 def test_overlays_box_edits_the_look_in_both_modes(qapp, viewer):
     """The same box in both modes, each on its own look; the instant views draw what it says."""
     ed = viewer.ed
-    for box, look in ((viewer.panel.overlays, lambda: viewer.look), (ed.movie_insp.overlays, lambda: ed.path.look)):
+    for box, look in ((viewer.panel.overlays, lambda: viewer.look), (ed.panel.overlays, lambda: ed.path.look)):
         r = box.rows["time"]
         r["size"].setValue(60)
         r["anchor"].setCurrentText("top left")
@@ -293,9 +293,9 @@ def test_watermark_signs_the_new_looks(qapp, viewer, tmp_path):
     # an older path: unticked; ticking it signs it
     ed.path.look["overlays"]["watermark"].update(show=False, text="")
     settings.clear()
-    ed.movie_insp.refresh()
-    ed.movie_insp.overlays.rows["watermark"]["show"].setChecked(True)
-    assert ed.path.look["overlays"]["watermark"]["text"] == "A. Tester" == ed.movie_insp.overlays.text.text()
+    ed.panel.refresh()
+    ed.panel.overlays.rows["watermark"]["show"].setChecked(True)
+    assert ed.path.look["overlays"]["watermark"]["text"] == "A. Tester" == ed.panel.overlays.text.text()
 
 
 def test_system_name(monkeypatch):
@@ -370,7 +370,7 @@ def test_movie_export_goes_through_the_render_process(editor, tmp_path, monkeypa
 
 def test_up_buttons_set_up_exactly(editor):
     editor.live.up = np.array([0.1, 0.2, 0.9])
-    editor.cam_insp.vectors._set_up(2)
+    editor.panel.camera._set_up(2)
     np.testing.assert_array_equal(editor.live.up, [0, 0, 1])
 
 
@@ -447,7 +447,7 @@ def test_a_camera_path_picked_in_the_dumps_dialog_is_opened(qapp, editor, sim, t
 def test_starts_in_view_mode(viewer, sim):
     ed = viewer.ed
     assert ed.mode == "view" and ed.stack.currentWidget() is viewer
-    assert ed.toolbar.isHidden() and not ed.movie_menus[0].menuAction().isVisible()
+    assert not ed.movie_menus[0].menuAction().isVisible()
     assert all(not a.isEnabled() for a in ed.movie_actions) and all(not s.isEnabled() for s in ed.movie_shortcuts)
     assert viewer.proxy_path == sim.dumps[0] and viewer.live.dump == 0
     assert ed.sample is None  # the movie editor's proxy is not read until it is shown
@@ -529,7 +529,7 @@ def test_follow_a_sink_through_the_dumps(viewer):
 def test_play_through_the_dumps_stops_at_the_end(qapp, viewer):
     viewer.player.rate.setValue(60)
     viewer.actions["play"].trigger()
-    assert viewer.playing and viewer.player.buttons["play"].text() == "⏸"
+    assert viewer.playing and viewer.player.buttons["play"].symbols == "⏸"
     assert wait(qapp, lambda: not viewer.playing, 10)
     assert viewer.dump_index() == 4
 
@@ -873,7 +873,7 @@ def test_sink_mode_in_the_panels(viewer):
     assert sorted(sk["star_id"]) == [0, 1, 2]  # the 0.02 pc core is now under the threshold
     ed = viewer.ed
     assert ed.path.look["sinks"] == "markers"  # the movie's look is independent
-    ed.movie_insp.sinks.setCurrentIndex(ed.movie_insp.sinks.findData("stars"))
+    ed.panel.sink_look.mode.setCurrentIndex(ed.panel.sink_look.mode.findData("stars"))
     assert ed.path.look["sinks"] == "stars" and viewer.look["sinks"] == "cluster"
 
 
@@ -886,9 +886,9 @@ def test_sink_panels_show_only_the_controls_of_the_mode(viewer, mode, stars, dis
     ed = viewer.ed
     ed.set_mode("movie")
     for panel, sl, expo in ((viewer.panel, viewer.panel.sink_look, viewer.panel.expo),
-                            (ed.movie_insp, ed.movie_insp.sink_look, ed.movie_insp.look_panels.expo)):  # fmt: skip
+                            (ed.panel, ed.panel.sink_look, ed.panel.look_panels.expo)):  # fmt: skip
         sl.mode.setCurrentIndex(sl.mode.findData(mode))
-        ed.cam_insp.refresh()
+        ed.panel.refresh()
         shown = lambda w: not w.isHidden()  # noqa: E731
         assert shown(sl.star_row) == shown(sl.spike) == shown(sl.glow) == shown(sl.psf) == stars
         assert shown(sl.radius) == shown(sl.discs) == discs
@@ -954,7 +954,7 @@ def test_layer_panels(qapp, monkeypatch, tmp_path):
         ed.set_mode("movie")
         assert wait(qapp, lambda: ed.path.tracks is not None and ed.sample is not None)
         assert ed.dump_layers() == [("gas", "sph"), ("dust/0", "sph")]
-        ll = ed.movie_insp.layer_look
+        ll = ed.panel.look_panels
         assert ll.names == ["gas", "dust/0"] and all("cmap_key" in r for r in ll.rows.values())  # the movie: keyed
         dust = ll.rows["dust/0"]
         assert not dust["show"].isChecked() and dust["section"].body.isHidden() and list(ed.path.look["layers"]) == ["gas"]
@@ -967,6 +967,12 @@ def test_layer_panels(qapp, monkeypatch, tmp_path):
             "show": True, "cmap": "viridis", "opacity": 0.5, "quantity": None, "scale": "log"}  # (clim: fitted when its sample comes)
         dust["lo"].setValue(-1.0)  # its Σ range: per key, on the live camera; shown in M☉/pc² (the sim's units), kept in cgs
         assert ed.live.layers["dust/0"]["clim"][0] == pytest.approx(-1.0 + LOG_MSUN_PC2)
+        assert dust["clim_key"].own
+        dust["clim_key"].click()  # back to the movie's
+        assert "clim" not in ed.live.layers.get("dust/0", {}) and not dust["clim_key"].own
+        shown = dust["lo"].value()
+        dust["clim_key"].click()
+        assert dust["clim_key"].own and ed.live.layers["dust/0"]["clim"][0] == pytest.approx(shown + LOG_MSUN_PC2, abs=0.006)
         ll.rows["gas"]["show"].setChecked(False)
         assert ed.path.look["layers"]["gas"]["show"] is False
         ed.request_refine()
@@ -1070,8 +1076,133 @@ def test_view_mode_tools_and_dump_bar(qapp, viewer):
     assert viewer.export_width == 900 == viewer.panel.export_width.value() and "900 px" in viewer.panel.rendering._summary
 
 
-def test_messages_are_on_the_view_without_a_status_bar(viewer):
-    """The view mode has no status bar: its messages are painted on the view while they last; it is back for the movie editor and a movie's progress."""
+def test_movie_tools(qapp, editor):
+    """The view mode's tools, on the movie's camera: they edit the key under the playhead (undoable); and those of the keys."""
+    ed, tools = editor, editor.tools
+    buttons = {b.text(): b for b in tools.findChildren(QtWidgets.QToolButton)}
+    assert not ed.key_button.isChecked() and not ed.delete_button.isEnabled()
+    buttons["◆ Key"].click()
+    assert len(ed.path.keyframes) == 1 and ed.key_button.isChecked() and ed.delete_button.isEnabled()
+    before = ed.path.keyframes[0].state.pos.copy()
+    dist = ed.live.distance
+    tools.axis_views["3"].click()
+    st = ed.path.keyframes[0].state
+    np.testing.assert_allclose(st.pos, st.target + [dist, 0, 0], atol=1e-9)
+    assert tools.axis_views["3"].isChecked() and not np.allclose(ed.viewmode.live.basis()[0], [-1, 0, 0])  # not the view mode's
+    ed.undo()
+    np.testing.assert_allclose(ed.path.keyframes[0].state.pos, before)
+    ed.live.target = ed.live.target + 5.0
+    buttons["Recentre"].click()
+    assert np.abs(ed.path.keyframes[0].state.target).max() < 0.5
+    tools.fov.setValue(30.0)
+    assert ed.path.keyframes[0].state.fov == 30.0
+    ed.set_time(1.0)
+    assert not ed.key_button.isChecked() and "between keys" in ed.panel.keyframe.status.text()
+    tools.dist.setValue(2.0)
+    assert ed.live_dirty and "not keyed" in ed.panel.keyframe.status.text()
+    buttons["◆ Key"].click()
+    buttons["◆ Key"].click()  # again on the key: it stays, lit
+    assert len(ed.path.keyframes) == 2 and ed.key_button.isChecked()
+    buttons["Delete key"].click()
+    assert len(ed.path.keyframes) == 1
+    texts = [a.text() for a in tools.save.menu().actions()]
+    assert texts == ["Save path", "Export current frame (full res)…", "Render movie…"]
+
+
+def test_the_world_view_is_an_inset_of_the_camera_view(qapp, editor):
+    """The camera view fills the room, the world view in its corner: swapped, resized, hidden (remembered) and shown again."""
+    from plouf.gui.inset import InsetViews
+
+    ed, iv = editor, editor.views
+    cam, world = ed.viewfinder, ed.world
+    drag = lambda x, y: iv._resize_to(QPointF(x, y))  # noqa: E731
+    size = iv.fraction
+    try:
+        assert cam.size() == iv.size() and world.width() < 0.5 * iv.width() and not world.isHidden()
+        assert cam.hud_room[0] > world.geometry().right()  # its texts begin after the inset
+        assert iv.childAt(world.geometry().center()) is world and iv.childAt(iv.width() - 20, iv.height() - 20) is cam
+        drag(0.5 * iv.width(), 0)
+        assert abs(world.width() / iv.width() - 0.5) < 0.03 and abs(world.width() / world.height() - 16 / 9) < 0.02
+        drag(10 * iv.width(), 0)
+        assert world.width() < 0.65 * iv.width()  # never over all of it
+        iv.swap_button.click()
+        assert world.size() == iv.size() and cam.width() < world.width() and iv.childAt(cam.geometry().center()) is cam
+        iv.swap_button.click()
+        iv.hide_button.click()
+        assert world.isHidden() and cam.size() == iv.size() and iv.show_button.text() == "World view"
+        other = InsetViews(("a", QtWidgets.QWidget()), ("b", QtWidgets.QWidget()), "movie/inset")
+        assert not other.inset_shown and other.fraction == iv.fraction  # remembered
+        iv.show_button.click()
+        assert not world.isHidden() and iv.show_button.isHidden()
+    finally:
+        iv.show_inset(True)
+        iv._settings().setValue("movie/inset/size", size)
+
+
+def test_movie_panel_begins_with_what_makes_a_movie(editor):
+    from plouf.gui.section import Section
+
+    p = editor.panel
+    top = sorted((s for s in p.findChildren(Section) if not s._key.startswith("sections/movie/overlays/")), key=lambda s: s.mapTo(p, QtCore.QPoint(0, 0)).y())
+    assert [s.title() for s in top] == ["Camera", "Keyframe", "Movie", "Tracking", "Gas", "Sinks", "Overlays"]
+    assert all(s.opened for s in top[:3])
+    assert not p.keyframe.delete_button.isEnabled()
+    p.keyframe.key_button.click()
+    assert len(editor.path.keyframes) == 1 and p.keyframe.delete_button.isEnabled()
+    p.keyframe.delete_button.click()
+    assert not editor.path.keyframes
+
+
+def test_bar_buttons_are_whole(editor, viewer):
+    """Their symbols are drawn within the button, whatever the fonts."""
+    for b in [*editor.time_bar.buttons.values(), *viewer.player.buttons.values()]:
+        assert b._length() + 12 <= b.width() and b.text() == "" and b.toolTip()
+        img = b.grab().toImage()
+        light = [x for x in range(img.width()) if any(img.pixelColor(x, y).lightness() > 180 for y in range(6, img.height() - 6))]
+        assert light and light[0] >= 5 and light[-1] < img.width() - 5
+
+
+def test_tools_are_shorter_where_there_is_no_room(qapp, editor):
+    ed = editor
+    ed.resize(1600, 800)
+    qapp.processEvents()
+    top = ed.tools.axis_views["7"]
+    wide = top.width()
+    assert ed.tools.ortho.text() == "Orthographic"
+    ed.resize(ed.minimumSizeHint().width(), 800)
+    qapp.processEvents()
+    assert ed.tools.ortho.text() == "Ortho" and top.width() < wide and ed.width() < 1300
+    assert ed.tools.save.geometry().right() <= ed.tools.width()  # nothing cut
+    ed.resize(1600, 800)
+    qapp.processEvents()
+    assert ed.tools.ortho.text() == "Orthographic" and top.width() == wide
+
+
+def test_key_marks(qapp, editor):
+    """◆: which values are the key's; clicked, a layer's option becomes this key's, or goes back to the movie's."""
+    ed = editor
+    lp, cam, kf = ed.panel.look_panels, ed.panel.camera, ed.panel.keyframe
+    always = [lp.rows["gas"]["clim_key"], *lp.star_marks, *cam.marks, *kf.marks]
+    assert all(m.own and not m.on_key and not m.isEnabled() for m in always)  # every key has them: nothing to click
+    ed.key_current()
+    assert all(m.own and m.on_key for m in always)
+    mark = lp.rows["gas"]["opacity_key"]
+    assert not mark.own
+    pixel = lambda m: m.grab().toImage().pixelColor(9, 9).name()  # noqa: E731
+    hollow = pixel(mark)
+    mark.click()
+    assert mark.own and ed.path.keyframes[0].state.layers["gas"]["opacity"] == 1.0 and pixel(mark) == pixel(always[0]) != hollow
+    lp.rows["gas"]["opacity"].setValue(0.3)
+    assert ed.path.keyframes[0].state.layers["gas"]["opacity"] == 0.3 and ed.path.look["layers"]["gas"]["opacity"] == 1.0
+    mark.click()
+    assert not mark.own and lp.rows["gas"]["opacity"].value() == 1.0
+    kf.ease.setChecked(True)
+    kf.dump.setValue(2)
+    assert ed.path.keyframes[0].state.ease and ed.path.keyframes[0].state.dump == 2 and kf.dump_name.text() == "sim_00002"
+
+
+def test_messages_are_on_the_view_without_a_status_bar(qapp, viewer):
+    """The view mode has no status bar: the messages are painted on the view while they last (both modes); it is back for a movie's progress."""
     ed, cv = viewer.ed, viewer.canvas
     bar = ed.statusBar()
     assert bar.isHidden()
@@ -1093,15 +1224,19 @@ def test_messages_are_on_the_view_without_a_status_bar(viewer):
     ed.progress.hide()
     ed.show_status_bar()
     assert bar.isHidden()
-    ed.set_mode("movie")
-    assert not bar.isHidden()
-    ed.set_mode("view")
+    ed.set_mode("movie")  # the same there, on the viewfinder
     assert bar.isHidden()
+    cv = ed.viewfinder
+    assert wait(qapp, lambda: ed.sample is not None and (cv.grab(), cv.proxy_ready())[1])
+    bar.clearMessage()
+    plain = cv.grab().toImage()
+    bar.showMessage("saved a file")
+    assert cv.grab().toImage() != plain
 
 
 def test_camera_numbers_in_the_view_mode(viewer):
     """Position, target and up, typed: only the number typed changes."""
-    st, v = viewer.live, viewer.panel.vectors
+    st, v = viewer.live, viewer.panel.camera
     pos, target = st.pos + 1.23456789e-5, st.target.copy()
     st.pos = pos.copy()
     viewer.refresh()
@@ -1162,8 +1297,8 @@ def test_folded_sections_say_the_essential(viewer):
 
 
 def test_layer_rows_of_gas_only_dumps(editor):
-    assert editor.movie_insp.layer_look.names == ["gas"]
-    editor.movie_insp.layer_look.rows["gas"]["show"].setChecked(False)
+    assert editor.panel.look_panels.names == ["gas"]
+    editor.panel.look_panels.rows["gas"]["show"].setChecked(False)
     assert editor.path.look["layers"]["gas"]["show"] is False
 
 
@@ -1199,17 +1334,16 @@ def test_movie_panels_scroll(editor):
             w = w.parentWidget()
         return w is not None
 
-    assert scrolls(editor.movie_insp) and scrolls(editor.cam_insp) and scrolls(editor.tracking)
+    assert scrolls(editor.panel) and scrolls(editor.panel.tracking)
 
 
 def test_layer_values_per_key_in_the_panels(editor):
-    """A key's own colormap / opacity ("key" ticked) and Σ range, edited in the layer panels; the movie's otherwise."""
+    """A key's own colormap / opacity (their ◆ clicked) and Σ range, edited in the layer panels; the movie's otherwise."""
     from plouf.path.campath import layer_looks
 
     ed = editor
-    lp = ed.movie_insp.look_panels
+    lp = ed.panel.look_panels
     gas = lp.rows["gas"]
-    assert not hasattr(ed.cam_insp, "clo")  # the Σ range is in the gas panel now
     ed.set_time(0.0)
     ed.key_current()
     ed.set_time(2.0)
@@ -1217,11 +1351,11 @@ def test_layer_values_per_key_in_the_panels(editor):
     ed.live.pos = ed.live.pos + 1.0
     ed.key_current()
     assert ed.key_index() == 1
-    assert "◆ keyframe 2" in lp.key_label.text()
+    assert "◆ 2 / 2" in ed.panel.keyframe.status.text() and gas["clim_key"].own and gas["clim_key"].on_key and not gas["cmap_key"].own
     gas["lo"].setValue(0.7)  # the key's gas Σ range
     assert ed.path.keyframes[1].state.clim[0] == pytest.approx(0.7 + LOG_MSUN_PC2)  # shown in M☉/pc², kept in cgs
     assert ed.path.keyframes[0].state.clim[0] != pytest.approx(0.7 + LOG_MSUN_PC2)
-    gas["cmap_key"].setChecked(True)  # this key sets its colormap
+    gas["cmap_key"].click()  # this key sets its colormap
     gas["cmap"].setCurrentText("viridis")
     assert ed.path.keyframes[1].state.layers["gas"]["cmap"] == "viridis"
     assert ed.path.look["layers"]["gas"]["cmap"] == "inferno"  # the movie's is unchanged
@@ -1229,10 +1363,10 @@ def test_layer_values_per_key_in_the_panels(editor):
     assert dict(dict(layer_looks(ed.path.look, mid))["gas"]["cmap"]) == pytest.approx({"inferno": 0.5, "viridis": 0.5})
     gas["opacity"].setValue(0.4)  # not ticked: the movie's opacity
     assert ed.path.look["layers"]["gas"]["opacity"] == 0.4 and "opacity" not in ed.path.keyframes[1].state.layers["gas"]
-    gas["cmap_key"].setChecked(False)  # back to the movie's colormap
+    gas["cmap_key"].click()  # back to the movie's colormap
     assert "gas" not in ed.path.keyframes[1].state.layers and gas["cmap"].currentText() == "inferno"  # the movie's again
     ed.set_time(0.0)  # the panels show the other key
-    assert not gas["cmap_key"].isChecked() and gas["lo"].value() != 0.7 and "◆ keyframe 1" in lp.key_label.text()
+    assert not gas["cmap_key"].own and gas["lo"].value() != 0.7 and "◆ 1 / 2" in ed.panel.keyframe.status.text()
 
 
 def test_star_values_are_in_the_sinks_panel(viewer):
@@ -1274,7 +1408,7 @@ def test_click_the_gas_follows_a_group(qapp, editor, sim):
     """Group method: a click on the gas away from the sinks picks a group (radius from the panel); its track is read; keys follow it and save it."""
     from plouf.path.track import build_target, target_method
 
-    ed, tp = editor, editor.tracking
+    ed, tp = editor, editor.panel.tracking
     assert [tp.method.itemData(i) for i in range(tp.method.count())] == ["sink", "particle", "group"]
     tp.method.setCurrentIndex(tp.method.findData("group"))
     assert ed.track_method == "group" and not tp.radius.isHidden()
@@ -1310,7 +1444,7 @@ def test_click_the_gas_follows_a_particle(qapp, editor, sim):
     from plouf.path.track import target_method
 
     ed = editor
-    assert ed.track_method == "particle" and ed.tracking.radius.isHidden()  # no radius for a particle
+    assert ed.track_method == "particle" and ed.panel.tracking.radius.isHidden()  # no radius for a particle
     key = gas_click(qapp, ed, [0.0, 0.0, -0.6])
     assert target_method(key) == "particle" and "radius_pc" not in ed.targets[key]
     assert wait(qapp, lambda: ed.path.has(key))
@@ -1321,8 +1455,8 @@ def test_click_the_gas_follows_a_particle(qapp, editor, sim):
     for i in range(len(sim.dumps)):
         np.testing.assert_allclose(tr.position(i), sim.pos[slot], atol=1e-6)  # the synthetic gas does not move
         assert tr.alive[i] == (gone is None or i < gone)
-    assert "particle" in ed.tracking.label.text()
-    ed.tracking.method.setCurrentIndex(ed.tracking.method.findData("sink"))
+    assert "particle" in ed.panel.tracking.label.text()
+    ed.panel.tracking.method.setCurrentIndex(ed.panel.tracking.method.findData("sink"))
     assert gas_click(qapp, ed, [0.0, 0.0, -0.6]) is None  # Sink: a click on the gas picks nothing
 
 
@@ -1332,7 +1466,7 @@ def test_view_mode_follows_a_group(qapp, viewer):
 
     vm = viewer
     vm.panel.tracking.method.setCurrentIndex(vm.panel.tracking.method.findData("group"))
-    assert vm.ed.track_method == "group" and vm.ed.tracking.method.currentData() == "group"  # one choice for both modes
+    assert vm.ed.track_method == "group" and vm.ed.panel.tracking.method.currentData() == "group"  # one choice for both modes
     point = np.array([0.0, 0.0, -0.6])
     vm.live.target = point.copy()
     vm.live_changed()
@@ -1379,11 +1513,11 @@ def test_sinks_not_drawn_are_not_picked(qapp, editor):
     ed.live_changed()
     w, h = 320, 180
     assert ed.pick_target(ed.live, w, h, w / 2, h / 2) == 2
-    ed.movie_insp.look_panels.sinks_check.setChecked(False)
+    ed.panel.look_panels.sinks_check.setChecked(False)
     assert ed.path.look["show_sinks"] is False
     picked = ed.pick_target(ed.live, w, h, w / 2, h / 2)
     assert picked != 2 and (picked is None or isinstance(picked, str))  # the gas behind, with the particle method
-    tp = ed.tracking
+    tp = ed.panel.tracking
     assert [tp.method.itemData(i) for i in range(tp.method.count())] == ["particle", "group"]
     vt = ed.viewmode.panel.tracking
     vt.refresh()
@@ -1444,7 +1578,7 @@ def test_layers_get_their_own_colour_range(qapp, tmp_path, monkeypatch):
         assert wait(qapp, lambda: ed.sample is not None)
         ed.live.target = np.array([1.5, 0.0, 0.0])  # the dust ball in view
         ed.live_changed()
-        rows = ed.movie_insp.look_panels.rows
+        rows = ed.panel.look_panels.rows
         rows["dust/0"]["show"].setChecked(True)
         assert wait(qapp, lambda: ed.path.look["layers"]["dust/0"]["clim"] is not None)
         lo, hi = ed.path.look["layers"]["dust/0"]["clim"]
@@ -1504,7 +1638,7 @@ def test_layers_drawn_as_a_quantity(qapp, tmp_path, monkeypatch):
         assert ed.proxy.quantities == {}  # the movie draws the column
         ed.key_current()
         ed.live.clim = (-1.0, 0.0)
-        mr = ed.movie_insp.look_panels.rows["gas"]["quantity"]
+        mr = ed.panel.look_panels.rows["gas"]["quantity"]
         mr.setCurrentIndex(mr.findData("temperature"))
         assert wait(qapp, lambda: not ed._fit_quantity)
         assert all(0.9 < kf.state.clim[0] < kf.state.clim[1] < 3.1 for kf in ed.path.keyframes)
@@ -1546,7 +1680,7 @@ def test_slices_in_both_modes(qapp, editor):
     n = len(ed.path.keyframes)
     ed.key_current()
     i = ed.key_index()
-    ed.cam_insp.modes.slice.setChecked(True)
+    ed.tools.slice.setChecked(True)
     k = ed.path.keyframes[i]
     assert k.state.slice and len(ed.path.keyframes) >= n
     assert ed.path.evaluate(k.t).slice
@@ -1595,11 +1729,11 @@ def test_orthographic_in_both_modes(qapp, editor):
 
     ed, vm = editor, editor.viewmode
     ed.key_current()
-    ed.cam_insp.modes.ortho.setChecked(True)
+    ed.tools.ortho.setChecked(True)
     k = ed.path.keyframes[ed.key_index()]
     assert k.state.ortho and not vm.live.ortho and ed.path.evaluate(k.t).ortho
     ed.undo()
-    assert not ed.path.keyframes[0].state.ortho and not ed.cam_insp.modes.ortho.isChecked()
+    assert not ed.path.keyframes[0].state.ortho and not ed.tools.ortho.isChecked()
     ed.viewfinder.grab()
     ed.set_mode("view")
     assert wait(qapp, lambda: vm.sample is not None)

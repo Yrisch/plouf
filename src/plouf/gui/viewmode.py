@@ -18,7 +18,6 @@ sample, preview, sinks...).
 """
 
 import json
-import math
 import os
 
 import numpy as np
@@ -27,14 +26,13 @@ from PyQt6.QtCore import QPointF, Qt, QTimer
 from PyQt6.QtGui import QColor
 
 from ..path.track import is_sink, target_method
-from ..path.camera import CamState, normalize
-from ..path.campath import layer_look, layer_looks
-from ..data.quantities import default_scale
-from ..render.proxy import sample_cgs, splat_layer
+from ..path.camera import CamState
+from ..path.campath import layer_look
 from .figure import FigureBox, width_spin
-from .frame import AXIS_VIEWS, ViewTools, build_frame
-from .inspectors import CameraVectors, LookPanels, OverlaysBox, TrackingPanel, dspin
+from .frame import ViewTools, bar_button, build_frame
+from .inspectors import CameraPanel, LookPanels, OverlaysBox, TrackingPanel, dspin
 from .keymaps import keymap_hint, view_shortcuts
+from .livecamera import LiveCamera, fit_clim, refit_ranges, sample_entries, set_layer_clim, set_scale
 from .qtutil import fit_rect, np_to_qimage
 from .section import Section
 from .viewfinder import Viewfinder
@@ -64,89 +62,10 @@ HELP = (  # (keys, action) rows of the key help (H); "{fly}" is the layout's fly
 )
 
 
-def sample_entries(e):
-    """
-    From a preview (type "points"): the extra of the gas sample ({"values", "quantity"} when
-    it carries a quantity's), and the samples of the other layers drawn ({name: {"pos",
-    "weight", "size", ["values", "quantity"]}}, render/proxy.py splat_layer).
-    """
-    pick = lambda p: {k: p[k] for k in ("values", "quantity", "value_cgs", "code") if k in p}  # noqa: E731
-    return pick(e), {k: {"pos": v["pos"], "weight": v["weight"], "size": v["size"], **pick(v)} for k, v in e.get("layers", {}).items()}
-
-
-def fit_clim(owner, name, state, nx, ny, quantity=None):
-    """
-    (scale, range) fitting a layer in the view of state, from owner's samples (the
-    Editor's or the ViewMode's: the gas's, or layer_samples), the range in cgs (log10 of
-    it on a log scale, data/units.py): its column (on a slice its density) from the 20th
-    to the 99.7th percentile of its splat; a quantity, its average along the rays from the
-    2nd to the 98th percentile, log10 when it is positive everywhere (data/quantities.py
-    default_scale). None without a sample of it (or one that does not carry the quantity yet).
-    """
-    if name == "gas":
-        s = {"pos": owner.sample, "weight": owner.weight, "size": getattr(owner, "sample_size", None), **getattr(owner, "sample_values", {})}
-    else:
-        s = dict(owner.layer_samples.get(name, {"pos": None}))
-    if s["pos"] is None:
-        return None
-    if not state.slice:
-        s["size"] = None  # plain splat: cheap, enough for percentiles
-    plane = splat_layer(s, state, nx, ny, quantity=quantity, dtype=np.float64)
-    if plane is None:
-        return None
-    unit = sample_cgs(s, quantity, state.slice)  # the map in code units: the range in cgs
-    if quantity is None:
-        nz = plane[plane > 0]
-        if not nz.size:
-            return None
-        lo, hi = np.log10(np.percentile(nz, [20, 99.7])) + math.log10(unit)
-        return "log", (float(lo), float(hi))
-    scale = default_scale(s["values"])
-    v = plane[np.isfinite(plane)]
-    if scale == "log":
-        v = np.log10(v[v > 0])
-    if not v.size:
-        return None
-    lo, hi = np.percentile(v, [2, 98])
-    if hi - lo < 1e-6 * max(abs(hi), 1):
-        lo, hi = (lo - 0.5, hi + 0.5) if scale == "log" else (lo - 0.5 * max(abs(lo), 1e-30), hi + 0.5 * max(abs(hi), 1e-30))  # uniform: around it
-    if scale == "log":
-        return scale, (float(lo + math.log10(unit)), float(hi + math.log10(unit)))
-    return scale, (float(lo * unit), float(hi * unit))
-
-
-AUTO_CMAPS = {"log": "inferno", "linear": "coolwarm"}  # a layer's colormap by its scale, while it is one of these
-
-
-def set_scale(opts, scale):
-    """A layer's scale fitted (opts: its look options): its colormap follows it, unless the user chose another one than AUTO_CMAPS's."""
-    if opts.get("cmap") in AUTO_CMAPS.values():
-        opts["cmap"] = AUTO_CMAPS[scale]
-    opts["scale"] = scale
-
-
-def refit_ranges(owner, look, state, nx, ny):
-    """Fit the range of every layer drawn on a camera state (its own value: a slice's ranges are of densities). The layers not fitted yet (no sample)."""
-    missing = []
-    for name, opts in layer_looks(look):
-        f = fit_clim(owner, name, state, nx, ny, opts["quantity"])
-        if f is None:
-            missing.append(name)
-        else:
-            set_layer_clim(state, name, f[1])
-    return missing
-
-
-def set_layer_clim(state, name, clim):
-    """A layer's Σ range on a camera state: the gas's is state.clim, the others' in state.layers."""
-    if name == "gas":
-        state.clim = clim
-    else:
-        state.layers.setdefault(name, {})["clim"] = clim
-
-
 class ViewCanvas(Viewfinder):
     """The view of the view mode: a Viewfinder filling the widget, with its own HUD."""
+
+    MESSAGE_TOP = 10
 
     def __init__(self, ed):
         super().__init__(ed)
@@ -236,24 +155,8 @@ class ViewCanvas(Viewfinder):
             p.setPen(QColor(80, 230, 230))
             txt = f"◎ {vm.target_label(vm.live.follow)} · {'ride along' if vm.live.ride else 'look at'}"
             p.drawText(QPointF(rect.right() - p.fontMetrics().horizontalAdvance(txt) - 8, rect.top() + 32), txt)
-        self._paint_message(p, rect)
         if vm.show_help:
             self._paint_help(p, rect)
-
-    def _paint_message(self, p, rect):
-        """The window's last message, while it lasts: the view mode has no status bar (Editor.show_status_bar)."""
-        bar = self.ed.ed.statusBar()
-        if not bar.isHidden() or not bar.currentMessage():
-            return
-        fm = p.fontMetrics()
-        text = fm.elidedText(bar.currentMessage(), Qt.TextElideMode.ElideRight, int(rect.width() * 0.6))
-        box = QtCore.QRectF(0, 0, fm.horizontalAdvance(text) + 24, fm.height() + 10)
-        box.moveCenter(QPointF(rect.center().x(), rect.top() + 10 + box.height() / 2))
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(0, 0, 0, 190))
-        p.drawRoundedRect(box, 5, 5)
-        p.setPen(QColor(230, 230, 235))
-        p.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
 
     def _paint_help(self, p, rect):
         rows = [(k.format(fly=keymap_hint(self.ed.keyboard)), t) for k, t in HELP]
@@ -272,7 +175,7 @@ class ViewCanvas(Viewfinder):
             p.drawText(QPointF(box.left() + kw, y), t)
 
 
-class ViewMode(QtWidgets.QWidget):
+class ViewMode(LiveCamera, QtWidgets.QWidget):
     def __init__(self, ed):
         super().__init__()
         self.ed = ed
@@ -301,7 +204,7 @@ class ViewMode(QtWidgets.QWidget):
 
         self.canvas = ViewCanvas(self)
         self.panel = ViewPanel(self)
-        self.tools = ViewTools(self.ed, self)
+        self.tools = ViewTools(self.ed, self, keys=True)
         self.player = DumpBar(self)
         self.panel_scroll = build_frame(self, self.tools, self.canvas, self.player, self.panel)
 
@@ -566,7 +469,8 @@ class ViewMode(QtWidgets.QWidget):
             self._fit_defaults()
         if not self._framed:
             self._framed = True
-            self.recentre(keep_direction=False)
+            self.live.pos = self.live.target + np.array([0, -2.6, 0.9])  # the first direction
+            self.recentre()
             # the first view's range from its sample: the right one whatever the simulation's units
             nx, ny = self.preview_size(cap=320)
             refit_ranges(self, self.look, self.live, nx, ny)
@@ -592,29 +496,8 @@ class ViewMode(QtWidgets.QWidget):
 
     # ------------------------------------------------------------------ camera
 
-    def recentre(self, keep_direction=True):
-        """Target the centre of the gas, at a distance that shows most of it."""
-        if self.sample is None:
-            return
-        c = np.median(self.sample, axis=0).astype(float)
-        R = float(np.percentile(np.linalg.norm(self.sample - c, axis=1), 90))
-        st = self.live
-        d = normalize(st.pos - st.target) if keep_direction else normalize([0, -2.6, 0.9])
-        st.target = c
-        st.pos = c + d * R * 2.75 * math.tan(math.radians(22.5)) / math.tan(math.radians(st.fov) / 2)
-        st.follow, st.ride = None, False
-        self.live_changed()
-
     def zoom(self, factor):
         self.live.zoom(factor)
-        self.live_changed()
-
-    def axis_view(self, digit):
-        """Look at the target from an axis, at the same distance (up +Z, or +Y from the top)."""
-        st = self.live
-        _, side, up, _ = AXIS_VIEWS[digit]
-        st.pos = st.target + np.array(side, dtype=float) * st.distance
-        st.up = np.array(up, dtype=float)
         self.live_changed()
 
     def follow(self, mode):
@@ -656,19 +539,6 @@ class ViewMode(QtWidgets.QWidget):
         self._fit_defaults()
         self.refresh()
         self.live_changed(from_panel=True)
-
-    def set_slice(self, on):
-        """The view as a slice (or not): its ranges refitted (densities on a plane, not columns)."""
-        self.live.slice = bool(on)
-        nx, ny = self.preview_size(cap=320)
-        refit_ranges(self, self.look, self.live, nx, ny)
-        self.refresh()
-        self.live_changed()
-
-    def set_ortho(self, on):
-        self.live.ortho = bool(on)
-        self.refresh()
-        self.live_changed()
 
     def first_shown(self, name):
         """A layer ticked for the first time: its default Σ range fitted when its sample is there."""
@@ -781,20 +651,14 @@ class DumpBar(QtWidgets.QWidget):
         row.setContentsMargins(8, 7, 8, 7)
         row.setSpacing(6)
         self.buttons = {}
-        for name, text, fn, tip in (
-            ("first", "⏮", lambda: vm.set_dump(0), "first dump (Home)"),
-            ("prev", "◀", lambda: vm.step_dump(-1), "previous dump (B, ←)"),
+        for name, symbols, fn, tip in (
+            ("first", "|◀◀", lambda: vm.set_dump(0), "first dump (Home)"),
+            ("prev", "|◀", lambda: vm.step_dump(-1), "previous dump (B, ←)"),
             ("play", "▶", vm.toggle_play, "play through the dumps (P)"),
             ("next", "▶|", lambda: vm.step_dump(1), "next dump (Space, →)"),
-            ("last", "⏭", lambda: vm.set_dump(vm.n_dumps - 1), "last dump (End)"),
+            ("last", "▶▶|", lambda: vm.set_dump(vm.n_dumps - 1), "last dump (End)"),
         ):
-            b = QtWidgets.QPushButton(text)
-            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # Space is "next dump", not "press the button"
-            b.setFixedWidth(42)
-            b.setToolTip(tip)
-            b.clicked.connect(fn)
-            row.addWidget(b)
-            self.buttons[name] = b
+            self.buttons[name] = bar_button(row, symbols, fn, tip)
         self.slider = QtWidgets.QSlider(Qt.Orientation.Horizontal)
         self.slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # Left / Right stay dump steps
         self.slider.valueChanged.connect(lambda i: None if self._updating else vm.set_dump(i))
@@ -822,7 +686,7 @@ class DumpBar(QtWidgets.QWidget):
             text = f"{i} / {n - 1}  ·  {os.path.basename(vm.dumps[i])}" + (f"  ·  {t}" if t is not None else "")
         self.label.setText(text)
         self.label.setMinimumWidth(max(self.label.minimumWidth(), self.label.sizeHint().width()))  # the slider keeps its length while playing
-        self.buttons["play"].setText("⏸" if vm.playing else "▶")
+        self.buttons["play"].show_symbols("⏸" if vm.playing else "▶")
         self._updating = False
 
 
@@ -848,9 +712,7 @@ class ViewPanel(QtWidgets.QWidget):
         self.expo = self.look_panels.expo
 
         # -- camera (its fov and distance, or frame height, are in the tools: frame.ViewTools)
-        self.camera = Section("Camera", "view/camera", "where the camera is, in numbers")
-        self.camera.set_summary("position, target, up")
-        self.vectors = CameraVectors(vm.ed, vm, QtWidgets.QFormLayout(self.camera.body))
+        self.camera = CameraPanel(vm.ed, vm, "view")
 
         # -- tracking: what clicks pick and what the camera follows (as in the movie editor)
         self.tracking = TrackingPanel(vm.ed, vm, lambda: vm.look, "view", keys_hint={"look": " (T)", "ride": " (Shift+T)", "stop": " (T)"})
@@ -881,7 +743,7 @@ class ViewPanel(QtWidgets.QWidget):
         vm = self.vm
         st = vm.live
         self._updating = True
-        self.vectors.set_state(st)
+        self.camera.set_state(st)
         self.look_panels.set_layers(vm.ed.dump_layers(), vm.ed.dump_quantities())
         self.look_panels.set_look(vm.look, st)
         self.overlays.set_look(vm.look)

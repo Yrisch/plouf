@@ -272,6 +272,17 @@ class CamState:
         """Move toward the target, factor < 1 gets closer."""
         self.pos = self.target + (self.pos - self.target) * factor
 
+    def look_from(self, side, up):
+        """Look at the target from a side of it (the direction to the camera), at the same distance."""
+        self.pos = self.target + normalize(side) * self.distance
+        self.up = np.array(up, dtype=float)
+
+    def frame_sphere(self, center, radius):
+        """Target center from the same side, at the distance where a sphere of this radius fills most of the frame."""
+        d = normalize(self.pos - self.target)
+        self.target = np.array(center, dtype=float)
+        self.pos = self.target + d * radius * 2.75 * math.tan(math.radians(22.5)) / math.tan(math.radians(self.fov) / 2)
+
     def fly(self, forward, right, upward):
         """Translate camera and target in camera frame, in units of the distance."""
         d, r, u = self.basis()

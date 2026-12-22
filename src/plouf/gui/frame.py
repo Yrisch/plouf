@@ -102,26 +102,82 @@ def build_frame(page, tools, view, bar, panel):
     return scroll
 
 
+class BarButton(QtWidgets.QPushButton):
+    """
+    A button of the bar under the view. Its symbols are drawn, not written: whole and the same whatever the fonts.
+    symbols: any of ▶ ◀ ◆ ⏸ and | side by side.
+    """
+
+    WIDTHS = {"▶": 9, "◀": 9, "◆": 11, "⏸": 9, "|": 4}  # px
+
+    def __init__(self, symbols):
+        super().__init__()
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # Space is a shortcut of the mode, not "press the button"
+        self.show_symbols(symbols)
+
+    def show_symbols(self, symbols):
+        self.symbols = symbols
+        self.setFixedSize(max(42, self._length() + 18), 26)
+        self.update()
+
+    def _length(self):
+        return sum(self.WIDTHS[c] for c in self.symbols)
+
+    def paintEvent(self, ev):
+        super().paintEvent(ev)
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(self.palette().buttonText())
+        x, y = (self.width() - self._length()) / 2, self.height() / 2
+        for c in self.symbols:
+            w = self.WIDTHS[c]
+            if c == "|":
+                p.drawRect(QtCore.QRectF(x + 1, y - 5, 2, 10))
+            elif c == "⏸":
+                for dx in (0, 5.5):
+                    p.drawRect(QtCore.QRectF(x + dx, y - 5, 3.5, 10))
+            else:
+                a, b = x + 0.5, x + w - 0.5
+                pts = {"▶": ((a, y - 5), (b, y), (a, y + 5)), "◀": ((b, y - 5), (a, y), (b, y + 5)),
+                       "◆": ((a, y), (x + w / 2, y - 5), (b, y), (x + w / 2, y + 5))}[c]  # fmt: skip
+                p.drawPolygon(QtGui.QPolygonF([QPointF(*q) for q in pts]))
+            x += w
+
+
+def bar_button(row, symbols, fn, tip):
+    """A button of the bar under the view, added to its layout."""
+    b = BarButton(symbols)
+    b.setToolTip(tip)
+    b.clicked.connect(fn)
+    row.addWidget(b)
+    return b
+
+
 class ViewTools(QtWidgets.QWidget):
     """
     The tools of a view: where the camera looks from (first of all: the axis views, lit when the
     camera is on one), how it draws, its fov and distance (orthographic: the frame height), what
-    is saved. ed: the Editor; owner: the mode (axis_view, recentre, set_ortho, set_slice on its
-    own live camera).
+    is saved. ed: the Editor; owner: the mode, whose live camera they act on (LiveCamera).
+    keys: the shortcuts of the view mode are named in the tips. Shorter where there is no room
+    for all of it.
     """
 
-    def __init__(self, ed, owner):
+    def __init__(self, ed, owner, keys=False):
         super().__init__()
         self._updating = False
         self.owner = owner
+        self._at = None  # where the next button goes in the row (add_tools), None: at its end
+        self._compact, self._saved = False, 0  # shortened; the width it saves [px] (_measure)
         self.setStyleSheet(STYLE)
         self._row = QtWidgets.QHBoxLayout(self)
         self._row.setContentsMargins(8, 6, 8, 6)
         self._row.setSpacing(6)
+        self._row.setSizeConstraint(QtWidgets.QLayout.SizeConstraint.SetNoConstraint)  # minimumSizeHint: the short one
         self.axis_views = {}
         for key, (text, side, _, axes) in AXIS_VIEWS.items():
             a = next(i for i, x in enumerate(side) if x)
-            tip = f"look from {'+' if side[a] > 0 else '-'}{'XYZ'[a]}: {axes[0].lower()} to the right, {axes[1].lower()} up ({key})"
+            tip = f"the camera looks from {'+' if side[a] > 0 else '-'}{'XYZ'[a]}: {axes[0].lower()} to the right, {axes[1].lower()} up" + (f" ({key})" if keys else "")
             b = self.axis_views[key] = self._button(text, tip, lambda _=False, k=key: owner.axis_view(k))
             b.setProperty("main", "true")
             b.setCheckable(True)
@@ -129,7 +185,7 @@ class ViewTools(QtWidgets.QWidget):
             b.setIconSize(ICON)
             b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self._row.addSpacing(18)
-        self._button("Recentre", "target the centre of the gas (O)", lambda: owner.recentre())
+        self._button("Recentre", "target the centre of the gas" + (" (O)" if keys else ""), lambda: owner.recentre())
         self._row.addSpacing(18)
         self.ortho = self._toggle("Orthographic", owner.set_ortho,
                                   "parallel lines of sight, the view from infinity: an object has the same size at any depth,\n"
@@ -139,7 +195,7 @@ class ViewTools(QtWidgets.QWidget):
                                   "quantity, there), with the sinks near it; the colour ranges are refitted")  # fmt: skip
         self._row.addSpacing(18)
         self.fov = dspin(1, 150, 1, 1, "°")
-        self.fov.setToolTip("vertical field of view (wheel, + / -)")
+        self.fov.setToolTip("vertical field of view (Ctrl+wheel)")
         self.fov.valueChanged.connect(self._fov_edited)
         self.dist = CameraLength(ed, owner, "distance")
         self.frame_height = CameraLength(ed, owner, "frame_height")
@@ -151,6 +207,46 @@ class ViewTools(QtWidgets.QWidget):
         self.save = self._button("Save ▾", "write what is shown in a file")
         self.save.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
         self.save.setMenu(QtWidgets.QMenu(self.save))
+        self._measure()
+
+    def add_tools(self, *tools):
+        """The mode's own tools, before Save: (text, tip, fn) each; returns their buttons."""
+        self._at = self._row.indexOf(self.save) - 1  # before the stretch
+        self._row.insertSpacing(self._at, 18)
+        self._at += 1
+        buttons = [self._button(*t) for t in tools]
+        self._at = None
+        self._measure()
+        return buttons
+
+    # -- shorter where there is no room
+
+    def _measure(self):
+        w = self._row.sizeHint().width()
+        self._shorten(True)
+        self._saved = w - self._row.sizeHint().width()
+        self._shorten(False)
+
+    def _shorten(self, on):
+        """The axis views by their picture only."""
+        self._compact = on
+        style = Qt.ToolButtonStyle.ToolButtonIconOnly if on else Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+        for b in self.axis_views.values():
+            b.setToolButtonStyle(style)
+        self.ortho.setText("Ortho" if on else "Orthographic")
+
+    def _fit(self):
+        full = self._row.sizeHint().width() + (self._saved if self._compact else 0)
+        if (full > self.width()) != self._compact:
+            self._shorten(not self._compact)
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._fit()
+
+    def minimumSizeHint(self):
+        s = self._row.sizeHint()
+        return QtCore.QSize(s.width() - (0 if self._compact else self._saved), s.height())
 
     def _button(self, text, tip, fn=None):
         b = QtWidgets.QToolButton()
@@ -158,8 +254,12 @@ class ViewTools(QtWidgets.QWidget):
         b.setToolTip(tip)
         b.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # the keys stay the view's
         if fn is not None:
-            b.clicked.connect(fn)
-        self._row.addWidget(b)
+            b.clicked.connect(lambda: fn())
+        if self._at is None:
+            self._row.addWidget(b)
+        else:
+            self._row.insertWidget(self._at, b)
+            self._at += 1
         return b
 
     def _field(self, text, spin, width):
@@ -198,3 +298,4 @@ class ViewTools(QtWidgets.QWidget):
         for key, b in self.axis_views.items():
             b.setChecked(key == now)
         self._updating = False
+        self._fit()

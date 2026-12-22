@@ -9,9 +9,6 @@
   slice kernels in `kernels/amr.py`, a brute-force column test like `test_native_sph.py`;
   then a preview for the instant views (cells as points with a size, or coarse levels).
   See "Adding a data paradigm" in CLAUDE.md.
-* **Movie editor UI**: reorganise the panels, now less readable with the layers,
-  quantities, slices and units (grouping, collapsible boxes, what is per key vs the
-  movie's look made clearer).
 * **Intermittent test failure**: one full `./plouf test` run (2026-12-19, during the units
   work) had a single failure that did not come back in 9 runs after (3 full, 6 of
   `test_gui.py`); which test is unknown. Probably a timing race in a GUI test (proxy

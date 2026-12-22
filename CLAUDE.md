@@ -73,7 +73,7 @@ src/plouf/
 | `render/stars.py` | `StarLight` (photometry, PSF look constants, stretch, dots, auto exposure), `star_exposure` | kernels, path |
 | `render/frame.py` | `FrameRenderer`: scene column + sinks + stars + `compose`; `legend` | render, data |
 | `render/server.py` | `server_main` (the editor's render process) | scenes, render, data |
-| `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `frame` (`build_frame`: a mode's page, tools on top, view, time bar, side panel; `ViewTools`: the tools of a view; `AXIS_VIEWS`), `viewmode` (`ViewMode`, `ViewCanvas`, `DumpBar`, `ViewPanel`), `worldview`, `viewfinder`, `timeline`, `inspectors` (panels, dialogs; `CameraVectors`: position, target, up, both modes; `CameraLength`: distance or frame height, in the display unit; `CameraModes`: the movie editor's orthographic and slice boxes; `TrackingPanel`: the method clicks pick targets with, a group's radius, Look at / Ride along / Stop, both modes; `LookPanels`: a section per layer, the sinks' being `SinkLook`, shared by both modes; `OverlaysBox`: the overlays' options, shared by both modes; `Editor.dump_layers` gives the layer rows), `section` (`Section`: what the side panels are made of: foldable, an optional checkbox, a summary when folded, the rarer options behind ⋯), `workers` (render process client `RenderClient`, tracks thread, `LatestWorker` for the proxy), `author` (who signs the new looks), `figure` (the scientific figure of the view mode: `ExportWindow`, `FigureBox`), `keymaps`, `qtutil` | everything (of `scenes/`: `ENGINES` and `drawable_kinds` only, never a scene) |
+| `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `frame` (`build_frame`: a mode's page, tools on top, view, time bar, side panel; `ViewTools`: the tools of a view, both modes, each adding its own by `add_tools`; `BarButton`: symbols drawn, not font glyphs; `AXIS_VIEWS`), `livecamera` (`LiveCamera`: what the tools do to a mode's camera, inherited by `Editor` and `ViewMode`; the fit of the colour ranges), `viewmode` (`ViewMode`, `ViewCanvas`, `DumpBar`, `ViewPanel`), `worldview`, `viewfinder`, `timeline` (`TimeBar`, `Timeline`), `inset` (`InsetViews`: two views in the room of one, the movie's world view in the corner of its viewfinder), `moviepanel` (`MoviePanel`, the movie editor's side panel; `KeyframePanel`), `inspectors` (the panels' sections and the dialogs; `CameraPanel`: position, target, up, both modes; `KeyMark`: the ◆ beside a value that keys hold, movie editor; `CameraLength`: distance or frame height, in the display unit; `TrackingPanel`: the method clicks pick targets with, a group's radius, Look at / Ride along / Stop, both modes; `LookPanels`: a section per layer, the sinks' being `SinkLook`, shared by both modes; `OverlaysBox`: the overlays' options, shared by both modes; `Editor.dump_layers` gives the layer rows), `section` (`Section`: what the side panels are made of: foldable, an optional checkbox, a summary when folded, the rarer options behind ⋯), `workers` (render process client `RenderClient`, tracks thread, `LatestWorker` for the proxy), `author` (who signs the new looks), `figure` (the scientific figure of the view mode: `ExportWindow`, `FigureBox`), `keymaps`, `qtutil` | everything (of `scenes/`: `ENGINES` and `drawable_kinds` only, never a scene) |
 | `render_movie.py` | batch renderer | path, data, scenes, render |
 
 Imports inside the package are relative. Dependency rules:
@@ -353,12 +353,12 @@ Imports inside the package are relative. Dependency rules:
   `DEFAULT_LAYER_LOOK` for an option of each layer (old path files get it through
   `normalize_look`, in `CameraPath.__post_init__`; a layer option gets its control in
   `inspectors.LookPanels`, shared by both modes: keyed in the movie editor, the per-key
-  values on the live camera, the look's otherwise), a control in `gui/inspectors.py`
-  `MovieInspector`, and use it in `render/compose.py` / `render/stars.py` /
+  values on the live camera, the look's otherwise), a control in `gui/moviepanel.py`
+  `MoviePanel`, and use it in `render/compose.py` / `render/stars.py` /
   `FrameRenderer.render`. If it affects the instant preview, mirror it in
   `gui/viewfinder.py`; if the view mode should offer it, add it to `ViewPanel`.
 * **New per-key value**: add it to `CamState` (with a default, so old files load), interpolate
-  it in `CameraPath._build` / `_world`, expose it in `CameraInspector`. A per-key value of a
+  it in `CameraPath._build` / `_world`, expose it in `moviepanel.KeyframePanel` (or `CameraPanel`, `ViewTools`: both modes) with a `KeyMark`. A per-key value of a
   layer goes in `CamState.layers`, `layer_at` and `CameraPath._build_layers`. Use monotone
   mode for scalars that must not overshoot.
 * **Star look**: tuning constants are at the top of `StarLight` in `render/stars.py`

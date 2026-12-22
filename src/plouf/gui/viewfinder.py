@@ -40,6 +40,7 @@ FPS_WINDOW_S = 1.0  # frame rate: the new images shown in the last second
 
 
 class Viewfinder(QtWidgets.QWidget):
+    MESSAGE_TOP = 40  # px from the top: under the HUD's two lines
 
     def __init__(self, ed):
         super().__init__()
@@ -66,6 +67,7 @@ class Viewfinder(QtWidgets.QWidget):
         self._settle = QTimer(self, singleShot=True, interval=PROXY_SETTLE_MS)
         self._settle.timeout.connect(self._settled)
         self.show_grid = False
+        self.hud_room = (0, 0)  # px at the top left and right under something else (inset.InsetViews)
 
     def _settled(self):
         self._fast = False
@@ -188,6 +190,7 @@ class Viewfinder(QtWidgets.QWidget):
         mode = self._paint_image(p, rect)
         self._paint_marks(p, rect)
         self._paint_hud(p, rect, mode)
+        self._paint_message(p, rect)
 
     def _drop_stale_render(self):
         """The render in progress is for a view that is gone (moved, next dump, playing): cancel it."""
@@ -275,16 +278,21 @@ class Viewfinder(QtWidgets.QWidget):
             p.setPen(QPen(QColor(255, 255, 255, 40), 1, Qt.PenStyle.DashLine))
             p.drawRect(rect.adjusted(rect.width() * 0.05, rect.height() * 0.05, -rect.width() * 0.05, -rect.height() * 0.05))
 
+    def _hud_ends(self, rect):
+        """The ends in x of the lines written at the top of the picture."""
+        return max(rect.left(), self.hud_room[0]) + 8, min(rect.right(), self.width() - self.hud_room[1]) - 8
+
     def _paint_hud(self, p, rect, mode):
         ed = self.ed
+        left, right = self._hud_ends(rect)
         p.setPen(QColor(220, 220, 220))
         f = p.font()
         f.setPointSizeF(9)
         p.setFont(f)
-        p.drawText(QPointF(rect.left() + 8, rect.top() + 16), mode)
+        p.drawText(QPointF(left, rect.top() + 16), mode)
         if self.hasFocus():
             p.setPen(QColor(160, 160, 170))
-            p.drawText(QPointF(rect.left() + 8, rect.top() + 32), keymap_hint(ed.keyboard))
+            p.drawText(QPointF(left, rect.top() + 32), keymap_hint(ed.keyboard))
             p.setPen(QColor(220, 220, 220))
         meta = ed.meta
         frame = int(round(ed.t * ed.path.fps))
@@ -305,11 +313,27 @@ class Viewfinder(QtWidgets.QWidget):
         else:
             p.setPen(QColor(160, 160, 170))
             txt = "interpolated"
-        p.drawText(QPointF(rect.right() - p.fontMetrics().horizontalAdvance(txt) - 8, rect.top() + 16), txt)
+        p.drawText(QPointF(right - p.fontMetrics().horizontalAdvance(txt), rect.top() + 16), txt)
         if ed.live.follow is not None:
             p.setPen(QColor(80, 230, 230))
             txt = f"◎ {ed.target_label(ed.live.follow)} · {'ride along' if ed.live.ride else 'look at'}"
-            p.drawText(QPointF(rect.right() - p.fontMetrics().horizontalAdvance(txt) - 8, rect.top() + 32), txt)
+            p.drawText(QPointF(right - p.fontMetrics().horizontalAdvance(txt), rect.top() + 32), txt)
+
+    def _paint_message(self, p, rect):
+        """The window's last message, while it lasts: the window has no status bar (Editor.show_status_bar)."""
+        bar = self.window().statusBar()
+        if not bar.isHidden() or not bar.currentMessage():
+            return
+        left, right = self._hud_ends(rect)
+        fm = p.fontMetrics()
+        text = fm.elidedText(bar.currentMessage(), Qt.TextElideMode.ElideRight, int(0.8 * (right - left)))
+        box = QRectF(0, 0, fm.horizontalAdvance(text) + 24, fm.height() + 10)
+        box.moveCenter(QPointF((left + right) / 2, rect.top() + self.MESSAGE_TOP + box.height() / 2))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(0, 0, 0, 190))
+        p.drawRoundedRect(box, 5, 5)
+        p.setPen(QColor(230, 230, 235))
+        p.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
 
     def _draw_stars(self, img, st, pos, mass, exposure, pc_per_unit):
         """

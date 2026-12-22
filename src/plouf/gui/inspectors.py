@@ -3,14 +3,14 @@
 # SPDX-License-Identifier: CECILL-2.1
 # plouf is licensed under the CeCILL 2.1 License, see LICENSE for more information
 
-"""Camera and movie & look panels, orbit and render dialogs."""
+"""What the side panels are made of, shared by both modes (layers and sinks, camera, tracking, overlays), and the orbit and render dialogs."""
 
 import math
-import os
 
 import numpy as np
-from PyQt6 import QtWidgets
-from PyQt6.QtCore import Qt
+from PyQt6 import QtCore, QtWidgets
+from PyQt6.QtCore import QPointF, Qt
+from PyQt6.QtGui import QColor, QPainter, QPen, QPolygonF
 
 from ..constants import SINK_MODES
 from ..data.quantities import label as range_label
@@ -20,16 +20,6 @@ from ..path.campath import DEFAULT_LAYER_LOOK, DEFAULT_OVERLAYS, layer_at, layer
 from ..render.overlays import ANCHORS, ORIENTATIONS
 from .section import Section
 
-RESOLUTIONS = {
-    "1280x720 (720p)": (1280, 720),
-    "1920x1080 (1080p)": (1920, 1080),
-    "2560x1440 (1440p)": (2560, 1440),
-    "3840x2160 (4K)": (3840, 2160),
-    "1080x1920 (vertical)": (1080, 1920),
-    "1080x1080 (square)": (1080, 1080),
-    "1600x900 (holostar)" : (1600, 900),
-}
-PREVIEW_WIDTHS = [160, 240, 320, 480, 640, 960,1080]
 CMAPS = ["inferno", "magma", "viridis", "plasma", "gist_heat", "afmhot", "cividis", "bone", "gray", "cubehelix", "twilight_shifted", "coolwarm", "RdBu_r"]
 
 
@@ -178,6 +168,56 @@ def layer_title(name):
     return name.replace("/", " ")[:1].upper() + name.replace("/", " ")[1:]
 
 
+class KeyMark(QtWidgets.QAbstractButton):
+    """
+    The ◆ beside a value that keyframes hold (movie editor): full when the key under the playhead
+    sets it (grey between the keys, where nothing is keyed yet), hollow when it is the movie's, the same for
+    every key that does not set its own. on_click(on): make it this key's or give it back to the movie; None:
+    a value every key has, the mark only says so.
+    """
+
+    KEYED, BETWEEN = QColor(255, 210, 60), QColor(140, 140, 152)
+
+    def __init__(self, what, on_click=None):
+        super().__init__()
+        self.own, self.on_key = on_click is None, False
+        self.setFixedSize(18, 18)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setEnabled(on_click is not None)
+        if on_click is None:
+            self.setToolTip(f"{what}: every key has its own")
+        else:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.setToolTip(f"full: this key sets its {what} (changing smoothly from the previous key's);\n"
+                            f"hollow: the movie's {what}, for every key that does not set its own. Click to change")  # fmt: skip
+            self.clicked.connect(lambda: on_click(not self.own))
+
+    def set_state(self, on_key, own=True):
+        self.on_key, self.own = on_key, own
+        self.update()
+
+    def paintEvent(self, ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        col = self.KEYED if self.on_key and self.own else self.BETWEEN
+        p.setPen(QPen(col.lighter(130) if self.isEnabled() and self.underMouse() else col, 1.4))
+        p.setBrush(col if self.own else Qt.BrushStyle.NoBrush)
+        c, r = QtCore.QRectF(self.rect()).center(), 5.5
+        p.drawPolygon(QPolygonF([c + QPointF(0, -r), c + QPointF(r, 0), c + QPointF(0, r), c + QPointF(-r, 0)]))
+
+
+def marked(field, mark):
+    """A field of a form (a widget or a row) with its KeyMark after it, or as it is without one."""
+    if mark is None:
+        return field
+    if isinstance(field, QtWidgets.QWidget):
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(field, 1)
+        field = row
+    field.addWidget(mark)
+    return field
+
+
 class LookPanels(QtWidgets.QWidget):
     """
     What is drawn (shared by the movie editor and the view mode): a section per layer the dumps
@@ -188,9 +228,9 @@ class LookPanels(QtWidgets.QWidget):
     being state.clim; with an Auto button for the gas), its colormap and (more) its opacity. The
     sinks': the sink look (SinkLook), and the per-key star exposure and extinction.
 
-    keyed (the movie editor): the colormap and the opacity each have a "key" checkbox:
-    unticked the control edits the movie's default (the look), ticked it sets the value at
-    this key (state.layers). Without keys (the view mode) they edit the look.
+    keyed (the movie editor): a KeyMark beside each value a key holds; hollow, the colormap's and
+    the opacity's controls edit the movie's default (the look), full they set the value at this key
+    (state.layers). Without keys (the view mode) they edit the look.
 
     set_look(look, state) shows a look and a camera state; the controls edit the current
     ones (get_look(), get_state(): the owner may have replaced them since) and call
@@ -215,11 +255,6 @@ class LookPanels(QtWidgets.QWidget):
         self.look, self.state = None, None
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        self.key_label = QtWidgets.QLabel()
-        self.key_label.setTextFormat(Qt.TextFormat.RichText)
-        self.key_label.setWordWrap(True)
-        self.key_label.setVisible(keyed)
-        lay.addWidget(self.key_label)
         self.panels = QtWidgets.QVBoxLayout()
         self.panels.setContentsMargins(0, 0, 0, 0)
         lay.addLayout(self.panels)
@@ -232,13 +267,15 @@ class LookPanels(QtWidgets.QWidget):
         self.expo.setToolTip("star brightness, per key (with auto exposure: added to it)")
         self.ext = dspin(0, 100, 2, 0.25)
         self.ext.setToolTip("extinction of the starlight by the gas in front of the stars, per key (× the physical one)")
-        self.sink_look.form.addRow("star exposure", self.expo)
-        self.sink_look.more_form.addRow("star extinction ×", self.ext)
+        self.star_marks = [KeyMark(what) for what in ("star exposure", "star extinction")] if keyed else [None, None]
+        self._expo_row, self._ext_row = (marked(w, m) for w, m in zip((self.expo, self.ext), self.star_marks))
+        self.sink_look.form.addRow("star exposure", self._expo_row)
+        self.sink_look.more_form.addRow("star extinction ×", self._ext_row)
         self.expo.valueChanged.connect(lambda x: self._state_edit(lambda st: setattr(st, "exposure", x)))
         self.ext.valueChanged.connect(lambda x: self._state_edit(lambda st: setattr(st, "extinction", x)))
         lay.addWidget(self.sink_look)
         self.names = []
-        self.rows = {}  # name -> {"section", "show" (its checkbox), "lo", "hi", "cmap", "opacity", ["cmap_key", "opacity_key"]}
+        self.rows = {}  # name -> {"section", "show" (its checkbox), "lo", "hi", "cmap", "opacity", ["clim_key", "cmap_key", "opacity_key": their KeyMark]}
         self.set_layers([("gas", "sph")])
 
     # -- building
@@ -267,7 +304,9 @@ class LookPanels(QtWidgets.QWidget):
             b.clicked.connect(lambda _=False, n=name: self.auto_clim(n))
             rr.addWidget(b)
         clim_label = QtWidgets.QLabel(range_label(None, "", "log"))
-        form.addRow(clim_label, rr)
+        if self.keyed:
+            r["clim_key"] = KeyMark("colour range", None if name == "gas" else lambda on, n=name: self._key_toggled(n, "clim", on))
+        form.addRow(clim_label, marked(rr, r.get("clim_key")))
         lo.setToolTip("colour range of this layer, per key (log10 of the values on a log scale)")
         r.update(lo=lo, hi=hi, clim_label=clim_label)
         cmap = QtWidgets.QComboBox()
@@ -277,17 +316,8 @@ class LookPanels(QtWidgets.QWidget):
         r.update(cmap=cmap, opacity=opacity)
         for form_, key, w, label in ((form, "cmap", cmap, "colormap"), (more, "opacity", opacity, "opacity")):
             if self.keyed:
-                kb = QtWidgets.QCheckBox("key")
-                kb.setToolTip(f"ticked: this key sets the {label} (fading from the previous key's over the segment);\n"
-                              f"unticked: the movie's {label}, for every key that does not set its own")  # fmt: skip
-                row = QtWidgets.QHBoxLayout()
-                row.addWidget(w, 1)
-                row.addWidget(kb)
-                form_.addRow(label, row)
-                kb.toggled.connect(lambda on, n=name, k=key: self._key_toggled(n, k, on))
-                r[f"{key}_key"] = kb
-            else:
-                form_.addRow(label, w)
+                r[f"{key}_key"] = KeyMark(label, lambda on, n=name, k=key: self._key_toggled(n, k, on))
+            form_.addRow(label, marked(w, r.get(f"{key}_key")))
         show.toggled.connect(lambda on, n=name: self._look_edit(lambda look: self._show_layer(look, n, on)))
         lo.valueChanged.connect(lambda _=0, n=name: self._clim_edited(n, 0))
         hi.valueChanged.connect(lambda _=0, n=name: self._clim_edited(n, 1))
@@ -361,10 +391,12 @@ class LookPanels(QtWidgets.QWidget):
             lo, hi = self._to_display(at["clim"], opts["scale"], cgs)
             r["lo"].setValue(lo)
             r["hi"].setValue(hi)
+            if self.keyed:
+                r["clim_key"].set_state(key is not None, name == "gas" or "clim" in kv)
             for k in ("cmap", "opacity"):
                 own = self.keyed and k in kv
                 if self.keyed:
-                    r[f"{k}_key"].setChecked(own)
+                    r[f"{k}_key"].set_state(key is not None, own)
                 v = kv[k] if own else opts[k]
                 if k == "cmap":
                     w = cmap_weights(v)
@@ -381,15 +413,11 @@ class LookPanels(QtWidgets.QWidget):
         self.expo.setValue(state.exposure)
         self.ext.setValue(state.extinction)
         stars = has_stars(look)
-        self.sink_look.form.setRowVisible(self.expo, stars)
-        self.sink_look.more_form.setRowVisible(self.ext, stars)
+        self.sink_look.form.setRowVisible(self._expo_row, stars)
+        self.sink_look.more_form.setRowVisible(self._ext_row, stars)
         if self.keyed:
-            self.key_label.setText(
-                f"<span style='color:#ffd23c'>◆ keyframe {key + 1}</span>: Σ ranges, star exposure and the values ticked "
-                "<i>key</i> are this key's" if key is not None
-                else "<span style='color:#999'>Σ ranges, star exposure and values ticked <i>key</i> are per key: "
-                "they are keyed with the camera (K)</span>"
-            )
+            for mark in self.star_marks:
+                mark.set_state(key is not None)
         self._updating = False
         self.sink_look.set_look(look)
 
@@ -444,12 +472,15 @@ class LookPanels(QtWidgets.QWidget):
         self._state_edit(set_clim)
 
     def _value(self, name, k):
+        """The value shown of a layer's option (its range: as kept, in cgs)."""
         r = self.rows[name]
+        if k == "clim":
+            return layer_at(layer_look(self.get_look(), name), name, self.get_state())["clim"]
         return r["cmap"].currentText() if k == "cmap" else r["opacity"].value()
 
     def _value_edited(self, name, k):
         r = self.rows[name]
-        if self.keyed and r[f"{k}_key"].isChecked():
+        if self.keyed and r[f"{k}_key"].own:
             self._state_edit(lambda st: st.layers.setdefault(name, {}).__setitem__(k, self._value(name, k)))
         else:
             self._look_edit(lambda look: layer_look(look, name).__setitem__(k, self._value(name, k)))
@@ -584,104 +615,20 @@ def dspin(lo, hi, dec=3, step=0.1, suffix=""):
     return s
 
 
-class CameraInspector(QtWidgets.QGroupBox):
-    def __init__(self, ed):
-        super().__init__("Camera")
-        self.ed = ed
-        lay = self.form = QtWidgets.QFormLayout(self)
-        lay.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        self.header = QtWidgets.QLabel()
-        lay.addRow(self.header)
-        self.vectors = CameraVectors(ed, ed, lay)
-        self.vec = self.vectors.boxes
-        self.fov = dspin(1, 150, 2, 1, "°")
-        self.dump = dspin(0, 1e5, 2, 1)
-        self.dump_label = QtWidgets.QLabel()
-        for w in (self.fov, self.dump):
-            w.valueChanged.connect(self._edited)
-        lay.addRow("fov (vertical)", self.fov)
-        self.frame_height = CameraLength(ed, ed, "frame_height")
-        lay.addRow("frame height", self.frame_height)
-        drow = QtWidgets.QHBoxLayout()
-        drow.addWidget(self.dump)
-        drow.addWidget(self.dump_label, 1)
-        lay.addRow("dump index", drow)
-        self.ease = QtWidgets.QCheckBox("ease: the camera comes to rest at this key")
-        self.ease.setToolTip(
-            "zero velocity at this keyframe: the camera slows down into it and starts again from rest\n"
-            "(typically the first and last keys of a shot)"
-        )
-        self.ease.toggled.connect(self._edited)
-        lay.addRow("motion", self.ease)
-        self.modes = CameraModes(ed, "; switched at this key")
-        lay.addRow("view", self.modes)
-
-        btns = QtWidgets.QHBoxLayout()
-        for text, fn in (
-            ("◆ Key (K)", ed.key_current),
-            ("Delete key", lambda: ed.delete_key(ed.key_index())),
-            ("Level horizon", self._level),
-        ):
-            b = QtWidgets.QPushButton(text)
-            b.clicked.connect(fn)
-            btns.addWidget(b)
-        lay.addRow(btns)
-        self._updating = False
-
-    def _level(self):
-        self.ed.live.level()
-        self.ed.live_changed()
-        self.ed.commit()
-
-    def refresh(self):
-        ed = self.ed
-        on = ed.key_index()
-        if on is not None:
-            self.header.setText(f"<b style='color:#ffd23c'>◆ keyframe {on + 1}</b> at t = {ed.path.keyframes[on].t:.3f} s — edits change the key")
-        elif ed.live_dirty:
-            self.header.setText("<b style='color:#ff6e5a'>● live camera, not keyed</b> — K to insert a keyframe")
-        else:
-            self.header.setText("interpolated camera — edit it then press K to key it")
-        st = ed.live
-        self._updating = True
-        self.vectors.set_state(st)
-        self.fov.setValue(st.fov)
-        self.dump.setMaximum(max(len(ed.path.dumps) - 1, 0))
-        self.dump.setValue(st.dump)
-        if ed.path.dumps:
-            self.dump_label.setText(os.path.basename(ed.path.dumps[ed.path.dump_index(st)]))
-        self.ease.setChecked(st.ease)
-        self.modes.set_state(st)
-        self.frame_height.set_state(st)
-        self.form.setRowVisible(self.frame_height, st.ortho)
-        self.form.setRowVisible(self.fov, not st.ortho)
-        self._updating = False
-
-    def _edited(self):
-        if self._updating:
-            return
-        # only the edited field: the others would be rounded to the displayed decimals
-        st = self.ed.live
-        w = self.sender()
-        if w is self.fov:
-            st.fov = w.value()
-        elif w is self.dump:
-            self.ed.path.move_dump(st, w.value())  # a following camera moves with its sink
-        elif w is self.ease:
-            st.ease = w.isChecked()
-        self.ed.live_changed(from_inspector=True)
-        self.ed.commit()
-
-
-class CameraVectors:
+class CameraPanel(Section):
     """
-    The camera's position, target and up vector [code units], as rows added to a camera panel's
-    form (both modes). ed: the Editor; owner: the mode, whose live camera they edit.
+    Where the camera is, in numbers (both modes): its position, target and up vector [code units]. Its
+    fov and distance, or frame height, are in the tools (frame.ViewTools). ed: the Editor; owner:
+    the mode, whose live camera they edit; keyed: with the marks of the values each key has.
     """
 
-    def __init__(self, ed, owner, form):
+    def __init__(self, ed, owner, place, keyed=False, opened=False):
+        super().__init__("Camera", f"{place}/camera", "where the camera is, in numbers", opened=opened)
+        self.set_summary("position, target, up")
         self._updating = False
+        self.form = QtWidgets.QFormLayout(self.body)
         self.ed, self.owner = ed, owner
+        self.marks = []
         self.boxes = {}  # "pos", "target", "up" -> its 3 spin boxes
         for name in ("pos", "target", "up"):
             row = QtWidgets.QHBoxLayout()
@@ -697,10 +644,14 @@ class CameraVectors:
                     b.setToolTip(f"set the up direction exactly to +{axis} (the camera keeps its view direction)")
                     b.clicked.connect(lambda _=False, i=i: self._set_up(i))
                     row.addWidget(b)
-            form.addRow(name, row)
+            if keyed:
+                self.marks.append(KeyMark({"pos": "position", "up": "up direction"}.get(name, name)))
+            self.form.addRow(name, marked(row, self.marks[-1] if keyed else None))
 
-    def set_state(self, state):
+    def set_state(self, state, on_key=False):
         self._updating = True
+        for mark in self.marks:
+            mark.set_state(on_key)
         for name, boxes in self.boxes.items():  # up as typed: Camera3d orthogonalises it to the view direction
             for b, x in zip(boxes, getattr(state, name)):
                 b.setValue(float(x))
@@ -739,8 +690,8 @@ class CameraLength(QtWidgets.QDoubleSpinBox):
     """
 
     TIPS = {
-        "distance": "distance from the camera to its target",
-        "frame_height": "height of the picture (wheel, + / -): the scale of an orthographic view",
+        "distance": "distance from the camera to its target (wheel)",
+        "frame_height": "height of the picture (wheel): the scale of an orthographic view",
     }
 
     def __init__(self, ed, owner, name):
@@ -766,36 +717,6 @@ class CameraLength(QtWidgets.QDoubleSpinBox):
         st.dolly(value / self.ed.length_factors()[2] / getattr(st, self.name))
         self.owner.live_changed()
         self.owner.commit()
-
-
-class CameraModes(QtWidgets.QWidget):
-    """
-    How the camera draws (the movie editor's; the view mode has them in frame.ViewTools): orthographic or in
-    perspective, a slice or whole columns. owner: the mode (set_ortho, set_slice on its live
-    camera); note: added to the tips.
-    """
-
-    def __init__(self, owner, note=""):
-        super().__init__()
-        self._updating = False
-        lay = QtWidgets.QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        self.ortho = QtWidgets.QCheckBox("orthographic: parallel lines of sight")
-        self.ortho.setToolTip("the view from infinity: an object has the same size at any depth, lengths are exact\n"
-                              f"everywhere; what is at the target keeps its size{note}")  # fmt: skip
-        self.slice = QtWidgets.QCheckBox("slice: the plane through the target")
-        self.slice.setToolTip("draw the layers on the plane through the target facing the camera (their density, or\n"
-                              f"quantity, there), with the sinks near it; the colour ranges are refitted{note}")  # fmt: skip
-        self.ortho.toggled.connect(lambda on: None if self._updating else owner.set_ortho(on))
-        self.slice.toggled.connect(lambda on: None if self._updating else owner.set_slice(on))
-        lay.addWidget(self.ortho)
-        lay.addWidget(self.slice)
-
-    def set_state(self, state):
-        self._updating = True
-        self.ortho.setChecked(state.ortho)
-        self.slice.setChecked(state.slice)
-        self._updating = False
 
 
 class OverlaysBox(Section):
@@ -897,105 +818,6 @@ class OverlaysBox(Section):
 
     def _summarize(self, look):
         self.set_summary(", ".join(self.NAMES[n][0] for n in self.rows if look["overlays"][n]["show"]) or "none")
-
-
-class MovieInspector(QtWidgets.QWidget):
-    """The movie editor's right panel: the movie (duration, fps, sizes), then what is drawn (LookPanels, OverlaysBox)."""
-
-    def __init__(self, ed):
-        super().__init__()
-        self.ed = ed
-        outer = QtWidgets.QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        box = QtWidgets.QGroupBox("Movie")
-        lay = QtWidgets.QFormLayout(box)
-        self.duration = dspin(0.1, 3600, 2, 1, " s")
-        self.fps = dspin(1, 240, 2, 1)
-        self.res = QtWidgets.QComboBox()
-        self.res.addItems(list(RESOLUTIONS))
-        self.prev = QtWidgets.QComboBox()
-        self.prev.addItems([str(w) for w in PREVIEW_WIDTHS])
-        self.look_panels = self.layer_look = LookPanels(self._panel_edited, lambda: ed.path.look, lambda: ed.live,
-                                                        keyed=True, auto_clim=ed.auto_clim, first_shown=ed.first_shown,
-                                                        set_quantity=ed.set_quantity, display=ed.layer_display,
-                                                        lengths=ed.length_factors, place="movie")  # fmt: skip
-        self.overlays = OverlaysBox(self._edited, lambda: ed.path.look, ed.author, "movie")
-        self.sink_look = self.look_panels.sink_look
-        # shortcuts to the sink controls
-        sl = self.sink_look
-        self.sinks, self.star_racc, self.core_r = sl.mode, sl.thr, sl.radius
-        self.psf, self.spike, self.glow = sl.psf, sl.spike, sl.glow
-        self.checks = sl.checks
-        self.grid = QtWidgets.QCheckBox("thirds grid")
-        self.grid.toggled.connect(self._grid)
-        for w in (self.duration, self.fps):
-            w.valueChanged.connect(self._edited)
-        for w in (self.res, self.prev):
-            w.currentIndexChanged.connect(self._edited)
-        lay.addRow("duration", self.duration)
-        lay.addRow("fps", self.fps)
-        lay.addRow("output", self.res)
-        lay.addRow("preview width", self.prev)
-        lay.addRow(self.grid)
-        outer.addWidget(box)
-        outer.addWidget(self.look_panels)
-        outer.addWidget(self.overlays)
-        outer.addStretch(1)
-        self._updating = False
-
-    def _grid(self, on):
-        self.ed.viewfinder.show_grid = on
-        self.ed.viewfinder.update()
-
-    def refresh(self):
-        ed = self.ed
-        path = ed.path
-        self._updating = True
-        self.duration.setValue(path.duration)
-        self.fps.setValue(path.fps)
-        res = tuple(path.resolution)
-        names = [k for k, v in RESOLUTIONS.items() if v == res]
-        if not names:
-            name = f"{res[0]}x{res[1]}"
-            RESOLUTIONS[name] = res
-            self.res.addItem(name)
-            names = [name]
-        self.res.setCurrentText(names[0])
-        self.prev.setCurrentText(str(ed.preview_width))
-        self.overlays.set_look(path.look)
-        self.core_r.setSpecialValueText(ed.disc_radius_hint(path.look))
-        self._updating = False
-        self.refresh_state()
-
-    def refresh_state(self):
-        """The panels of the layers with the live camera's per-key values (called when it changes)."""
-        ed = self.ed
-        self.look_panels.set_layers(ed.dump_layers(), ed.dump_quantities())
-        self.look_panels.set_look(ed.path.look, ed.live, ed.key_index())
-        self.core_r.setSpecialValueText(ed.disc_radius_hint(ed.path.look))
-
-    def _panel_edited(self, what):
-        ed = self.ed
-        if what == "state":  # a per-key value: the live camera (the key under the playhead)
-            ed.live_changed(from_inspector=True)
-            ed.commit()
-            return
-        self._edited()
-
-    def _edited(self):
-        if self._updating:
-            return
-        ed = self.ed
-        path = ed.path
-        path.duration = self.duration.value()
-        path.fps = self.fps.value()
-        path.resolution = RESOLUTIONS[self.res.currentText()]
-        ed.preview_width = int(self.prev.currentText())
-        self.core_r.setSpecialValueText(ed.disc_radius_hint(path.look))
-        path.invalidate()
-        ed.path_edited()
-        ed.commit()
-        self.refresh_state()  # the panels of the ticked layers, the controls of the sink mode
 
 
 # ====================================================================== dialogs
