@@ -173,6 +173,7 @@ class MoviePanel(QtWidgets.QWidget):
         self.movie.set_summary(f"{path.duration:g} s · {path.fps:g} fps · {res[0]}×{res[1]}")
         self.keyframe.refresh()
         self.look_panels.set_layers(ed.dump_layers(), ed.dump_quantities(), ed.layer_titles())
+        self.sink_look.setVisible(ed.has_sinks())
         self.look_panels.set_look(path.look, ed.live, ed.key_index())
         self.sink_look.radius.setSpecialValueText(ed.disc_radius_hint(path.look))
         self.camera.set_state(ed.live, ed.key_index() is not None)

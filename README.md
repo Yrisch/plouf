@@ -247,7 +247,7 @@ each with `show`, `cmap`, `clim` (`null`: its Σ range is the keys') and `opacit
 layer shown is opaque; each next one is blended over it, more opaque where it is denser
 (opacity × its colormap position), so gas and dust can be seen together. In both
 modes the panel has a section per layer the dumps have (read from the first
-and last dump) that plouf can draw, and one for the **sinks**; its checkbox draws it. A column layer's has its
+and last dump) that plouf can draw, and one for the **sinks**, if a dump has any; its checkbox draws it. A column layer's has its
 quantity, its log Σ range, its colormap and its opacity; the sinks' has the sink mode, the controls of that mode and, with stars,
 the star exposure and extinction. Σ ranges, star exposure and extinction belong to the
 camera: in the movie editor they are the key's, in the view mode the view's. Each column

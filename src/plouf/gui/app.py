@@ -158,7 +158,7 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
         self.tracks_status = "no simulation dumps"
         self._tracks_job = None
         self._format = (None, None)  # (first dump, its detected format): dump_format
-        self._layers = (None, None, {}, None)  # (dumps key, [(name, kind)], {name: Layer}, code units): dump_layers
+        self._layers = (None, None, {}, None, True)  # (dumps key, [(name, kind)], {name: Layer}, code units, sinks?): dump_layers, has_sinks
 
         self.mode = None  # "view" or "movie", see set_mode
         self.starlight = StarLight()  # star colours / auto exposure in the editor
@@ -504,6 +504,7 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
             self.statusBar().showMessage(f"sink trajectories: {tr.nsink} sinks in {tr.ndump} dumps", 5000)
             self.ensure_targets()
             self.path_edited()
+            self.viewmode.panel.refresh()  # now it is known if there are sinks
         else:
             self.ensure_tracks()
 
@@ -516,7 +517,7 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
         """
         look = self.path.look if look is None else look
         kinds = [k for _, k in self.dump_layers()]
-        if (self.tracks is None or self.tracks.nsink) and look.get("show_sinks", True):
+        if self.has_sinks() and look.get("show_sinks", True):
             kinds.append("points")
         return methods_for(kinds)
 
@@ -620,7 +621,7 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
         fmt = self.dump_format() if dumps else None
         key = (tuple(ends), fmt)
         if self._layers[0] != key:
-            found, objs, code = {}, {}, None
+            found, objs, code, sinks = {}, {}, None, not dumps
             if fmt is not None:
                 kinds = drawable_kinds()
                 try:
@@ -628,6 +629,7 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
                     for d in ends:
                         dump = reader.open(d)
                         code = code or {k: dump.units[k] for k in ("udist", "umass", "utime")}
+                        sinks = sinks or (dump.sinks is not None and dump.sinks.n > 0)
                         for layer in dump.layers.values():
                             if layer.kind in kinds:
                                 name = dump.look_name(layer)
@@ -635,8 +637,18 @@ class Editor(LiveCamera, QtWidgets.QMainWindow):
                                 objs.setdefault(name, layer)  # its structure: fields, dimensions
                 except (OSError, ValueError) as e:
                     self.statusBar().showMessage(f"layers: {e}", 10000)
-            self._layers = (key, list(found.items()) or [(MAIN_LAYER, "sph")], objs, code)
+            self._layers = (key, list(found.items()) or [(MAIN_LAYER, "sph")], objs, code, sinks)
         return self._layers[1]
+
+    def has_sinks(self):
+        """
+        True if some dump has sinks (the sinks' section and tracking method are offered), even formed
+        midway; until the trajectories are read, if the first or the last dump has. True without dumps.
+        """
+        if self.tracks is not None and self.tracks_dumps == tuple(self.path.dumps):
+            return self.tracks.nsink > 0
+        self.dump_layers()
+        return self._layers[4]
 
     def code_units(self):
         """cgs values of the dumps' code units ({"udist", "umass", "utime"}), None without dumps."""

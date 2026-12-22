@@ -480,6 +480,7 @@ def test_dumps_without_gas(qapp, tmp_path, monkeypatch):
         rows = vm.panel.look_panels.rows
         assert rows["gas"]["section"].title() == "Dark matter" and rows["stars"]["section"].title() == "Stars"
         assert ed.path.tracks.nsink == 0 and "sink" not in ed.track_methods() and "group" in ed.track_methods()
+        assert vm.panel.sink_look.isHidden() and ed.panel.sink_look.isHidden()  # nothing to say about sinks
         assert not vm.layer_samples
         rows["stars"]["show"].setChecked(True)
         assert wait(qapp, lambda: "stars" in vm.layer_samples)
@@ -487,6 +488,29 @@ def test_dumps_without_gas(qapp, tmp_path, monkeypatch):
         ed.path.dumps = []
         vm.panel.refresh()
         assert rows["gas"]["section"].title() == "Gas"  # nothing loaded
+    finally:
+        close_editor(qapp, ed)
+
+
+def test_the_sinks_section_is_there_if_a_dump_has_sinks(qapp, tmp_path, monkeypatch):
+    """Those formed and gone between the first and the last dump count too, once the trajectories are read."""
+    from phantom import write_dump
+
+    x = np.random.default_rng(0).normal(size=(4, 200))
+    gas = {"x": x[0], "y": x[1], "z": x[2], "h": np.full(200, 0.3)}
+    sink = {"x": np.zeros(1), "y": np.zeros(1), "z": np.zeros(1), "m": np.ones(1), "h": np.full(1, 0.01)}
+    dumps = [str(tmp_path / f"d_{i}") for i in range(3)]
+    for i, d in enumerate(dumps):
+        write_dump(d, float(i), gas, sink if i == 1 else None)
+    ed = make_editor(qapp, types.SimpleNamespace(dumps=dumps[::2]), monkeypatch)
+    try:
+        sections = [ed.viewmode.panel.sink_look, ed.panel.sink_look]
+        assert sections[0].isHidden()  # the first and the last dump have none
+        assert wait(qapp, lambda: ed.path.tracks is not None)
+        assert all(s.isHidden() for s in sections) and "sink" not in ed.track_methods()
+        ed.set_dumps(dumps)
+        assert wait(qapp, lambda: ed.path.tracks is not None and ed.path.tracks.ndump == 3)
+        assert not any(s.isHidden() for s in sections) and "sink" in ed.track_methods()
     finally:
         close_editor(qapp, ed)
 
