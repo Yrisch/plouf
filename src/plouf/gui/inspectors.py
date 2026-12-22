@@ -787,19 +787,21 @@ class OverlaysBox(QtWidgets.QGroupBox):
     """
     The marks drawn over the picture (render/overlays.py), in a look: a checkbox per overlay and,
     ticked, its options. Shared by the movie editor and the view mode; they edit get_look() (the
-    owner may have replaced it since set_look) and call on_edit().
+    owner may have replaced it since set_look) and call on_edit(). author: whose watermark it is
+    (gui/author.py), told of the ones entered.
     """
 
     NAMES = {  # overlay -> (checkbox text, tip)
         "time": ("time", "the simulation time"),
+        "watermark": ("watermark", "who made the picture: a text, then a ©"),
         "scale_bar": ("scale bar", "a round length in the display unit; in perspective, exact on the plane through the target"),
         "colorbar": ("colorbars", "the colour range of each layer drawn, in the display units"),
     }
 
-    def __init__(self, on_edit, get_look):
+    def __init__(self, on_edit, get_look, author):
         super().__init__("Overlays")
         self._updating = False
-        self.on_edit, self.get_look = on_edit, get_look
+        self.on_edit, self.get_look, self.author = on_edit, get_look, author
         self.setToolTip("what is written over the picture, in the renders and the instant views")
         lay = QtWidgets.QVBoxLayout(self)
         self.rows = {}  # overlay -> {"show", "size", "anchor", "opacity", "body" (the options, shown when it is ticked)}
@@ -814,6 +816,9 @@ class OverlaysBox(QtWidgets.QGroupBox):
             body = QtWidgets.QWidget()
             form = QtWidgets.QFormLayout(body)
             form.setContentsMargins(16, 0, 0, 0)
+            if name == "watermark":
+                self.text = self._watermark_text()
+                form.addRow("text", self.text)
             form.addRow("size", size)
             form.addRow("position", anchor)
             form.addRow("opacity", opacity)
@@ -825,8 +830,32 @@ class OverlaysBox(QtWidgets.QGroupBox):
             anchor.currentTextChanged.connect(lambda x, n=name: self._edit(n, "anchor", x))
             opacity.valueChanged.connect(lambda x, n=name: self._edit(n, "opacity", x))
 
+    def _watermark_text(self):
+        """The line where the watermark's text is entered."""
+        text = QtWidgets.QLineEdit()
+        text.setPlaceholderText("no watermark")
+        text.setToolTip("your name, group, ...: a © is added at its end")
+        text.editingFinished.connect(self._sign)
+        text.returnPressed.connect(text.clearFocus)
+        return text
+
+    def _sign(self):
+        """The watermark's text was entered: remembered for the next looks."""
+        text = self.text.text().strip()
+        self.text.setModified(False)
+        if self._updating or text == self.get_look()["overlays"]["watermark"]["text"]:
+            return
+        self.author.remember(text)
+        self._edit("watermark", "text", text)
+
+    def _show_watermark(self, look):
+        text = look["overlays"]["watermark"]["text"]
+        if self.text.text() != text and not (self.text.hasFocus() and self.text.isModified()):  # (not while typing)
+            self.text.setText(text)
+
     def set_look(self, look):
         self._updating = True
+        self._show_watermark(look)
         for name, r in self.rows.items():
             opts = look["overlays"][name]
             r["show"].setChecked(bool(opts["show"]))
@@ -839,7 +868,11 @@ class OverlaysBox(QtWidgets.QGroupBox):
     def _edit(self, name, option, value):
         if self._updating:
             return
-        self.get_look()["overlays"][name][option] = value
+        opts = self.get_look()["overlays"][name]
+        opts[option] = value
+        if name == "watermark" and option == "show" and value and not opts["text"]:
+            opts["text"] = self.author.name()  # nothing to show yet: signed by the author
+            self._show_watermark(self.get_look())
         self.rows[name]["body"].setVisible(self.rows[name]["show"].isChecked())
         self.on_edit()
 
@@ -864,7 +897,7 @@ class MovieInspector(QtWidgets.QWidget):
                                                         keyed=True, auto_clim=ed.auto_clim, first_shown=ed.first_shown,
                                                         set_quantity=ed.set_quantity, display=ed.layer_display,
                                                         lengths=ed.length_factors)  # fmt: skip
-        self.overlays = OverlaysBox(self._edited, lambda: ed.path.look)
+        self.overlays = OverlaysBox(self._edited, lambda: ed.path.look, ed.author)
         self.sink_look = self.look_panels.sink_look
         # shortcuts to the sink controls
         sl = self.sink_look

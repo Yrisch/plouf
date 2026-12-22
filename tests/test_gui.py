@@ -86,8 +86,10 @@ def wait(app, cond, tmax=20.0):
 
 def make_editor(qapp, sim, monkeypatch, path=None):
     from plouf.gui import app as gui_app
+    from plouf.gui import author
 
     monkeypatch.setattr(gui_app, "RenderClient", StubRenderClient)
+    monkeypatch.setattr(author, "system_name", lambda: "A. Tester")
     args = argparse.Namespace(dumps=sim.dumps, path=path, sycl="0:0", sample=1000, keyboard="qwerty", format=None,
                               proxy_cache=100, engine="auto")  # fmt: skip
     ed = gui_app.Editor(args)
@@ -249,6 +251,7 @@ def test_overlays_box_edits_the_look_in_both_modes(qapp, viewer):
         r["show"].setChecked(False)
         assert look()["overlays"]["time"]["show"] is False and r["body"].isHidden()
     cv = viewer.canvas
+    viewer.look["overlays"]["watermark"]["show"] = False
     viewer.preview_key = None  # the proxy is shown, not a render
     assert wait(qapp, lambda: cv.proxy_image() is not None)
     cv.grab()
@@ -262,6 +265,63 @@ def test_overlays_box_edits_the_look_in_both_modes(qapp, viewer):
     cv.grab()
     assert cv._overlays[1] is drawn  # not drawn again for a camera move
     assert ed.legend(viewer.live).time == viewer.dump_time_text(0, 2)
+
+
+def test_watermark_signs_the_new_looks(qapp, viewer, tmp_path):
+    """On by default with the author's name in both modes; the last one entered is remembered, and saved in the path; older paths have none."""
+    from plouf.gui.author import Author
+
+    ed, box = viewer.ed, viewer.panel.overlays
+    settings = QtCore.QSettings(str(tmp_path / "s.ini"), QtCore.QSettings.Format.IniFormat)
+    ed.author.settings = settings
+    for look in (viewer.look, ed.path.look):
+        w = look["overlays"]["watermark"]
+        assert w["show"] and w["text"] == "A. Tester"
+    box.text.setText("My Group")
+    box.text.editingFinished.emit()
+    assert viewer.look["overlays"]["watermark"]["text"] == "My Group" and ed.path.look["overlays"]["watermark"]["text"] == "A. Tester"
+    assert Author(settings).name() == "My Group"  # another session
+    ed.new_path()
+    assert ed.path.look["overlays"]["watermark"]["text"] == "My Group"
+    f = str(tmp_path / "p.json")
+    ed.path.save(f)
+    settings.clear()
+    ed.saved = ed.history[ed.hpos]
+    ed.open_path(f)
+    assert ed.path.look["overlays"]["watermark"]["text"] == "My Group"  # the path's, whoever opens it
+    # an older path: unticked; ticking it signs it
+    ed.path.look["overlays"]["watermark"].update(show=False, text="")
+    settings.clear()
+    ed.movie_insp.refresh()
+    ed.movie_insp.overlays.rows["watermark"]["show"].setChecked(True)
+    assert ed.path.look["overlays"]["watermark"]["text"] == "A. Tester" == ed.movie_insp.overlays.text.text()
+
+
+def test_system_name(monkeypatch):
+    """git's user, else the account's full name, else its login."""
+    import subprocess
+    from types import SimpleNamespace
+
+    from plouf.gui import author
+
+    def name(git, full="Full Name,room,phone"):
+        def run(*a, **k):
+            if isinstance(git, Exception):
+                raise git
+            return SimpleNamespace(returncode=0 if git else 1, stdout=git)
+
+        monkeypatch.setattr(subprocess, "run", run)
+        monkeypatch.setattr("pwd.getpwnam", lambda u: SimpleNamespace(pw_gecos=full))
+        monkeypatch.setattr("getpass.getuser", lambda: "login")
+        author.system_name.cache_clear()
+        return author.system_name()
+
+    try:
+        assert name("Git Name\n") == "Git Name"
+        assert name("") == "Full Name" == name(FileNotFoundError()) == name(subprocess.TimeoutExpired("git", 2))
+        assert name("", full="") == "login"
+    finally:
+        author.system_name.cache_clear()
 
 
 def test_the_instant_views_and_the_renders_write_the_same_legend(qapp, viewer, sim, monkeypatch):
@@ -644,7 +704,8 @@ def test_proxy_stars_are_drawn_with_the_gas_not_ahead_of_it(qapp, viewer):
     cv = viewer.canvas
     viewer.set_dump(3)  # every sink alive
     viewer.look.update(sinks="stars", show_gas=False, show_cores=False)  # only the stars, on black
-    viewer.look["overlays"]["time"]["show"] = False
+    for o in viewer.look["overlays"].values():
+        o["show"] = False
     viewer.live.exposure = 3.0  # bright dots
     viewer.live_changed()
     assert wait(qapp, lambda: viewer.proxy_path == viewer.dump_path() and cv.proxy_ready())

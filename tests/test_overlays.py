@@ -10,7 +10,7 @@ import pytest
 
 from plouf.data.units import length_label, number
 from plouf.path.camera import CamState, project
-from plouf.path.campath import DEFAULT_OVERLAYS, new_look
+from plouf.path.campath import DEFAULT_OVERLAYS, CameraPath, new_look
 from plouf.render.colormaps import lut
 from plouf.render.legend import Colorbar, Legend, make_legend
 from plouf.render.overlays import ANCHORS, COLORBAR_HEIGHT, SCALE_BAR_MAX, draw_overlays, patches, round_below, text_font, ticks
@@ -63,8 +63,29 @@ def test_overlays_opacity_and_what_is_not_drawn():
         assert patches(look, legend, 200, 108) == [] and draw_overlays(img, look, legend) is img
 
 
-def test_only_the_time_is_shown_by_default():
-    assert [n for n, o in new_look()["overlays"].items() if o["show"]] == ["time"]
+def test_shown_by_default():
+    assert [n for n, o in new_look()["overlays"].items() if o["show"]] == ["time", "watermark"]
+    assert len(patches(new_look(), Legend(time="t = 1.0"), 192, 108)) == 1  # (a watermark nobody signed is nothing)
+
+
+def test_older_paths_have_no_watermark():
+    for look in ({"time_label": True}, {"overlays": {"time": {"size": 20.0}}}):
+        assert CameraPath.from_dict({"look": look}).look["overlays"]["watermark"]["show"] is False
+    signed = {"overlays": {"watermark": {"text": "me"}}}
+    w = CameraPath.from_dict({"look": signed}).look["overlays"]["watermark"]
+    assert w["show"] and w["text"] == "me"
+
+
+def test_watermark_ends_with_a_copyright_sign():
+    """Added once; nothing drawn without a text."""
+
+    def draw(text):
+        return draw_overlays(np.zeros((1080, 1920, 3), np.uint8), only("watermark", text=text), Legend())
+
+    assert draw("Me").any()
+    np.testing.assert_array_equal(draw("Me"), draw("Me ©"))
+    assert (draw("Me") != draw("Me ®")).any()
+    assert not draw(" ").any() and not draw("").any()
 
 
 def test_round_numbers():
@@ -142,6 +163,7 @@ def test_marks_at_one_anchor_do_not_overlap():
     leg = Legend("t = 1.0 Myr", 3.0, "pc", (Colorbar("a", 0, 1, "inferno"), Colorbar("b", 0, 1, "magma")))
     for anchor in ANCHORS:
         look = {"overlays": {n: {"show": True, "anchor": anchor} for n in DEFAULT_OVERLAYS}}
+        look["overlays"]["watermark"]["text"] = "Me"
         seen = np.zeros((1080, 1920), int)
         for x, y, px in patches(look, leg, 1920, 1080):
             ys, xs = np.nonzero(px[..., 3])

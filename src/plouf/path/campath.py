@@ -179,6 +179,9 @@ DEFAULT_LAYER_LOOK = {
 DEFAULT_OVERLAYS = {
     # size: height in px on a 1080 px tall frame (scaled with the frame height); anchor: overlays.ANCHORS
     "time": {"show": True, "size": 36.0, "anchor": "bottom right", "opacity": 1.0},
+    # text: signed with a © (overlays.watermark_mark), empty: nothing drawn. New looks get their
+    # author's name (gui/author.py)
+    "watermark": {"show": True, "size": 24.0, "anchor": "bottom right", "opacity": 0.7, "text": ""},
     "scale_bar": {"show": False, "size": 30.0, "anchor": "bottom left", "opacity": 1.0},
     "colorbar": {"show": False, "size": 26.0, "anchor": "right", "opacity": 1.0},
 }
@@ -661,6 +664,8 @@ class CameraPath:
         look = dict(d.get("look", {}))
         if "look" in d and "sinks" not in look:
             look["sinks"] = "cluster"  # files from before the sink modes: stars and cores, as they were rendered
+        if "look" in d and "watermark" not in look.get("overlays", {}):  # from before the watermark: without, as they were rendered
+            look["overlays"] = {**look.get("overlays", {}), "watermark": {"show": False}}
         p = CameraPath(
             keyframes=[Keyframe.from_dict(k) for k in d.get("keyframes", [])],
             fps=float(d.get("fps", 30.0)),

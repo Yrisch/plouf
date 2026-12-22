@@ -72,7 +72,7 @@ src/plouf/
 | `render/stars.py` | `StarLight` (photometry, PSF look constants, stretch, dots, auto exposure), `star_exposure` | kernels, path |
 | `render/frame.py` | `FrameRenderer`: scene column + sinks + stars + `compose` | render, data |
 | `render/server.py` | `server_main` (the editor's render process) | scenes, render, data |
-| `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `viewmode` (`ViewMode`, `ViewCanvas`, `ViewPanel`), `worldview`, `viewfinder`, `timeline`, `inspectors` (panels, dialogs; `CameraModes`: the orthographic and slice boxes, both modes; `TrackingPanel`: the method clicks pick targets with, a group's radius, Look at / Ride along / Stop, both modes; `LookPanels`: the Layers box and a panel per ticked layer, the sinks' being `SinkLook`, shared by both modes; `OverlaysBox`: the overlays' options, shared by both modes; `Editor.dump_layers` gives the layer rows), `workers` (render process client `RenderClient`, tracks thread, `LatestWorker` for the proxy), `keymaps`, `qtutil` | everything (of `scenes/`: `ENGINES` and `drawable_kinds` only, never a scene) |
+| `gui/*.py` | Qt main window: `app.py` (`Editor`: both modes, menus, movie editor; `main`), `viewmode` (`ViewMode`, `ViewCanvas`, `ViewPanel`), `worldview`, `viewfinder`, `timeline`, `inspectors` (panels, dialogs; `CameraModes`: the orthographic and slice boxes, both modes; `TrackingPanel`: the method clicks pick targets with, a group's radius, Look at / Ride along / Stop, both modes; `LookPanels`: the Layers box and a panel per ticked layer, the sinks' being `SinkLook`, shared by both modes; `OverlaysBox`: the overlays' options, shared by both modes; `Editor.dump_layers` gives the layer rows), `workers` (render process client `RenderClient`, tracks thread, `LatestWorker` for the proxy), `author` (who signs the new looks), `keymaps`, `qtutil` | everything (of `scenes/`: `ENGINES` and `drawable_kinds` only, never a scene) |
 | `render_movie.py` | batch renderer | path, data, scenes, render |
 
 Imports inside the package are relative. Dependency rules:
@@ -286,7 +286,9 @@ Imports inside the package are relative. Dependency rules:
    (`Editor.legend`) and `FrameRenderer.render`'s both come from `make_legend` and are the same
    (`test_the_instant_views_and_the_renders_write_the_same_legend`). Sizes are in px of a
    `REF_HEIGHT` tall frame. Old looks (`time_label`, `label_size`) are read as the time
-   overlay's options (`OLD_OVERLAY_KEYS`).
+   overlay's options (`OLD_OVERLAY_KEYS`). The watermark's text is an option of the look
+   (saved in the path), given to new looks by the GUI only (`gui/author.py`: `Author.new_look`,
+   used wherever the editor makes a look); files without one load with it unticked.
 23. **Orthographic is a camera mode** (`CamState.ortho`, per key, switched at keys, saved only
    when set): the limit fov → 0 from infinity with the frame height at the target kept.
    `project` returns the target's distance as the depth of every point, so whatever scales

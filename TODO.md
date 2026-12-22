@@ -3,10 +3,6 @@
 * **Documentation**: a proper user and developer documentation beyond the README (editor
   workflow, path file format, rendering pipeline, star photometry and PSF, auto exposure
   strategy, stereo, following sinks, how to extend), with figures and examples.
-* **Watermark**: an overlay, on by default (not in older path files): a text or an image,
-  ending with ©. Default text: the last one entered, else `git config user.name`, else the OS
-  account's name; saved in the path file when it is created. Empty or a missing image: no
-  watermark, never a stop. Not on scientific figures.
 * **Scientific plot export** (view mode, orthographic only): an adjustable window on the view
   (options: square, centred), rendered at full resolution in a matplotlib figure (PNG, PDF,
   SVG): automatic axes in the display units (x, y, z, or their exact combination), colorbars on

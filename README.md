@@ -88,7 +88,7 @@ timeline: fly around a dump, step through the dumps, follow a star or the gas, s
 All of them are also in the **Navigate** menu. The panel has the dump slider and
 play controls, the camera (fov, distance, axis views), tracking (what clicks pick, follow), the display (grid,
 *render size*: the real render's size relative to the view, lower is faster), the
-layers (with their Σ ranges), the sinks (with the star exposure), the overlays (time, scale bar, colorbars) and the image export. Like in the movie editor, the view shows
+layers (with their Σ ranges), the sinks (with the star exposure), the overlays (time, watermark, scale bar, colorbars) and the image export. Like in the movie editor, the view shows
 the instant particle proxy while you move, then the real render when you stop.
 
 The view mode has its own camera and look, independent from the movie editor's (switching
@@ -414,6 +414,12 @@ camera stays level; only a roll (Q/E) changes it.
   1080 px tall frame, scaled with the output height), `anchor` (`"top left"`, `"top"`, ...,
   `"bottom right"`) and `opacity`:
   * `time`: the simulation time (default: shown, 36 px, bottom right);
+  * `watermark`: who made the picture: a `text`, then a © (default: shown, 24 px, above the
+    time, opacity 0.7). New paths and views are signed with the last watermark entered, else
+    the name of git's user (`git config user.name`), else the name of the OS account. It is
+    saved in the path file, so a movie keeps its author's name wherever it is rendered (and so
+    does the file: clear the text before sharing one that should not carry it). Empty: no
+    watermark. Paths from before the watermark have none until it is ticked;
   * `scale_bar`: a round length in the display unit (default: off, bottom left). In
     perspective a length on screen is only exact at one depth: the bar is right on the
     plane through the camera's target; in an orthographic view and on a slice, everywhere;
@@ -518,7 +524,7 @@ src/plouf/
                         instant views draw, per layer kind), proxycache.py
   kernels/              numba kernels: sph.py (SPH stamps), splat.py (proxy), image.py (colours), stars.py (PSF)
   scenes/               a dump rendered as columns: shamrock/ (through shamrock), native/ (plouf's own renderers)
-  render/               compose.py (gas, cores), overlays.py (time, scale bar, colorbars), legend.py, colormaps.py, stars.py (star layer), proxy.py (instant views),
+  render/               compose.py (gas, cores), overlays.py (time, watermark, scale bar, colorbars), legend.py, colormaps.py, stars.py (star layer), proxy.py (instant views),
                         frame.py (full frame), server.py (the editor's render process)
   gui/                  app.py (main window, modes), viewmode (view mode), worldview, viewfinder, timeline, inspectors,
                         workers, keymaps, qtutil

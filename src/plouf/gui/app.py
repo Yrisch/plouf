@@ -66,6 +66,7 @@ from ..render.legend import make_legend
 from ..render.proxy import splat_column
 from ..render.stars import StarLight, star_exposure
 from ..scenes import ENGINES, drawable_kinds
+from .author import Author
 from .inspectors import CameraInspector, MovieInspector, OrbitDialog, RenderDialog, TrackingPanel
 from .keymaps import KEYMAPS, keymap_hint
 from .qtutil import np_to_qimage
@@ -92,6 +93,7 @@ class Editor(QtWidgets.QMainWindow):
         super().__init__()
         self.args = args
         self.settings = QtCore.QSettings("plouf", "plouf")
+        self.author = Author(self.settings)
         self.keyboard = args.keyboard or self.settings.value("keyboard", "qwerty")
         if self.keyboard not in KEYMAPS:
             self.keyboard = "qwerty"
@@ -101,7 +103,7 @@ class Editor(QtWidgets.QMainWindow):
             self.path = CameraPath.load(args.path)
             self.path_file = args.path
         else:
-            self.path = CameraPath()
+            self.path = CameraPath(look=self.author.new_look())
             self.path_file = args.path
         dumps = expand_dumps(args.dumps)
         if dumps:
@@ -1340,7 +1342,7 @@ class Editor(QtWidgets.QMainWindow):
 
     def new_path(self):
         dumps = self.path.dumps
-        self.path = CameraPath(dumps=dumps)
+        self.path = CameraPath(dumps=dumps, look=self.author.new_look())
         self.ensure_tracks()
         self.path_file = None
         self.live_dirty = True

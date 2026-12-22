@@ -264,7 +264,9 @@ def test_old_files_get_the_new_look_defaults_and_per_key_ease():
     assert q.look["layers"] == {"gas": dict(DEFAULT_LAYER_LOOK, cmap="magma")}  # from before the layers
     assert "cmap" not in q.look and "show_gas" not in q.look
     assert q.look["sinks"] == "cluster"  # from before the sink modes: rendered as they were
-    assert all(q.look[k] == v for k, v in DEFAULT_LOOK.items() if k not in ("layers", "sinks", "units"))
+    assert all(q.look[k] == v for k, v in DEFAULT_LOOK.items() if k not in ("layers", "sinks", "units", "overlays"))
+    marks = DEFAULT_LOOK["overlays"]
+    assert q.look["overlays"] == {**marks, "watermark": {**marks["watermark"], "show": False}}  # from before the watermark: without
     assert q.look["units"]["length"] == "pc" and q.look["units"]["column"] == "M☉/pc²"  # from before the units: as shown then
     assert CameraPath().look["sinks"] == "markers" and CameraPath.from_dict({}).look["sinks"] == "markers"
     assert "ease" not in q.look

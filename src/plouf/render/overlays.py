@@ -4,7 +4,7 @@
 # plouf is licensed under the CeCILL 2.1 License, see LICENSE for more information
 
 """
-The marks drawn over a picture (the time, a scale bar, colorbars), the same in the renders (compose) and in the
+The marks drawn over a picture (the time, a watermark, a scale bar, colorbars), the same in the renders (compose) and in the
 instant views (gui/viewfinder.py, at the view's resolution).
 
 An overlay is a function (options, legend, scale) -> Mark or None (nothing to draw), in
@@ -93,6 +93,14 @@ def time_mark(opts, legend, scale):
     return text_mark(legend.time, text_size(opts, scale)) if legend.time else None
 
 
+def watermark_mark(opts, legend, scale):
+    """Who made the picture: a text, then a ©."""
+    name = opts["text"].strip()
+    if not name:
+        return None
+    return text_mark(name if name.endswith("©") else f"{name} ©", text_size(opts, scale))
+
+
 def scale_bar_mark(opts, legend, scale):
     """A round length at the camera's target, written above its bar."""
     if not legend.height or not math.isfinite(legend.height):
@@ -155,7 +163,7 @@ def colorbar_mark(opts, legend, scale):
     return Mark(width, height, size, paint)
 
 
-OVERLAYS = {"time": time_mark, "scale_bar": scale_bar_mark, "colorbar": colorbar_mark}
+OVERLAYS = {"time": time_mark, "watermark": watermark_mark, "scale_bar": scale_bar_mark, "colorbar": colorbar_mark}
 
 
 def place(mark, anchor, nx, ny, used=0.0):

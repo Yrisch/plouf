@@ -27,7 +27,7 @@ from PyQt6.QtGui import QColor
 
 from ..path.track import is_sink, target_method
 from ..path.camera import CamState, normalize
-from ..path.campath import layer_look, layer_looks, new_look
+from ..path.campath import layer_look, layer_looks
 from ..data.quantities import default_scale
 from ..render.proxy import sample_cgs, splat_layer
 from .inspectors import CameraModes, FrameHeight, LookPanels, OverlaysBox, TrackingPanel, dspin
@@ -221,7 +221,7 @@ class ViewMode(QtWidgets.QWidget):
         super().__init__()
         self.ed = ed
         self.live = CamState(pos=[0, -40, 15], target=[0, 0, 0], up=[0, 0, 1])
-        self.look = new_look()
+        self.look = ed.author.new_look()
         self.sample = None
         self.layer_samples = {}  # name -> sample of the other layers drawn, with the gas's (sample_entries)
         self.sample_values = {}  # the gas sample's quantity values, if it is drawn as one (sample_entries)
@@ -798,7 +798,7 @@ class ViewPanel(QtWidgets.QWidget):
         self.expo = self.look_panels.expo
         self.scale.currentIndexChanged.connect(self._look_edited)
         lay.addWidget(self.look_panels)
-        self.overlays = OverlaysBox(self._look_edited, lambda: vm.look)
+        self.overlays = OverlaysBox(self._look_edited, lambda: vm.look, vm.ed.author)
         lay.addWidget(self.overlays)
 
         # -- image
