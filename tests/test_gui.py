@@ -1657,8 +1657,6 @@ def test_instant_views_draw_the_layers_ticked(qapp, tmp_path, monkeypatch):
 
     from phantom import write_dusty
 
-    from plouf.gui.qtutil import fit_rect
-
     dumps = [write_dusty(str(tmp_path / f"d{i}"), time=0.1 * i) for i in range(2)]
     ed = make_editor(qapp, types.SimpleNamespace(dumps=dumps), monkeypatch)
     try:

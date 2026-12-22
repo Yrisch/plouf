@@ -8,7 +8,7 @@
 import numpy as np
 import pytest
 
-from plouf.path.camera import CamState, pixel_size
+from plouf.path.camera import CamState
 from plouf.render.compose import compose, core_radius, gas_rgb, lut
 from plouf.render.legend import Legend
 

@@ -378,6 +378,10 @@ PLOUF_TEST_DUMP=/path/to/dump ./plouf test     # + shamrock tests (render proces
 ./plouf test tests/test_interpolation.py -k append
 ```
 
+* GitHub runs `ruff check` (rules in `pyproject.toml`: mistakes, not style) and the tests without
+  shamrock on the oldest and newest Python supported, for every pull request and push to `main`
+  (`.github/workflows/tests.yml`). The shamrock tests never run there: run them by hand before merging
+  a change of the rendering. A new dependency goes in `requirements.txt`.
 * `tests/conftest.py` writes a small synthetic simulation (`sim` fixture): 5 Phantom
   dumps (the last one a single precision "small" dump), a gas ball losing particles to
   accretion, sinks moving on straight lines (so Hermite tracks are exact), one star

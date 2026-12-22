@@ -28,13 +28,13 @@ besides shamrock itself, which is optional.
    `SHAMROCK_BUILD`. Without shamrock, plouf still runs: the renders use the native
    renderer (see [Rendering without shamrock](#rendering-without-shamrock)) and the
    launcher says so at start.
-2. **Create a python environment** with the dependencies. Use the same python version
+2. **Create a python environment** (Python 3.12 or newer) with the dependencies, from plouf's directory. Use the same python version
    as the one shamrock was built against, or `import shamrock` will fail (plouf then
    falls back to the native renderer):
 
    ```bash
    python3 -m venv ~/venvs/plouf
-   ~/venvs/plouf/bin/pip install numpy scipy numba matplotlib pillow PyQt6 pytest
+   ~/venvs/plouf/bin/pip install -r requirements.txt
    ```
 
    `ffmpeg` on the `PATH` is only needed for `render --mp4`. The first start compiles
